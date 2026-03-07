@@ -64,6 +64,71 @@ func (p *Producer) Publish(ctx context.Context, key string, value interface{}) e
 	return nil
 }
 
+// BatchItem represents a single message in a batch publish operation.
+type BatchItem struct {
+	Key   string
+	Value interface{}
+}
+
+// PublishBatch sends multiple messages in a single Kafka write.
+// Each item is a key-value pair where value will be JSON-marshalled.
+func (p *Producer) PublishBatch(ctx context.Context, items []BatchItem) error {
+	msgs := make([]kafka.Message, 0, len(items))
+	for _, item := range items {
+		data, err := json.Marshal(item.Value)
+		if err != nil {
+			p.logger.Error("failed to marshal batch item",
+				zap.String("key", item.Key),
+				zap.Error(err),
+			)
+			return fmt.Errorf("marshal batch item (key=%s): %w", item.Key, err)
+		}
+		msgs = append(msgs, kafka.Message{
+			Key:   []byte(item.Key),
+			Value: data,
+		})
+	}
+
+	if err := p.writer.WriteMessages(ctx, msgs...); err != nil {
+		p.logger.Error("failed to publish kafka batch",
+			zap.String("topic", p.writer.Topic),
+			zap.Int("count", len(msgs)),
+			zap.Error(err),
+		)
+		return fmt.Errorf("publish batch to %s: %w", p.writer.Topic, err)
+	}
+
+	p.logger.Debug("published kafka batch",
+		zap.String("topic", p.writer.Topic),
+		zap.Int("count", len(msgs)),
+	)
+	return nil
+}
+
+// PublishRaw sends a pre-serialized message (no JSON marshalling).
+func (p *Producer) PublishRaw(ctx context.Context, key string, value []byte) error {
+	msg := kafka.Message{
+		Key:   []byte(key),
+		Value: value,
+	}
+
+	if err := p.writer.WriteMessages(ctx, msg); err != nil {
+		p.logger.Error("failed to publish raw kafka message",
+			zap.String("topic", p.writer.Topic),
+			zap.String("key", key),
+			zap.Error(err),
+		)
+		return fmt.Errorf("publish raw to %s: %w", p.writer.Topic, err)
+	}
+
+	p.logger.Debug("published raw kafka message",
+		zap.String("topic", p.writer.Topic),
+		zap.String("key", key),
+		zap.Int("size", len(value)),
+	)
+	return nil
+}
+
 // Close flushes pending writes and closes the producer.
 func (p *Producer) Close() error {
 	p.logger.Info("closing kafka producer", zap.String("topic", p.writer.Topic))

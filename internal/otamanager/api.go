@@ -2,6 +2,8 @@ package otamanager
 
 import (
 	"net/http"
+	"os"
+	"strings"
 	"time"
 
 	"github.com/gin-contrib/cors"
@@ -28,9 +30,33 @@ func NewAPI(database *gorm.DB, campaignSvc *CampaignService, wsHub *WSHub, logge
 	}
 }
 
+// apiKeyAuth returns middleware that validates Bearer token against API_KEY env var.
+// If API_KEY is unset, auth is skipped (dev mode).
+func apiKeyAuth(logger *zap.Logger) gin.HandlerFunc {
+	apiKey := os.Getenv("API_KEY")
+	return func(c *gin.Context) {
+		if apiKey == "" {
+			c.Next()
+			return
+		}
+		auth := c.GetHeader("Authorization")
+		if !strings.HasPrefix(auth, "Bearer ") || strings.TrimPrefix(auth, "Bearer ") != apiKey {
+			logger.Warn("unauthorized API request",
+				zap.String("remote_addr", c.ClientIP()),
+				zap.String("path", c.Request.URL.Path),
+			)
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
+			return
+		}
+		c.Next()
+	}
+}
+
 // SetupRouter creates and configures the Gin router with all routes.
 func (a *API) SetupRouter() *gin.Engine {
 	r := gin.Default()
+
+	r.MaxMultipartMemory = 10 << 20 // 10 MB
 
 	r.Use(cors.New(cors.Config{
 		AllowOrigins:     []string{"http://localhost:3000"},
@@ -41,6 +67,7 @@ func (a *API) SetupRouter() *gin.Engine {
 	}))
 
 	v1 := r.Group("/api/v1")
+	v1.Use(apiKeyAuth(a.logger))
 	{
 		// Profiles
 		v1.GET("/profiles", a.ListProfiles)

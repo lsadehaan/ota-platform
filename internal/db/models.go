@@ -13,7 +13,7 @@ type Profile struct {
 	Name              string        `gorm:"uniqueIndex;not null" json:"name"`
 	MaxConcatSMS      int           `gorm:"not null;default:7" json:"max_concat_sms"`
 	BufferSize        int           `gorm:"not null;default:180" json:"buffer_size"`
-	PID               int16         `gorm:"not null;default:0" json:"pid"`
+	PID               int16         `gorm:"column:pid;not null;default:0" json:"pid"`
 	DCS               int16         `gorm:"not null;default:0" json:"dcs"`
 	SecurityBytesType string        `gorm:"not null;default:'WITH_LENGTHS_AND_UDHL'" json:"security_bytes_type"`
 	CreatedAt         time.Time     `json:"created_at"`
@@ -46,7 +46,7 @@ type Application struct {
 // Card represents a SIM card with its identity, keys, and profile association.
 type Card struct {
 	ID        uuid.UUID `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
-	ICCID     string    `gorm:"uniqueIndex;not null" json:"iccid"`
+	ICCID     string    `gorm:"column:iccid;uniqueIndex;not null" json:"iccid"`
 	IMSI      string    `gorm:"uniqueIndex;not null" json:"imsi"`
 	MSISDN    string    `gorm:"uniqueIndex;not null" json:"msisdn"`
 	ProfileID uuid.UUID `gorm:"type:uuid;not null;index" json:"profile_id"`
@@ -126,6 +126,7 @@ type MessageLog struct {
 	SecuredPayload  []byte     `gorm:"type:bytea" json:"secured_payload,omitempty"`
 	Status          string     `gorm:"not null;default:'created'" json:"status"`
 	SMPPMessageID   *string    `gorm:"column:smpp_message_id" json:"smpp_message_id,omitempty"`
+	CounterHex      *string    `gorm:"column:counter_hex" json:"counter_hex,omitempty"`
 	DLRStatus       *string    `gorm:"column:dlr_status" json:"dlr_status,omitempty"`
 	PORStatusCode   *int16     `gorm:"column:por_status_code" json:"por_status_code,omitempty"`
 	PORData         []byte     `gorm:"type:bytea;column:por_data" json:"por_data,omitempty"`
@@ -178,6 +179,18 @@ type CardGroupMember struct {
 	Card        Card      `gorm:"foreignKey:CardID" json:"card,omitempty"`
 }
 
+// Outbox stores events that need to be published to Kafka. Used for the
+// transactional outbox pattern: events are written in the same DB transaction
+// as the business state change, then published asynchronously.
+type Outbox struct {
+	ID        uuid.UUID `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
+	Topic     string    `gorm:"not null" json:"topic"`
+	Key       string    `gorm:"not null" json:"key"`
+	Payload   []byte    `gorm:"type:bytea;not null" json:"payload"`
+	Published bool      `gorm:"not null;default:false;index" json:"published"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
 // DashboardKPI mirrors the dashboard_kpis materialized view (read-only).
 type DashboardKPI struct {
 	TotalCards          int64     `json:"total_cards"`
@@ -212,4 +225,5 @@ func (CAPFile) TableName() string          { return "cap_files" }
 func (Script) TableName() string           { return "scripts" }
 func (CardGroup) TableName() string        { return "card_groups" }
 func (CardGroupMember) TableName() string  { return "card_group_members" }
+func (Outbox) TableName() string            { return "outbox" }
 func (DashboardKPI) TableName() string     { return "dashboard_kpis" }

@@ -30,12 +30,33 @@ func (a *API) GetSystemHealth(c *gin.Context) {
 		httpStatus = http.StatusServiceUnavailable
 	}
 
-	c.JSON(httpStatus, gin.H{
-		"status":    status,
-		"timestamp": time.Now().UTC(),
-		"components": gin.H{
-			"database": dbStatus,
+	type healthComponent struct {
+		Name      string  `json:"name"`
+		Status    string  `json:"status"`
+		Details   string  `json:"details,omitempty"`
+		LatencyMs float64 `json:"latency_ms"`
+	}
+
+	// Measure database latency
+	var dbLatencyMs float64
+	if dbStatus == "up" {
+		start := time.Now()
+		_ = sqlDB.Ping()
+		dbLatencyMs = float64(time.Since(start).Microseconds()) / 1000.0
+	}
+
+	components := []healthComponent{
+		{
+			Name:      "database",
+			Status:    dbStatus,
+			LatencyMs: dbLatencyMs,
 		},
+	}
+
+	c.JSON(httpStatus, gin.H{
+		"status":     status,
+		"timestamp":  time.Now().UTC(),
+		"components": components,
 	})
 }
 
@@ -57,14 +78,24 @@ func (a *API) ListMessages(c *gin.Context) {
 	if status := c.Query("status"); status != "" {
 		query = query.Where("status = ?", status)
 	}
-	if from := c.Query("from"); from != "" {
-		t, err := time.Parse(time.RFC3339, from)
+	// Accept both "from" and "date_from" as aliases
+	fromParam := c.Query("from")
+	if fromParam == "" {
+		fromParam = c.Query("date_from")
+	}
+	if fromParam != "" {
+		t, err := time.Parse(time.RFC3339, fromParam)
 		if err == nil {
 			query = query.Where("created_at >= ?", t)
 		}
 	}
-	if to := c.Query("to"); to != "" {
-		t, err := time.Parse(time.RFC3339, to)
+	// Accept both "to" and "date_to" as aliases
+	toParam := c.Query("to")
+	if toParam == "" {
+		toParam = c.Query("date_to")
+	}
+	if toParam != "" {
+		t, err := time.Parse(time.RFC3339, toParam)
 		if err == nil {
 			query = query.Where("created_at <= ?", t)
 		}

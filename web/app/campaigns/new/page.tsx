@@ -321,10 +321,10 @@ export default function NewCampaignPage() {
       const created = await campaignsAPI.create(payload)
 
       if (andStart) {
-        await campaignsAPI.start(created.id)
+        await campaignsAPI.start(created.data.id)
       }
 
-      router.push(`/campaigns/${created.id}`)
+      router.push(`/campaigns/${created.data.id}`)
     } catch (err) {
       console.error("Failed to create campaign:", err)
     } finally {

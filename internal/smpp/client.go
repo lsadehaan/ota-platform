@@ -101,7 +101,7 @@ func (c *Client) Connect(ctx context.Context) error {
 	c.done = make(chan struct{})
 
 	// Start the reader goroutine before sending bind so we can receive the response.
-	go c.readLoop()
+	go c.ReadLoop()
 
 	// Send bind_transceiver.
 	seq := c.nextSeq()
@@ -281,8 +281,8 @@ func (c *Client) unregisterPending(seq uint32) chan *PDU {
 	return ch
 }
 
-// readLoop continuously reads PDUs from the connection and dispatches them.
-func (c *Client) readLoop() {
+// ReadLoop continuously reads PDUs from the connection and dispatches them.
+func (c *Client) ReadLoop() {
 	headerBuf := make([]byte, pduHeaderLen)
 
 	for {

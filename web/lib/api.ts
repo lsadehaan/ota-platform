@@ -19,9 +19,14 @@ async function fetchAPI<T>(path: string, options: FetchOptions = {}): Promise<T>
   if (options.params) {
     Object.entries(options.params).forEach(([k, v]) => url.searchParams.set(k, v))
   }
+  const headers: Record<string, string> = options.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }
+  const apiKey = process.env.NEXT_PUBLIC_API_KEY
+  if (apiKey) {
+    headers['Authorization'] = `Bearer ${apiKey}`
+  }
   const res = await fetch(url.toString(), {
     method: options.method || 'GET',
-    headers: options.body instanceof FormData ? {} : { 'Content-Type': 'application/json' },
+    headers,
     body: options.body instanceof FormData ? options.body : options.body ? JSON.stringify(options.body) : undefined,
   })
   if (!res.ok) {

@@ -187,21 +187,6 @@ function SMSThroughputChart() {
   )
 }
 
-function PlaceholderChart({ title }: { title: string }) {
-  return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="text-base">{title}</CardTitle>
-      </CardHeader>
-      <CardContent>
-        <div className="flex h-[300px] items-center justify-center text-sm text-muted-foreground">
-          Coming soon
-        </div>
-      </CardContent>
-    </Card>
-  )
-}
-
 export default function DashboardPage() {
   return (
     <div className="space-y-8">
@@ -215,12 +200,8 @@ export default function DashboardPage() {
       <KPISection />
 
       <div className="grid gap-4 grid-cols-1 lg:grid-cols-3">
-        <div className="lg:col-span-2 space-y-4">
-          <div className="grid gap-4 grid-cols-1 xl:grid-cols-2">
-            <SMSThroughputChart />
-            <PlaceholderChart title="Campaign Volume" />
-            <PlaceholderChart title="Delivery Rate Trend" />
-          </div>
+        <div className="lg:col-span-2">
+          <SMSThroughputChart />
         </div>
 
         <div className="lg:col-span-1">

@@ -1,6 +1,7 @@
 package otamanager
 
 import (
+	"encoding/hex"
 	"net/http"
 	"time"
 
@@ -16,7 +17,8 @@ import (
 // CreateCampaignRequest is the request body for POST /api/v1/campaigns.
 type CreateCampaignRequest struct {
 	Name              string           `json:"name" binding:"required"`
-	CampaignType      string           `json:"campaign_type" binding:"required"`
+	CampaignType      string           `json:"campaign_type"`
+	Type              string           `json:"type"`
 	CardIDs           []string         `json:"card_ids"`
 	ProfileID         string           `json:"profile_id"`
 	CardGroupID       string           `json:"card_group_id"`
@@ -28,6 +30,17 @@ type CreateCampaignRequest struct {
 	ScheduledAt       string           `json:"scheduled_at"`
 	Commands          []CommandRequest `json:"commands"`
 	StartImmediately  bool             `json:"start_immediately"`
+	// Type-specific parameters sent by frontend wizard
+	MaxBlockSize     int    `json:"max_block_size"`
+	LoadFileAID      string `json:"load_file_aid"`
+	ModuleAID        string `json:"module_aid"`
+	AppAID           string `json:"app_aid"`
+	InstallPrivileges string `json:"install_privileges"`
+	STKParams        string `json:"stk_params"`
+	DeleteAID        string `json:"delete_aid"`
+	DeleteRelated    bool   `json:"delete_related"`
+	ScriptHex        string `json:"script_hex"`
+	TAR              string `json:"tar"`
 }
 
 // CommandRequest represents a single command within a campaign creation request.
@@ -78,6 +91,69 @@ func (a *API) CreateCampaign(c *gin.Context) {
 	if err := c.ShouldBindJSON(&req); err != nil {
 		errorResponse(c, http.StatusBadRequest, err.Error())
 		return
+	}
+
+	// Accept "type" as alias for "campaign_type"
+	if req.CampaignType == "" && req.Type != "" {
+		req.CampaignType = req.Type
+	}
+	if req.CampaignType == "" {
+		errorResponse(c, http.StatusBadRequest, "campaign_type or type is required")
+		return
+	}
+
+	// Auto-generate a placeholder command when the frontend sends type-specific
+	// parameters instead of an explicit commands array.
+	if len(req.Commands) == 0 {
+		placeholder := CommandRequest{
+			Sequence:       1,
+			ExpectResponse: true,
+		}
+		switch req.CampaignType {
+		case "install_applet":
+			placeholder.ApplicationID = "00000000-0000-0000-0000-000000000000"
+			script := "install"
+			if req.LoadFileAID != "" {
+				script += ":load_file_aid=" + req.LoadFileAID
+			}
+			if req.ModuleAID != "" {
+				script += ":module_aid=" + req.ModuleAID
+			}
+			if req.AppAID != "" {
+				script += ":app_aid=" + req.AppAID
+			}
+			if req.InstallPrivileges != "" {
+				script += ":privileges=" + req.InstallPrivileges
+			}
+			if req.STKParams != "" {
+				script += ":stk_params=" + req.STKParams
+			}
+			placeholder.Script = hex.EncodeToString([]byte(script))
+		case "delete_applet":
+			placeholder.ApplicationID = "00000000-0000-0000-0000-000000000000"
+			script := "delete"
+			if req.DeleteAID != "" {
+				script += ":aid=" + req.DeleteAID
+			}
+			if req.DeleteRelated {
+				script += ":related=true"
+			}
+			placeholder.Script = hex.EncodeToString([]byte(script))
+		case "send_script":
+			placeholder.ApplicationID = "00000000-0000-0000-0000-000000000000"
+			if req.ScriptHex != "" {
+				placeholder.Script = req.ScriptHex
+			} else {
+				placeholder.Script = hex.EncodeToString([]byte("noop"))
+			}
+		case "custom_apdu":
+			placeholder.ApplicationID = "00000000-0000-0000-0000-000000000000"
+			placeholder.Script = hex.EncodeToString([]byte("custom"))
+		default:
+			placeholder.ApplicationID = "00000000-0000-0000-0000-000000000000"
+			placeholder.Script = hex.EncodeToString([]byte("placeholder"))
+		}
+		req.Commands = []CommandRequest{placeholder}
 	}
 
 	campaign := db.Campaign{
@@ -184,12 +260,6 @@ func (a *API) CreateCampaign(c *gin.Context) {
 
 	if len(uniqueCardIDs) == 0 {
 		errorResponse(c, http.StatusBadRequest, "no target cards specified")
-		return
-	}
-
-	// Validate commands
-	if len(req.Commands) == 0 {
-		errorResponse(c, http.StatusBadRequest, "at least one command is required")
 		return
 	}
 

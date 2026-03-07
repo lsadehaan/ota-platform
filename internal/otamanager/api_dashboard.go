@@ -83,22 +83,28 @@ func (a *API) GetRecentActivity(c *gin.Context) {
 }
 
 // GetSMSThroughput handles GET /api/v1/dashboard/sms-throughput.
-// Returns hourly SMS count for the last 24 hours.
+// Returns hourly SMS throughput broken down by sent/delivered/failed for the last 24 hours.
 func (a *API) GetSMSThroughput(c *gin.Context) {
-	type hourlyCount struct {
-		Hour  time.Time `json:"hour"`
-		Count int64     `json:"count"`
+	type throughputPoint struct {
+		Timestamp time.Time `json:"timestamp"`
+		Sent      int64     `json:"sent"`
+		Delivered int64     `json:"delivered"`
+		Failed    int64     `json:"failed"`
 	}
 
-	var results []hourlyCount
+	var results []throughputPoint
 
-	// Use date_trunc for PostgreSQL to group by hour
+	// Query sent (MT), delivered, and failed counts per hour in a single query
 	err := a.db.Raw(`
-		SELECT date_trunc('hour', created_at) AS hour, COUNT(*) AS count
+		SELECT
+			date_trunc('hour', created_at) AS timestamp,
+			COUNT(*) FILTER (WHERE direction = 'MT') AS sent,
+			COUNT(*) FILTER (WHERE dlr_status = 'DELIVRD') AS delivered,
+			COUNT(*) FILTER (WHERE status IN ('failed', 'send_failed') OR dlr_status IN ('FAILED', 'UNDELIV', 'EXPIRED', 'DELETED', 'REJECTD')) AS failed
 		FROM message_log
 		WHERE created_at >= NOW() - INTERVAL '24 hours'
 		GROUP BY date_trunc('hour', created_at)
-		ORDER BY hour ASC
+		ORDER BY timestamp ASC
 	`).Scan(&results).Error
 
 	if err != nil {
@@ -108,7 +114,7 @@ func (a *API) GetSMSThroughput(c *gin.Context) {
 	}
 
 	if results == nil {
-		results = []hourlyCount{}
+		results = []throughputPoint{}
 	}
 
 	c.JSON(http.StatusOK, gin.H{"data": results})

@@ -2,7 +2,8 @@ package otamanager
 
 import (
 	"context"
-	"encoding/json"
+	"os"
+	"strconv"
 
 	"go.uber.org/zap"
 
@@ -10,124 +11,58 @@ import (
 )
 
 const (
-	dlrTopic     = "sms-dlr"
-	moTopic      = "sms-mo"
-	dlrGroupID   = "ota-campaign-dlr"
-	moGroupID    = "ota-campaign-mo"
+	cardEventsTopic   = "card-events"
+	cardEventsGroupID = "card-workers"
+	defaultWorkers    = 16
 )
 
-// ConsumerManager manages the DLR and MO Kafka consumers that feed into campaign processing.
+// ConsumerManager manages the card-events Kafka consumer that feeds into
+// the CardWorker for event-driven card processing.
 type ConsumerManager struct {
-	dlrConsumer *kafkapkg.Consumer
-	moConsumer  *kafkapkg.Consumer
-	campaign    *CampaignService
-	logger      *zap.Logger
+	consumer   *kafkapkg.ConcurrentConsumer
+	cardWorker *CardWorker
+	logger     *zap.Logger
 }
 
-// NewConsumerManager creates a new ConsumerManager with DLR and MO consumers wired
-// to the given CampaignService for processing delivery reports and mobile-originated responses.
-func NewConsumerManager(brokers []string, campaignSvc *CampaignService, logger *zap.Logger) *ConsumerManager {
-	cm := &ConsumerManager{
-		campaign: campaignSvc,
-		logger:   logger,
+// NewConsumerManager creates a ConsumerManager with a ConcurrentConsumer
+// wired to the CardWorker for processing card state machine events.
+func NewConsumerManager(brokers []string, cardWorker *CardWorker, logger *zap.Logger) *ConsumerManager {
+	workers := defaultWorkers
+	if v := os.Getenv("CARD_WORKER_CONCURRENCY"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			workers = n
+		}
 	}
 
-	cm.dlrConsumer = kafkapkg.NewConsumer(
-		brokers,
-		dlrTopic,
-		dlrGroupID,
-		cm.handleDLR,
-		logger.Named("dlr-consumer"),
-	)
+	cm := &ConsumerManager{
+		cardWorker: cardWorker,
+		logger:     logger,
+	}
 
-	cm.moConsumer = kafkapkg.NewConsumer(
+	cm.consumer = kafkapkg.NewConcurrentConsumer(
 		brokers,
-		moTopic,
-		moGroupID,
-		cm.handleMO,
-		logger.Named("mo-consumer"),
+		cardEventsTopic,
+		cardEventsGroupID,
+		workers,
+		cardWorker.HandleEvent,
+		logger.Named("card-events-consumer"),
 	)
 
 	return cm
 }
 
-// Start launches both DLR and MO consumers in goroutines. They run until ctx is cancelled.
+// Start launches the card-events consumer. It blocks until ctx is cancelled.
 func (cm *ConsumerManager) Start(ctx context.Context) {
-	go func() {
-		if err := cm.dlrConsumer.Start(ctx); err != nil {
-			cm.logger.Error("DLR consumer stopped with error", zap.Error(err))
-		}
-	}()
-
-	go func() {
-		if err := cm.moConsumer.Start(ctx); err != nil {
-			cm.logger.Error("MO consumer stopped with error", zap.Error(err))
-		}
-	}()
-
-	cm.logger.Info("consumer manager started DLR and MO consumers")
+	cm.logger.Info("starting card-events consumer")
+	if err := cm.consumer.Start(ctx); err != nil {
+		cm.logger.Error("card-events consumer stopped", zap.Error(err))
+	}
 }
 
-// Close shuts down both consumers.
+// Close shuts down the consumer.
 func (cm *ConsumerManager) Close() {
-	if err := cm.dlrConsumer.Close(); err != nil {
-		cm.logger.Error("failed to close DLR consumer", zap.Error(err))
-	}
-	if err := cm.moConsumer.Close(); err != nil {
-		cm.logger.Error("failed to close MO consumer", zap.Error(err))
+	if err := cm.consumer.Close(); err != nil {
+		cm.logger.Error("failed to close card-events consumer", zap.Error(err))
 	}
 	cm.logger.Info("consumer manager closed")
-}
-
-// handleDLR deserializes a DLR Kafka message and delegates to CampaignService.ProcessDLR.
-func (cm *ConsumerManager) handleDLR(ctx context.Context, key []byte, value []byte) error {
-	var dlr kafkapkg.DLRMessage
-	if err := json.Unmarshal(value, &dlr); err != nil {
-		cm.logger.Error("failed to unmarshal DLR message",
-			zap.String("key", string(key)),
-			zap.Error(err),
-		)
-		return err
-	}
-
-	cm.logger.Debug("processing DLR",
-		zap.String("msg_id", dlr.MsgID),
-		zap.String("status", dlr.Status),
-	)
-
-	if err := cm.campaign.ProcessDLR(ctx, &dlr); err != nil {
-		cm.logger.Error("failed to process DLR",
-			zap.String("msg_id", dlr.MsgID),
-			zap.Error(err),
-		)
-		return err
-	}
-
-	return nil
-}
-
-// handleMO deserializes an MO Kafka message and delegates to CampaignService.ProcessMO.
-func (cm *ConsumerManager) handleMO(ctx context.Context, key []byte, value []byte) error {
-	var mo kafkapkg.MOMessage
-	if err := json.Unmarshal(value, &mo); err != nil {
-		cm.logger.Error("failed to unmarshal MO message",
-			zap.String("key", string(key)),
-			zap.Error(err),
-		)
-		return err
-	}
-
-	cm.logger.Debug("processing MO",
-		zap.String("source_msisdn", mo.SourceMSISDN),
-	)
-
-	if err := cm.campaign.ProcessMO(ctx, &mo); err != nil {
-		cm.logger.Error("failed to process MO",
-			zap.String("source_msisdn", mo.SourceMSISDN),
-			zap.Error(err),
-		)
-		return err
-	}
-
-	return nil
 }

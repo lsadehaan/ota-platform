@@ -352,7 +352,7 @@ func (a *API) CreateApplication(c *gin.Context) {
 
 // UpdateApplication handles PUT /api/v1/profiles/:id/applications/:appId.
 func (a *API) UpdateApplication(c *gin.Context) {
-	_, ok := parseUUID(c, "id")
+	profileIDStr, ok := parseUUID(c, "id")
 	if !ok {
 		return
 	}
@@ -362,7 +362,7 @@ func (a *API) UpdateApplication(c *gin.Context) {
 	}
 
 	var app db.Application
-	if err := a.db.First(&app, "id = ?", appIDStr).Error; err != nil {
+	if err := a.db.First(&app, "id = ? AND profile_id = ?", appIDStr, profileIDStr).Error; err != nil {
 		if err == gorm.ErrRecordNotFound {
 			errorResponse(c, http.StatusNotFound, "application not found")
 			return
@@ -447,7 +447,7 @@ func (a *API) UpdateApplication(c *gin.Context) {
 
 // DeleteApplication handles DELETE /api/v1/profiles/:id/applications/:appId.
 func (a *API) DeleteApplication(c *gin.Context) {
-	_, ok := parseUUID(c, "id")
+	profileIDStr, ok := parseUUID(c, "id")
 	if !ok {
 		return
 	}
@@ -456,7 +456,7 @@ func (a *API) DeleteApplication(c *gin.Context) {
 		return
 	}
 
-	result := a.db.Delete(&db.Application{}, "id = ?", appIDStr)
+	result := a.db.Where("id = ? AND profile_id = ?", appIDStr, profileIDStr).Delete(&db.Application{})
 	if result.Error != nil {
 		a.logger.Error("failed to delete application", zap.Error(result.Error))
 		errorResponse(c, http.StatusInternalServerError, "failed to delete application")

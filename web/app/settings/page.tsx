@@ -1,6 +1,6 @@
 "use client"
 
-import React, { useState } from "react"
+import React, { useState, useEffect } from "react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -50,12 +50,39 @@ export default function SettingsPage() {
   const [defaultPorMode, setDefaultPorMode] = useState("required")
 
   const [saving, setSaving] = useState(false)
+  const [loading, setLoading] = useState(true)
+
+  useEffect(() => {
+    async function fetchSettings() {
+      try {
+        const res = await fetch("/api/v1/settings")
+        if (!res.ok) throw new Error("Failed to fetch settings")
+        const data = await res.json()
+        if (data.smpp_host) setSmppHost(data.smpp_host)
+        if (data.smpp_port) setSmppPort(String(data.smpp_port))
+        if (data.smpp_system_id) setSmppSystemId(data.smpp_system_id)
+        if (data.smpp_password) setSmppPassword(data.smpp_password)
+        if (data.smpp_source_addr) setSmppSourceAddr(data.smpp_source_addr)
+        if (data.smpp_ton != null) setSmppTon(String(data.smpp_ton))
+        if (data.smpp_npi != null) setSmppNpi(String(data.smpp_npi))
+        if (data.smpp_enquire_link != null) setSmppEnquireLink(String(data.smpp_enquire_link))
+        if (data.default_max_retries != null) setDefaultMaxRetries(String(data.default_max_retries))
+        if (data.default_throttle != null) setDefaultThrottle(String(data.default_throttle))
+        if (data.default_por_mode) setDefaultPorMode(data.default_por_mode)
+      } catch {
+        // Settings may not be configured yet; keep defaults
+      } finally {
+        setLoading(false)
+      }
+    }
+    fetchSettings()
+  }, [])
 
   async function handleTestConnection() {
     setTestingConnection(true)
     setConnectionResult(null)
     try {
-      // Simulate connection test
+      // Client-side simulation only; no backend endpoint for connection testing
       await new Promise((resolve) => setTimeout(resolve, 2000))
       setConnectionResult("success")
       toast({ title: "Connection successful", description: `Connected to ${smppHost}:${smppPort}` })
@@ -70,8 +97,28 @@ export default function SettingsPage() {
   async function handleSave() {
     setSaving(true)
     try {
-      // Settings API not fully implemented yet - simulate save
-      await new Promise((resolve) => setTimeout(resolve, 500))
+      const payload = {
+        smpp_host: smppHost,
+        smpp_port: parseInt(smppPort, 10),
+        smpp_system_id: smppSystemId,
+        smpp_password: smppPassword,
+        smpp_source_addr: smppSourceAddr,
+        smpp_ton: parseInt(smppTon, 10),
+        smpp_npi: parseInt(smppNpi, 10),
+        smpp_enquire_link: parseInt(smppEnquireLink, 10),
+        default_max_retries: parseInt(defaultMaxRetries, 10),
+        default_throttle: parseInt(defaultThrottle, 10),
+        default_por_mode: defaultPorMode,
+      }
+      const res = await fetch("/api/v1/settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      })
+      if (!res.ok) {
+        const errorData = await res.json().catch(() => ({}))
+        throw new Error(errorData.message || `Server responded with ${res.status}`)
+      }
       toast({ title: "Settings saved successfully." })
     } catch (err: any) {
       toast({ title: "Failed to save settings", description: err.message, variant: "destructive" })
@@ -260,12 +307,9 @@ export default function SettingsPage() {
                   <Label className="mb-3 block">Topics</Label>
                   <div className="grid gap-3 md:grid-cols-2">
                     {[
-                      { name: "ota.commands.outbound", description: "Outbound OTA commands" },
-                      { name: "ota.commands.inbound", description: "Inbound MO responses" },
-                      { name: "ota.dlr.events", description: "Delivery report events" },
-                      { name: "ota.campaign.events", description: "Campaign lifecycle events" },
-                      { name: "ota.errors", description: "Error events" },
-                      { name: "ota.audit.log", description: "Audit trail" },
+                      { name: "send-sms", description: "Outbound commands" },
+                      { name: "card-events", description: "Card lifecycle events (DLR, MO)" },
+                      { name: "message-log", description: "Message logging" },
                     ].map((topic) => (
                       <div
                         key={topic.name}

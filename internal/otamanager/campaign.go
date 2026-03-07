@@ -2,8 +2,7 @@ package otamanager
 
 import (
 	"context"
-	"encoding/binary"
-	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"time"
 
@@ -13,94 +12,163 @@ import (
 
 	"ota-platform/internal/db"
 	kafkapkg "ota-platform/internal/kafka"
+	redispkg "ota-platform/internal/redis"
 	"ota-platform/pkg/gsm0348"
-	"ota-platform/pkg/hexutil"
-	"ota-platform/pkg/smsframe"
 )
 
-// CampaignService orchestrates campaign execution: building OTA commands, sending
-// them via Kafka, and processing delivery reports and mobile-originated responses.
+// CampaignService orchestrates campaign lifecycle: starting, pausing, resuming,
+// and aborting campaigns. Card-level processing (OTA command building, DLR/MO
+// handling) is delegated to CardWorker via the transactional outbox pattern.
 type CampaignService struct {
-	db       *gorm.DB
-	producer *kafkapkg.Producer
-	wsHub    *WSHub
-	logger   *zap.Logger
+	db     *gorm.DB
+	redis  *redispkg.Client
+	wsHub  *WSHub
+	logger *zap.Logger
 }
 
 // NewCampaignService creates a new CampaignService.
-func NewCampaignService(database *gorm.DB, producer *kafkapkg.Producer, wsHub *WSHub, logger *zap.Logger) *CampaignService {
+func NewCampaignService(database *gorm.DB, rdb *redispkg.Client, wsHub *WSHub, logger *zap.Logger) *CampaignService {
 	return &CampaignService{
-		db:       database,
-		producer: producer,
-		wsHub:    wsHub,
-		logger:   logger,
+		db:     database,
+		redis:  rdb,
+		wsHub:  wsHub,
+		logger: logger,
 	}
 }
 
-// StartCampaign transitions a campaign from pending to running and begins processing cards.
+// StartCampaign transitions a campaign from pending to running. Instead of
+// processing cards sequentially, it writes card.activate events to the outbox
+// table in the same DB transaction as the status update. The OutboxPublisher
+// picks them up and publishes to Kafka, where CardWorker processes each card.
 func (cs *CampaignService) StartCampaign(ctx context.Context, campaignID uuid.UUID) error {
+	// 1. Load campaign with commands and cards (for validation + outbox writes)
 	var campaign db.Campaign
 	err := cs.db.WithContext(ctx).
-		Preload("CampaignCommands", func(tx *gorm.DB) *gorm.DB {
-			return tx.Order("sequence ASC")
-		}).
+		Preload("CampaignCommands", func(tx *gorm.DB) *gorm.DB { return tx.Order("sequence ASC") }).
 		Preload("CampaignCommands.Application").
 		Preload("CampaignCards").
-		Preload("CampaignCards.Card").
 		First(&campaign, "id = ?", campaignID).Error
 	if err != nil {
 		return fmt.Errorf("load campaign %s: %w", campaignID, err)
 	}
-
 	if campaign.Status != "pending" {
 		return fmt.Errorf("campaign %s is in status %q, expected 'pending'", campaignID, campaign.Status)
 	}
-
 	if len(campaign.CampaignCommands) == 0 {
 		return fmt.Errorf("campaign %s has no commands", campaignID)
 	}
 
 	now := time.Now()
-	campaign.Status = "running"
-	campaign.StartedAt = &now
-	if err := cs.db.WithContext(ctx).Save(&campaign).Error; err != nil {
-		return fmt.Errorf("update campaign status: %w", err)
+	firstStep := campaign.CampaignCommands[0].Sequence
+
+	// 2. Cache campaign commands in Redis for workers
+	cacheCommands := make([]redispkg.CampaignCommandCache, len(campaign.CampaignCommands))
+	for i, cmd := range campaign.CampaignCommands {
+		app := cmd.Application
+		cacheCommands[i] = redispkg.CampaignCommandCache{
+			Sequence:       cmd.Sequence,
+			ApplicationID:  cmd.ApplicationID.String(),
+			Script:         cmd.Script,
+			ExpectResponse: cmd.ExpectResponse,
+			TAR:            app.TAR,
+			KIcAlgo:        app.KIcAlgo,
+			KIcMode:        app.KIcMode,
+			KIcKeysetID:    int(app.KIcKeysetID),
+			KIdAlgo:        app.KIdAlgo,
+			KIdMode:        app.KIdMode,
+			KIdKeysetID:    int(app.KIdKeysetID),
+			CertMode:       app.CertificationMode,
+			Ciphered:       app.Ciphered,
+			CounterMode:    app.CounterMode,
+			PORMode:        app.PORMode,
+			PORProtocol:    app.PORProtocol,
+			PORCiphered:    app.PORCiphered,
+			PORCertMode:    app.PORCertMode,
+		}
+	}
+	if cs.redis != nil {
+		if err := cs.redis.CacheCampaignCommands(ctx, campaignID.String(), cacheCommands); err != nil {
+			cs.logger.Warn("failed to cache campaign commands in Redis", zap.Error(err))
+		}
 	}
 
+	// 3. Transactional outbox: update campaign + cards + write outbox rows
+	var pendingCards int
+	err = cs.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// Update campaign status
+		if err := tx.Model(&campaign).Updates(map[string]interface{}{
+			"status": "running", "started_at": now,
+		}).Error; err != nil {
+			return err
+		}
+
+		// Batch-update pending cards to activating
+		tx.Model(&db.CampaignCard{}).
+			Where("campaign_id = ? AND status = ?", campaignID, "pending").
+			Update("status", "activating")
+
+		// Create outbox rows for each pending card
+		for _, cc := range campaign.CampaignCards {
+			if cc.Status != "pending" {
+				continue
+			}
+			pendingCards++
+
+			event := kafkapkg.CardEvent{
+				Type:       "card.activate",
+				EventID:    uuid.New().String(),
+				CardID:     cc.CardID.String(),
+				CampaignID: campaignID.String(),
+				Step:       firstStep,
+				Timestamp:  now,
+			}
+			payload, _ := json.Marshal(event)
+
+			outboxRow := db.Outbox{
+				ID:      uuid.New(),
+				Topic:   "card-events",
+				Key:     cc.CardID.String(),
+				Payload: payload,
+			}
+			if err := tx.Create(&outboxRow).Error; err != nil {
+				return fmt.Errorf("create outbox row for card %s: %w", cc.CardID, err)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("start campaign transaction: %w", err)
+	}
+
+	// 4. Initialize progress in Redis
+	if cs.redis != nil {
+		if err := cs.redis.SetCampaignStatus(ctx, campaignID.String(), "running"); err != nil {
+			cs.logger.Warn("failed to set campaign status in Redis", zap.Error(err))
+		}
+		if err := cs.redis.InitProgress(ctx, campaignID.String(), int64(pendingCards)); err != nil {
+			cs.logger.Warn("failed to init progress in Redis", zap.Error(err))
+		}
+	}
+
+	// 5. WebSocket broadcast
 	cs.wsHub.Broadcast(&WSEvent{
 		Type:       "campaign_progress",
 		CampaignID: campaignID.String(),
 		Data: map[string]interface{}{
-			"status":     "running",
-			"started_at": now,
+			"status": "running", "started_at": now, "total_cards": pendingCards,
 		},
 	})
 
-	for i := range campaign.CampaignCards {
-		cc := &campaign.CampaignCards[i]
-		if cc.Status != "pending" {
-			continue
-		}
-		if err := cs.processCardStep(ctx, &campaign, &cc.Card, cc); err != nil {
-			cs.logger.Error("failed to process card step",
-				zap.String("campaign_id", campaignID.String()),
-				zap.String("card_id", cc.CardID.String()),
-				zap.Error(err),
-			)
-			errMsg := err.Error()
-			cc.Status = "failed"
-			cc.LastError = &errMsg
-			cs.db.WithContext(ctx).Save(cc)
-		}
-	}
-
+	cs.logger.Info("campaign started (async)",
+		zap.String("campaign_id", campaignID.String()),
+		zap.Int("pending_cards", pendingCards),
+	)
 	return nil
 }
 
 // PauseCampaign pauses a running campaign.
 func (cs *CampaignService) PauseCampaign(ctx context.Context, campaignID uuid.UUID) error {
-	result := cs.db.WithContext(ctx).
-		Model(&db.Campaign{}).
+	result := cs.db.WithContext(ctx).Model(&db.Campaign{}).
 		Where("id = ? AND status = ?", campaignID, "running").
 		Update("status", "paused")
 	if result.Error != nil {
@@ -109,60 +177,140 @@ func (cs *CampaignService) PauseCampaign(ctx context.Context, campaignID uuid.UU
 	if result.RowsAffected == 0 {
 		return fmt.Errorf("campaign %s is not in 'running' status", campaignID)
 	}
-
+	if cs.redis != nil {
+		cs.redis.SetCampaignStatus(ctx, campaignID.String(), "paused")
+	}
 	cs.wsHub.Broadcast(&WSEvent{
-		Type:       "campaign_progress",
-		CampaignID: campaignID.String(),
-		Data:       map[string]interface{}{"status": "paused"},
+		Type: "campaign_progress", CampaignID: campaignID.String(),
+		Data: map[string]interface{}{"status": "paused"},
 	})
-
 	return nil
 }
 
-// ResumeCampaign resumes a paused campaign.
+// ResumeCampaign resumes a paused campaign. Like StartCampaign, it uses the
+// transactional outbox pattern to enqueue card.activate events for cards that
+// are still pending or in an activating state.
 func (cs *CampaignService) ResumeCampaign(ctx context.Context, campaignID uuid.UUID) error {
 	var campaign db.Campaign
 	err := cs.db.WithContext(ctx).
-		Preload("CampaignCommands", func(tx *gorm.DB) *gorm.DB {
-			return tx.Order("sequence ASC")
-		}).
+		Preload("CampaignCommands", func(tx *gorm.DB) *gorm.DB { return tx.Order("sequence ASC") }).
 		Preload("CampaignCommands.Application").
 		Preload("CampaignCards").
-		Preload("CampaignCards.Card").
 		First(&campaign, "id = ? AND status = ?", campaignID, "paused").Error
 	if err != nil {
 		return fmt.Errorf("load paused campaign %s: %w", campaignID, err)
 	}
 
-	campaign.Status = "running"
-	if err := cs.db.WithContext(ctx).Save(&campaign).Error; err != nil {
-		return fmt.Errorf("update campaign status: %w", err)
+	if len(campaign.CampaignCommands) == 0 {
+		return fmt.Errorf("campaign %s has no commands", campaignID)
+	}
+
+	now := time.Now()
+
+	// Cache campaign commands in Redis for workers
+	cacheCommands := make([]redispkg.CampaignCommandCache, len(campaign.CampaignCommands))
+	for i, cmd := range campaign.CampaignCommands {
+		app := cmd.Application
+		cacheCommands[i] = redispkg.CampaignCommandCache{
+			Sequence:       cmd.Sequence,
+			ApplicationID:  cmd.ApplicationID.String(),
+			Script:         cmd.Script,
+			ExpectResponse: cmd.ExpectResponse,
+			TAR:            app.TAR,
+			KIcAlgo:        app.KIcAlgo,
+			KIcMode:        app.KIcMode,
+			KIcKeysetID:    int(app.KIcKeysetID),
+			KIdAlgo:        app.KIdAlgo,
+			KIdMode:        app.KIdMode,
+			KIdKeysetID:    int(app.KIdKeysetID),
+			CertMode:       app.CertificationMode,
+			Ciphered:       app.Ciphered,
+			CounterMode:    app.CounterMode,
+			PORMode:        app.PORMode,
+			PORProtocol:    app.PORProtocol,
+			PORCiphered:    app.PORCiphered,
+			PORCertMode:    app.PORCertMode,
+		}
+	}
+	if cs.redis != nil {
+		if err := cs.redis.CacheCampaignCommands(ctx, campaignID.String(), cacheCommands); err != nil {
+			cs.logger.Warn("failed to cache campaign commands in Redis on resume", zap.Error(err))
+		}
+	}
+
+	// Transactional outbox: update campaign + write outbox rows for resumable cards
+	var pendingCards int
+	err = cs.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// Update campaign status
+		if err := tx.Model(&campaign).Update("status", "running").Error; err != nil {
+			return err
+		}
+
+		// Create outbox rows for cards that need to be (re)activated
+		for _, cc := range campaign.CampaignCards {
+			if cc.Status != "pending" && cc.Status != "activating" {
+				continue
+			}
+			pendingCards++
+
+			// Use the card's current step (may have advanced before pause)
+			step := cc.CurrentStep
+			if step == 0 {
+				step = campaign.CampaignCommands[0].Sequence
+			}
+
+			// Batch-update to activating
+			tx.Model(&db.CampaignCard{}).
+				Where("campaign_id = ? AND card_id = ? AND status IN ?", campaignID, cc.CardID, []string{"pending", "activating"}).
+				Update("status", "activating")
+
+			event := kafkapkg.CardEvent{
+				Type:       "card.activate",
+				EventID:    uuid.New().String(),
+				CardID:     cc.CardID.String(),
+				CampaignID: campaignID.String(),
+				Step:       step,
+				RetryCount: cc.RetryCount,
+				Timestamp:  now,
+			}
+			payload, _ := json.Marshal(event)
+
+			outboxRow := db.Outbox{
+				ID:      uuid.New(),
+				Topic:   "card-events",
+				Key:     cc.CardID.String(),
+				Payload: payload,
+			}
+			if err := tx.Create(&outboxRow).Error; err != nil {
+				return fmt.Errorf("create outbox row for card %s: %w", cc.CardID, err)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("resume campaign transaction: %w", err)
+	}
+
+	// Update Redis
+	if cs.redis != nil {
+		if err := cs.redis.SetCampaignStatus(ctx, campaignID.String(), "running"); err != nil {
+			cs.logger.Warn("failed to set campaign status in Redis", zap.Error(err))
+		}
 	}
 
 	cs.wsHub.Broadcast(&WSEvent{
 		Type:       "campaign_progress",
 		CampaignID: campaignID.String(),
-		Data:       map[string]interface{}{"status": "running"},
+		Data: map[string]interface{}{
+			"status":        "running",
+			"resumed_cards": pendingCards,
+		},
 	})
 
-	// Resume processing for cards that are still pending or in_progress
-	for i := range campaign.CampaignCards {
-		cc := &campaign.CampaignCards[i]
-		if cc.Status == "pending" {
-			if err := cs.processCardStep(ctx, &campaign, &cc.Card, cc); err != nil {
-				cs.logger.Error("failed to process card step on resume",
-					zap.String("campaign_id", campaignID.String()),
-					zap.String("card_id", cc.CardID.String()),
-					zap.Error(err),
-				)
-				errMsg := err.Error()
-				cc.Status = "failed"
-				cc.LastError = &errMsg
-				cs.db.WithContext(ctx).Save(cc)
-			}
-		}
-	}
-
+	cs.logger.Info("campaign resumed (async)",
+		zap.String("campaign_id", campaignID.String()),
+		zap.Int("pending_cards", pendingCards),
+	)
 	return nil
 }
 
@@ -188,11 +336,16 @@ func (cs *CampaignService) AbortCampaign(ctx context.Context, campaignID uuid.UU
 	// Mark all non-terminal cards as skipped
 	cs.db.WithContext(ctx).
 		Model(&db.CampaignCard{}).
-		Where("campaign_id = ? AND status IN ?", campaignID, []string{"pending", "in_progress"}).
+		Where("campaign_id = ? AND status IN ?", campaignID, []string{"pending", "activating", "in_progress"}).
 		Updates(map[string]interface{}{
 			"status":     "skipped",
 			"updated_at": now,
 		})
+
+	// Update Redis
+	if cs.redis != nil {
+		cs.redis.SetCampaignStatus(ctx, campaignID.String(), "aborted")
+	}
 
 	cs.wsHub.Broadcast(&WSEvent{
 		Type:       "campaign_progress",
@@ -206,588 +359,9 @@ func (cs *CampaignService) AbortCampaign(ctx context.Context, campaignID uuid.UU
 	return nil
 }
 
-// processCardStep builds and sends the next command for a card in a campaign.
-func (cs *CampaignService) processCardStep(ctx context.Context, campaign *db.Campaign, card *db.Card, campaignCard *db.CampaignCard) error {
-	// 1. Find the current command by matching campaignCard.CurrentStep to command sequence.
-	var currentCmd *db.CampaignCommand
-	for i := range campaign.CampaignCommands {
-		if campaign.CampaignCommands[i].Sequence == campaignCard.CurrentStep {
-			currentCmd = &campaign.CampaignCommands[i]
-			break
-		}
-	}
-	if currentCmd == nil {
-		return fmt.Errorf("no command found at sequence %d for campaign %s", campaignCard.CurrentStep, campaign.ID)
-	}
-
-	// 2. Load the application (TAR) for this command (already preloaded).
-	app := &currentCmd.Application
-
-	// 3. Build SecurityProfile from the application config.
-	secProfile := buildSecurityProfile(app)
-
-	// 4. Get/increment counter for this card+application.
-	var cardCounter db.CardCounter
-	err := cs.db.WithContext(ctx).
-		Where("card_id = ? AND application_id = ?", card.ID, app.ID).
-		FirstOrCreate(&cardCounter, db.CardCounter{
-			CardID:        card.ID,
-			ApplicationID: app.ID,
-			CounterValue:  0,
-		}).Error
-	if err != nil {
-		return fmt.Errorf("get card counter: %w", err)
-	}
-
-	counterValue := cardCounter.CounterValue
-	cardCounter.CounterValue++
-	if err := cs.db.WithContext(ctx).Save(&cardCounter).Error; err != nil {
-		return fmt.Errorf("increment card counter: %w", err)
-	}
-
-	// 5. Build CommandPacketInput.
-	var tar [3]byte
-	copy(tar[:], app.TAR)
-
-	var counter [5]byte
-	binary.BigEndian.PutUint32(counter[1:], uint32(counterValue))
-	counter[0] = byte(counterValue >> 32)
-
-	input := &gsm0348.CommandPacketInput{
-		TAR:          tar,
-		Counter:      counter,
-		CipheringKey: card.EncKey,
-		SigningKey:    card.AuthKey,
-		UserData:     currentCmd.Script,
-	}
-
-	// 6. Build the GSM 03.48 command packet.
-	packet, err := secProfile.BuildCommandPacket(input)
-	if err != nil {
-		return fmt.Errorf("build command packet: %w", err)
-	}
-
-	// 7. Frame with SplitForConcat.
-	var profile db.Profile
-	if err := cs.db.WithContext(ctx).First(&profile, "id = ?", card.ProfileID).Error; err != nil {
-		return fmt.Errorf("load card profile: %w", err)
-	}
-
-	bufferSize := profile.BufferSize
-	maxConcat := profile.MaxConcatSMS
-	if campaign.MaxConcatOverride != nil {
-		maxConcat = *campaign.MaxConcatOverride
-	}
-
-	parts, err := smsframe.SplitForConcat(packet, bufferSize, maxConcat)
-	if err != nil {
-		return fmt.Errorf("split for concat: %w", err)
-	}
-
-	// 8. Create MessageLog entry.
-	msgID := uuid.New()
-	msgLog := db.MessageLog{
-		ID:             msgID,
-		CampaignID:     &campaign.ID,
-		CardID:         card.ID,
-		Direction:      "MT",
-		RawPayload:     currentCmd.Script,
-		SecuredPayload: packet,
-		Status:         "sending",
-	}
-	if err := cs.db.WithContext(ctx).Create(&msgLog).Error; err != nil {
-		return fmt.Errorf("create message log: %w", err)
-	}
-
-	// 9. Build SendSMSMessage and publish to Kafka.
-	smsParts := make([]kafkapkg.SMSPart, len(parts))
-	for i, p := range parts {
-		smsParts[i] = kafkapkg.SMSPart{
-			Sequence: i + 1,
-			Total:    len(parts),
-			RefNum:   0, // Ref num is embedded in the framed UDH already
-			Payload:  hex.EncodeToString(p),
-		}
-	}
-
-	smsMsg := kafkapkg.SendSMSMessage{
-		MsgID:      msgID.String(),
-		CampaignID: campaign.ID.String(),
-		CardID:     card.ID.String(),
-		MSISDN:     card.MSISDN,
-		TON:        1, // International
-		NPI:        1, // ISDN/telephone
-		DataCoding: byte(profile.DCS),
-		ProtocolID: byte(profile.PID),
-		ESMClass:   0x40, // UDHI indicator
-		Parts:      smsParts,
-	}
-
-	if err := cs.producer.Publish(ctx, card.MSISDN, smsMsg); err != nil {
-		// Update message log status to failed.
-		cs.db.WithContext(ctx).Model(&msgLog).Update("status", "send_failed")
-		return fmt.Errorf("publish SMS to kafka: %w", err)
-	}
-
-	// 10. Update campaignCard status and last_msg_id.
-	campaignCard.Status = "in_progress"
-	campaignCard.LastMsgID = &msgID
-	campaignCard.UpdatedAt = time.Now()
-	if err := cs.db.WithContext(ctx).Save(campaignCard).Error; err != nil {
-		return fmt.Errorf("update campaign card: %w", err)
-	}
-
-	// Update message log to sent.
-	cs.db.WithContext(ctx).Model(&msgLog).Update("status", "sent")
-
-	// 11. Broadcast progress via WebSocket hub.
-	cs.wsHub.BroadcastToCampaign(campaign.ID.String(), &WSEvent{
-		Type:       "card_status",
-		CampaignID: campaign.ID.String(),
-		CardID:     card.ID.String(),
-		Data: map[string]interface{}{
-			"status":       "in_progress",
-			"current_step": campaignCard.CurrentStep,
-			"msg_id":       msgID.String(),
-			"msisdn":       card.MSISDN,
-		},
-	})
-
-	cs.logger.Info("sent OTA command",
-		zap.String("campaign_id", campaign.ID.String()),
-		zap.String("card_id", card.ID.String()),
-		zap.String("msisdn", card.MSISDN),
-		zap.Int("step", campaignCard.CurrentStep),
-		zap.Int("parts", len(parts)),
-		zap.String("msg_id", msgID.String()),
-	)
-
-	return nil
-}
-
-// ProcessDLR handles a delivery report for a campaign message.
-func (cs *CampaignService) ProcessDLR(ctx context.Context, dlr *kafkapkg.DLRMessage) error {
-	msgID, err := uuid.Parse(dlr.MsgID)
-	if err != nil {
-		return fmt.Errorf("parse DLR msg_id %q: %w", dlr.MsgID, err)
-	}
-
-	// Find message_log by msg_id.
-	var msgLog db.MessageLog
-	if err := cs.db.WithContext(ctx).First(&msgLog, "id = ?", msgID).Error; err != nil {
-		return fmt.Errorf("find message log %s: %w", msgID, err)
-	}
-
-	// Update DLR status.
-	msgLog.DLRStatus = &dlr.Status
-	msgLog.SMPPMessageID = &dlr.SMPPMessageID
-	if err := cs.db.WithContext(ctx).Save(&msgLog).Error; err != nil {
-		return fmt.Errorf("update message log DLR: %w", err)
-	}
-
-	// If no campaign, nothing more to do.
-	if msgLog.CampaignID == nil {
-		return nil
-	}
-
-	campaignID := *msgLog.CampaignID
-	cardID := msgLog.CardID
-
-	// Check campaign status -- only process if running.
-	var campaign db.Campaign
-	if err := cs.db.WithContext(ctx).First(&campaign, "id = ?", campaignID).Error; err != nil {
-		return fmt.Errorf("load campaign: %w", err)
-	}
-	if campaign.Status != "running" {
-		cs.logger.Debug("ignoring DLR for non-running campaign",
-			zap.String("campaign_id", campaignID.String()),
-			zap.String("status", campaign.Status),
-		)
-		return nil
-	}
-
-	// Find the campaign card.
-	var cc db.CampaignCard
-	if err := cs.db.WithContext(ctx).
-		Where("campaign_id = ? AND card_id = ?", campaignID, cardID).
-		First(&cc).Error; err != nil {
-		return fmt.Errorf("find campaign card: %w", err)
-	}
-
-	cs.wsHub.BroadcastToCampaign(campaignID.String(), &WSEvent{
-		Type:       "dlr_update",
-		CampaignID: campaignID.String(),
-		CardID:     cardID.String(),
-		Data: map[string]interface{}{
-			"msg_id":     dlr.MsgID,
-			"dlr_status": dlr.Status,
-		},
-	})
-
-	switch dlr.Status {
-	case "DELIVRD":
-		// Check if this command expects a response (MO/PoR).
-		var currentCmd db.CampaignCommand
-		err := cs.db.WithContext(ctx).
-			Where("campaign_id = ? AND sequence = ?", campaignID, cc.CurrentStep).
-			First(&currentCmd).Error
-		if err != nil {
-			return fmt.Errorf("find current command: %w", err)
-		}
-
-		if currentCmd.ExpectResponse {
-			// Wait for MO -- status stays in_progress.
-			cs.logger.Debug("DLR delivered, awaiting MO response",
-				zap.String("campaign_id", campaignID.String()),
-				zap.String("card_id", cardID.String()),
-			)
-		} else {
-			// No response expected -- advance to next step or complete.
-			if err := cs.advanceCardStep(ctx, campaignID, cardID); err != nil {
-				return fmt.Errorf("advance card step: %w", err)
-			}
-		}
-
-	case "FAILED", "UNDELIV", "EXPIRED", "DELETED", "REJECTD":
-		// Increment retry count.
-		cc.RetryCount++
-		errDesc := fmt.Sprintf("DLR status: %s (error_code: %d)", dlr.Status, dlr.ErrorCode)
-		cc.LastError = &errDesc
-
-		if cc.RetryCount < campaign.MaxRetries {
-			// Retry: reload campaign with commands for processCardStep.
-			cc.Status = "pending"
-			cc.UpdatedAt = time.Now()
-			if err := cs.db.WithContext(ctx).Save(&cc).Error; err != nil {
-				return fmt.Errorf("save campaign card for retry: %w", err)
-			}
-
-			var fullCampaign db.Campaign
-			if err := cs.db.WithContext(ctx).
-				Preload("CampaignCommands", func(tx *gorm.DB) *gorm.DB {
-					return tx.Order("sequence ASC")
-				}).
-				Preload("CampaignCommands.Application").
-				First(&fullCampaign, "id = ?", campaignID).Error; err != nil {
-				return fmt.Errorf("reload campaign for retry: %w", err)
-			}
-
-			var card db.Card
-			if err := cs.db.WithContext(ctx).First(&card, "id = ?", cardID).Error; err != nil {
-				return fmt.Errorf("load card for retry: %w", err)
-			}
-
-			cs.logger.Info("retrying card",
-				zap.String("campaign_id", campaignID.String()),
-				zap.String("card_id", cardID.String()),
-				zap.Int("retry_count", cc.RetryCount),
-			)
-
-			if err := cs.processCardStep(ctx, &fullCampaign, &card, &cc); err != nil {
-				failErr := err.Error()
-				cc.Status = "failed"
-				cc.LastError = &failErr
-				cs.db.WithContext(ctx).Save(&cc)
-				cs.checkCampaignCompletion(ctx, campaignID)
-				return fmt.Errorf("retry process card step: %w", err)
-			}
-		} else {
-			// Max retries exhausted, mark card as failed.
-			cc.Status = "failed"
-			cc.UpdatedAt = time.Now()
-			if err := cs.db.WithContext(ctx).Save(&cc).Error; err != nil {
-				return fmt.Errorf("save failed campaign card: %w", err)
-			}
-
-			cs.logger.Warn("card failed after max retries",
-				zap.String("campaign_id", campaignID.String()),
-				zap.String("card_id", cardID.String()),
-				zap.Int("retries", cc.RetryCount),
-			)
-
-			cs.wsHub.BroadcastToCampaign(campaignID.String(), &WSEvent{
-				Type:       "card_status",
-				CampaignID: campaignID.String(),
-				CardID:     cardID.String(),
-				Data: map[string]interface{}{
-					"status":      "failed",
-					"last_error":  errDesc,
-					"retry_count": cc.RetryCount,
-				},
-			})
-
-			cs.checkCampaignCompletion(ctx, campaignID)
-		}
-	}
-
-	return nil
-}
-
-// ProcessMO handles a mobile-originated response (PoR from SIM).
-func (cs *CampaignService) ProcessMO(ctx context.Context, mo *kafkapkg.MOMessage) error {
-	// Find card by source MSISDN.
-	var card db.Card
-	if err := cs.db.WithContext(ctx).Where("msisdn = ?", mo.SourceMSISDN).First(&card).Error; err != nil {
-		return fmt.Errorf("find card by msisdn %s: %w", mo.SourceMSISDN, err)
-	}
-
-	// Find the most recent in_progress campaign_card for this card.
-	var cc db.CampaignCard
-	if err := cs.db.WithContext(ctx).
-		Where("card_id = ? AND status = ?", card.ID, "in_progress").
-		Order("updated_at DESC").
-		First(&cc).Error; err != nil {
-		return fmt.Errorf("find in_progress campaign card for card %s: %w", card.ID, err)
-	}
-
-	campaignID := cc.CampaignID
-
-	// Load the current command to get the application (for security profile).
-	var currentCmd db.CampaignCommand
-	if err := cs.db.WithContext(ctx).
-		Preload("Application").
-		Where("campaign_id = ? AND sequence = ?", campaignID, cc.CurrentStep).
-		First(&currentCmd).Error; err != nil {
-		return fmt.Errorf("find current command: %w", err)
-	}
-
-	// Parse the MO payload.
-	payloadBytes, err := hexutil.Decode(mo.PayloadHex)
-	if err != nil {
-		return fmt.Errorf("decode MO payload hex: %w", err)
-	}
-
-	// Build security profile and parse response.
-	secProfile := buildSecurityProfile(&currentCmd.Application)
-	resp, err := secProfile.ParseResponsePacket(payloadBytes, card.EncKey, card.AuthKey)
-	if err != nil {
-		return fmt.Errorf("parse response packet: %w", err)
-	}
-
-	// Update the message log with PoR data.
-	if cc.LastMsgID != nil {
-		porStatus := int16(resp.StatusCode)
-		cs.db.WithContext(ctx).
-			Model(&db.MessageLog{}).
-			Where("id = ?", *cc.LastMsgID).
-			Updates(map[string]interface{}{
-				"por_status_code": porStatus,
-				"por_data":        resp.Data,
-				"status":          "processed",
-			})
-	}
-
-	// Create an MO message log entry.
-	moLog := db.MessageLog{
-		ID:         uuid.New(),
-		CampaignID: &campaignID,
-		CardID:     card.ID,
-		Direction:  "MO",
-		RawPayload: payloadBytes,
-		Status:     "received",
-	}
-	cs.db.WithContext(ctx).Create(&moLog)
-
-	cs.logger.Info("received MO response",
-		zap.String("campaign_id", campaignID.String()),
-		zap.String("card_id", card.ID.String()),
-		zap.String("msisdn", mo.SourceMSISDN),
-		zap.Uint8("por_status", resp.StatusCode),
-		zap.String("por_data", hex.EncodeToString(resp.Data)),
-	)
-
-	// Evaluate PoR status.
-	if resp.StatusCode == gsm0348.RespOK {
-		cs.wsHub.BroadcastToCampaign(campaignID.String(), &WSEvent{
-			Type:       "card_status",
-			CampaignID: campaignID.String(),
-			CardID:     card.ID.String(),
-			Data: map[string]interface{}{
-				"por_status":   "ok",
-				"current_step": cc.CurrentStep,
-				"por_data":     hex.EncodeToString(resp.Data),
-			},
-		})
-
-		if err := cs.advanceCardStep(ctx, campaignID, card.ID); err != nil {
-			return fmt.Errorf("advance card step after MO: %w", err)
-		}
-	} else {
-		// PoR error -- mark card as failed.
-		errDesc := fmt.Sprintf("PoR error: status_code=0x%02X (%s)", resp.StatusCode, porStatusDescription(resp.StatusCode))
-		cc.Status = "failed"
-		cc.LastError = &errDesc
-		cc.UpdatedAt = time.Now()
-		if err := cs.db.WithContext(ctx).Save(&cc).Error; err != nil {
-			return fmt.Errorf("save failed campaign card: %w", err)
-		}
-
-		cs.wsHub.BroadcastToCampaign(campaignID.String(), &WSEvent{
-			Type:       "card_status",
-			CampaignID: campaignID.String(),
-			CardID:     card.ID.String(),
-			Data: map[string]interface{}{
-				"status":     "failed",
-				"por_status": fmt.Sprintf("0x%02X", resp.StatusCode),
-				"last_error": errDesc,
-			},
-		})
-
-		cs.logger.Warn("card failed due to PoR error",
-			zap.String("campaign_id", campaignID.String()),
-			zap.String("card_id", card.ID.String()),
-			zap.Uint8("status_code", resp.StatusCode),
-		)
-
-		cs.checkCampaignCompletion(ctx, campaignID)
-	}
-
-	return nil
-}
-
-// advanceCardStep moves a card to the next command step or marks as complete.
-func (cs *CampaignService) advanceCardStep(ctx context.Context, campaignID, cardID uuid.UUID) error {
-	var cc db.CampaignCard
-	if err := cs.db.WithContext(ctx).
-		Where("campaign_id = ? AND card_id = ?", campaignID, cardID).
-		First(&cc).Error; err != nil {
-		return fmt.Errorf("find campaign card: %w", err)
-	}
-
-	// Count total commands in campaign.
-	var totalCommands int64
-	cs.db.WithContext(ctx).
-		Model(&db.CampaignCommand{}).
-		Where("campaign_id = ?", campaignID).
-		Count(&totalCommands)
-
-	// Find the next sequence number.
-	var nextCmd db.CampaignCommand
-	err := cs.db.WithContext(ctx).
-		Where("campaign_id = ? AND sequence > ?", campaignID, cc.CurrentStep).
-		Order("sequence ASC").
-		First(&nextCmd).Error
-
-	if err != nil {
-		// No more commands -- mark card as completed.
-		cc.Status = "completed"
-		cc.UpdatedAt = time.Now()
-		if err := cs.db.WithContext(ctx).Save(&cc).Error; err != nil {
-			return fmt.Errorf("save completed campaign card: %w", err)
-		}
-
-		cs.wsHub.BroadcastToCampaign(campaignID.String(), &WSEvent{
-			Type:       "card_status",
-			CampaignID: campaignID.String(),
-			CardID:     cardID.String(),
-			Data: map[string]interface{}{
-				"status": "completed",
-			},
-		})
-
-		cs.logger.Info("card completed all steps",
-			zap.String("campaign_id", campaignID.String()),
-			zap.String("card_id", cardID.String()),
-		)
-
-		return cs.checkCampaignCompletion(ctx, campaignID)
-	}
-
-	// Advance to next step.
-	cc.CurrentStep = nextCmd.Sequence
-	cc.Status = "pending"
-	cc.RetryCount = 0
-	cc.UpdatedAt = time.Now()
-	if err := cs.db.WithContext(ctx).Save(&cc).Error; err != nil {
-		return fmt.Errorf("save advanced campaign card: %w", err)
-	}
-
-	// Check campaign is still running before processing next step.
-	var campaign db.Campaign
-	if err := cs.db.WithContext(ctx).
-		Preload("CampaignCommands", func(tx *gorm.DB) *gorm.DB {
-			return tx.Order("sequence ASC")
-		}).
-		Preload("CampaignCommands.Application").
-		First(&campaign, "id = ? AND status = ?", campaignID, "running").Error; err != nil {
-		cs.logger.Debug("campaign no longer running, not advancing card",
-			zap.String("campaign_id", campaignID.String()),
-		)
-		return nil
-	}
-
-	var card db.Card
-	if err := cs.db.WithContext(ctx).First(&card, "id = ?", cardID).Error; err != nil {
-		return fmt.Errorf("load card: %w", err)
-	}
-
-	return cs.processCardStep(ctx, &campaign, &card, &cc)
-}
-
-// checkCampaignCompletion checks if all cards are done and updates campaign status.
-func (cs *CampaignService) checkCampaignCompletion(ctx context.Context, campaignID uuid.UUID) error {
-	var pendingOrInProgress int64
-	cs.db.WithContext(ctx).
-		Model(&db.CampaignCard{}).
-		Where("campaign_id = ? AND status IN ?", campaignID, []string{"pending", "in_progress"}).
-		Count(&pendingOrInProgress)
-
-	if pendingOrInProgress > 0 {
-		// Still cards being processed.
-		return nil
-	}
-
-	// All cards are in a terminal state. Determine final campaign status.
-	var failedCount int64
-	cs.db.WithContext(ctx).
-		Model(&db.CampaignCard{}).
-		Where("campaign_id = ? AND status = ?", campaignID, "failed").
-		Count(&failedCount)
-
-	var completedCount int64
-	cs.db.WithContext(ctx).
-		Model(&db.CampaignCard{}).
-		Where("campaign_id = ? AND status = ?", campaignID, "completed").
-		Count(&completedCount)
-
-	now := time.Now()
-	var finalStatus string
-	if failedCount > 0 && completedCount == 0 {
-		finalStatus = "failed"
-	} else if failedCount > 0 {
-		finalStatus = "completed_with_errors"
-	} else {
-		finalStatus = "completed"
-	}
-
-	cs.db.WithContext(ctx).
-		Model(&db.Campaign{}).
-		Where("id = ?", campaignID).
-		Updates(map[string]interface{}{
-			"status":       finalStatus,
-			"completed_at": now,
-		})
-
-	cs.wsHub.Broadcast(&WSEvent{
-		Type:       "campaign_progress",
-		CampaignID: campaignID.String(),
-		Data: map[string]interface{}{
-			"status":       finalStatus,
-			"completed_at": now,
-			"completed":    completedCount,
-			"failed":       failedCount,
-		},
-	})
-
-	cs.logger.Info("campaign completed",
-		zap.String("campaign_id", campaignID.String()),
-		zap.String("final_status", finalStatus),
-		zap.Int64("completed_cards", completedCount),
-		zap.Int64("failed_cards", failedCount),
-	)
-
-	return nil
-}
+// ---------------------------------------------------------------------------
+// Helper functions (used by card_worker.go)
+// ---------------------------------------------------------------------------
 
 // buildSecurityProfile converts a db.Application to a gsm0348.SecurityProfile.
 func buildSecurityProfile(app *db.Application) *gsm0348.SecurityProfile {

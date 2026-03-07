@@ -39,10 +39,16 @@ func (a *API) UploadCAPFile(c *gin.Context) {
 	}
 	defer file.Close()
 
-	fileData, err := io.ReadAll(file)
+	const maxCAPSize = 10 * 1024 * 1024 // 10 MB
+	limitedReader := io.LimitReader(file, maxCAPSize+1)
+	fileData, err := io.ReadAll(limitedReader)
 	if err != nil {
 		a.logger.Error("failed to read uploaded file", zap.Error(err))
 		errorResponse(c, http.StatusInternalServerError, "failed to read uploaded file")
+		return
+	}
+	if len(fileData) > maxCAPSize {
+		errorResponse(c, http.StatusRequestEntityTooLarge, "CAP file exceeds 10 MB size limit")
 		return
 	}
 
