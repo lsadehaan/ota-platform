@@ -1,0 +1,16 @@
+smpp:
+  host: localhost
+  port: 2775
+  system_id: ota_user
+  password: ota_pass
+  system_type: OTA
+  source_addr: "357"
+  source_addr_ton: 0
+  source_addr_npi: 0
+  enquire_link_sec: 30
+  bind_timeout_sec: 10
+  submit_timeout_sec: 30
+
+kafka:
+  brokers:
+    - localhost:9092

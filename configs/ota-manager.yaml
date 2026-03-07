@@ -1,0 +1,18 @@
+server:
+  port: 8080
+
+database:
+  url: postgres://ota:ota_secret@localhost:5432/ota_platform?sslmode=disable
+
+kafka:
+  brokers:
+    - localhost:9092
+  topics:
+    send_sms: send-sms
+    sms_dlr: sms-dlr
+    sms_mo: sms-mo
+
+defaults:
+  max_retries: 3
+  throttle_sms_per_sec: 10
+  por_mode: REPLY_ALWAYS

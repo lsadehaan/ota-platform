@@ -1,0 +1,9 @@
+server:
+  port: 2775
+
+dlr:
+  delay_ms: 1000
+  success_rate: 0.95
+
+mo:
+  enabled: false
