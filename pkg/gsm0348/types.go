@@ -1,27 +1,31 @@
+// Package gsm0348 builds and parses secured packets for remote management of
+// UICCs over SMS: ETSI TS 102 225 (secured packet structure) as carried in
+// SMS-PP by 3GPP TS 31.115, with TS 102 226 compact remote responses.
 package gsm0348
 
 import "context"
 
-// CertificationMode defines the cryptographic checksum mode used in SPI1.
+// CertificationMode is the RC/CC/DS field of SPI1 (TS 102 225 5.1.1).
 type CertificationMode byte
 
 const (
-	CertNone CertificationMode = 0x00
-	CertRC   CertificationMode = 0x01
-	CertCC   CertificationMode = 0x02
-	CertDS   CertificationMode = 0x03
+	CertNone CertificationMode = 0x00 // no RC, CC or DS
+	CertRC   CertificationMode = 0x01 // redundancy check (CRC-32)
+	CertCC   CertificationMode = 0x02 // cryptographic checksum
+	CertDS   CertificationMode = 0x03 // digital signature (not implemented)
 )
 
-// CounterMode defines the counter replay protection mode used in SPI1.
+// CounterMode is the counter field of SPI1 (TS 102 225 5.1.1).
 type CounterMode byte
 
 const (
-	CounterNone        CounterMode = 0x00
-	CounterNoReplay    CounterMode = 0x01
-	CounterReplayCheck CounterMode = 0x02
+	CounterNone        CounterMode = 0x00 // no counter available
+	CounterNoReplay    CounterMode = 0x01 // counter available, no replay or sequence checking
+	CounterReplayCheck CounterMode = 0x02 // process if counter is higher than the RE value
+	CounterStrict      CounterMode = 0x03 // process if counter is one higher than the RE value
 )
 
-// PoRMode defines the Proof of Receipt mode used in SPI2.
+// PoRMode is the PoR field of SPI2.
 type PoRMode byte
 
 const (
@@ -30,17 +34,31 @@ const (
 	PoROnError PoRMode = 0x02
 )
 
-// CipherMode defines the cipher algorithm mode for KIc / KID.
+// PoR transport, SPI2 b6 (TS 31.115 4.2).
+const (
+	PoRViaDeliverReport byte = 0x00 // PoR in the SMS-DELIVER-REPORT (RP-ACK/RP-ERROR)
+	PoRViaSubmit        byte = 0x01 // PoR in a separate SMS-SUBMIT from the UICC
+)
+
+// Algorithm values for the b2b1 bits of KIc / KID (TS 102 225 5.1.2, 5.1.3).
+const (
+	AlgoImplicit byte = 0x00 // known implicitly by both entities (not usable here)
+	AlgoDES      byte = 0x01 // DES family; the mode selects DES / 3DES-2 / 3DES-3
+	AlgoAES      byte = 0x02 // AES: AES-CBC for KIc, AES-CMAC for KID
+)
+
+// CipherMode is the b4b3 mode of a DES-family KIc/KID. For AES the mode bits
+// are always 00 (AES-CBC for KIc, AES-CMAC for KID), so the mode is ignored.
 type CipherMode byte
 
 const (
 	CipherDES_CBC        CipherMode = 0x00
 	Cipher3DES_CBC_2Keys CipherMode = 0x01
 	Cipher3DES_CBC_3Keys CipherMode = 0x02
-	CipherAES_CBC        CipherMode = 0x03
+	CipherAES_CBC        CipherMode = 0x03 // selects AES when the algorithm is not given explicitly
 )
 
-// Response status codes returned in GSM 03.48 response packets.
+// Response status codes (TS 102 225 5.2.2, table 5.4).
 const (
 	RespOK                     = 0x00
 	RespRCCCDSFailed           = 0x01
@@ -53,10 +71,11 @@ const (
 	RespCNTRIncreaseNotAllowed = 0x08
 	RespTARUnknown             = 0x09
 	RespInsufficientMemory     = 0x0A
+	RespMoreTimeNeeded         = 0x0B // TS 31.115: the UICC will send the response in an SMS-SUBMIT
 )
 
-// SecurityProfile holds all the security parameters needed to build
-// GSM 03.48 command packets and parse response packets.
+// SecurityProfile holds the security parameters of one TAR (application) on
+// a card, as needed to build command packets and parse response packets.
 type SecurityProfile struct {
 	CertMode    CertificationMode
 	Ciphered    bool
@@ -64,50 +83,61 @@ type SecurityProfile struct {
 	PoRMode     PoRMode
 	PoRCertMode CertificationMode
 	PoRCiphered bool
-	PoRProtocol byte // 0x01 = SMS-DELIVER-REPORT, 0x02 = SMS-SUBMIT
+	PoRProtocol byte // PoRViaDeliverReport or PoRViaSubmit
 
-	KIcAlgo     byte
+	KIcAlgo     byte // AlgoDES or AlgoAES
 	KIcMode     CipherMode
-	KIcKeysetID byte
+	KIcKeysetID byte // 0..15
 
-	KIDAlgo     byte
+	KIDAlgo     byte // AlgoDES or AlgoAES
 	KIDMode     CipherMode
-	KIDKeysetID byte
-
-	// SecurityBytesWithLengthsAndUDHL controls whether the CPL field includes
-	// the UDHL and surrounding length bytes in the total count.
-	SecurityBytesWithLengthsAndUDHL bool
+	KIDKeysetID byte // 0..15
 }
 
-// CryptoProvider performs MAC and encryption without exposing raw key material.
+// CryptoProvider performs MAC and encryption without exposing raw key
+// material (for example an HSM).
+//
+// ComputeMAC receives the exact RC/CC input defined by TS 102 225 (no
+// padding added); the provider applies the algorithm's own padding: zero
+// padding to 8 octets for DES/3DES CBC-MAC, none for AES-CMAC. It returns the
+// full MAC; the caller truncates it to the CC length.
+// Encrypt receives block-aligned data and encrypts it in CBC mode with an
+// all-zero IV.
 type CryptoProvider interface {
 	ComputeMAC(ctx context.Context, cardID string, algo, mode string, data []byte) ([]byte, error)
 	Encrypt(ctx context.Context, cardID string, algo, mode string, data []byte) ([]byte, error)
 }
 
-// CommandPacketInput provides all variable data needed to build a single
-// GSM 03.48 command packet.
+// CommandPacketInput provides the variable data for one command packet.
 type CommandPacketInput struct {
 	TAR          [3]byte
 	Counter      [5]byte
-	CipheringKey []byte // Used when CryptoProvider is nil
-	SigningKey    []byte // Used when CryptoProvider is nil
-	UserData     []byte
+	CipheringKey []byte // KIc key; used when CryptoProvider is nil
+	SigningKey   []byte // KID key; used when CryptoProvider is nil
+	UserData     []byte // secured data, e.g. a TS 102 226 compact command string
 
-	// CryptoProvider, when set, is used for MAC and encryption operations
-	// instead of the raw CipheringKey/SigningKey fields above.
+	// CryptoProvider, when set, performs MAC and encryption instead of the
+	// raw CipheringKey/SigningKey above. CardID identifies the card's keys.
 	CryptoProvider CryptoProvider
-	// CardID is required when CryptoProvider is set, to identify which
-	// card's keys to use for the crypto operations.
-	CardID string
+	CardID         string
 }
 
-// ResponsePacket holds the parsed fields of a GSM 03.48 response packet.
+// ResponsePacket holds a parsed response packet (TS 102 225 5.2).
 type ResponsePacket struct {
 	TAR        [3]byte
 	Counter    [5]byte
 	PCNTR      byte
 	StatusCode byte
 	Signature  []byte
-	Data       []byte
+	Data       []byte // additional response data, padding removed
+
+	// Authenticated is true when the packet was processed with the PoR
+	// security of the profile: deciphered if PoRCiphered and the RC/CC
+	// verified if PoRCertMode requires one. It is false for an unsecured
+	// error PoR (some cards cannot secure the PoR of a rejected command).
+	Authenticated bool
+
+	// Remote is the decoded TS 102 226 compact remote response, when the
+	// status is PoR OK and Data is present.
+	Remote *CompactResponse
 }
