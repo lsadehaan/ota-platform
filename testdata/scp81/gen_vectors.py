@@ -297,7 +297,10 @@ def g1():
         "ETSI TS 102 223 8.38 (Timer value), TS 101 220 7.2 (CR bit)",
         "SGP.02 2.4.4.1 Table 4 (PSK identity format)"],
         vectors,
-        lab={"psk_identity": LAB_PSK_ID, "psk_identity_tlv": x(LAB_PSK_ID_TLV), "agent_id": LAB_AGENT_ID,
+        lab={"scp81_keyset": {"kvn": LAB["keyset"]["kvn"], "psk_kid": LAB["keyset"]["psk_kid"], "psk": LAB["keyset"]["psk"],
+                              "dek_kid": LAB["keyset"]["dek_kid"], "dek": LAB["keyset"]["dek"],
+                              "note": "public lab test keys (RFC 3686 examples), lab.yaml scp81.keyset"},
+             "psk_identity": LAB_PSK_ID, "psk_identity_tlv": x(LAB_PSK_ID_TLV), "agent_id": LAB_AGENT_ID,
              "counter": x(LAB_COUNTER), "sgp11_psk_id_resolved": SGP11_PSK_ID},
         sd_defaults_for_missing_fields=sd_defaults,
         missing_field_cases=mvec)
