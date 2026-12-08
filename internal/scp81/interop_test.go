@@ -344,7 +344,7 @@ func TestInterop(t *testing.T) {
 	t.Run("wrong-psk", func(t *testing.T) {
 		camp := e.arm(twoStepPlan(t))
 		out, err := run(t, "", openssl, opensslArgs(addr, ident, hex.EncodeToString(wrongPSK), "-tls1_2")...)
-		if err == nil || !(strings.Contains(out, "decrypt error") || strings.Contains(out, "bad record mac")) {
+		if err == nil || (!strings.Contains(out, "decrypt error") && !strings.Contains(out, "bad record mac")) {
 			t.Fatalf("wrong PSK: err %v\n%s", err, out)
 		}
 		if rec := e.lastSessionOrPending(t, camp); rec != "failed" {
