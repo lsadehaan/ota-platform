@@ -451,7 +451,7 @@ def g8():
                    "GnuTLS answers bad_record_mac (20) rather than unknown_psk_identity (it hides which identities exist)",
          "pcap": "pcap/g8_opaque74_binary_unknown_gnutls.pcapng"},
         {"name": "tls_unknown_opaque_identity_length", "source": "RFC 4279 2",
-         "expect": "server holding a 128-octet identity rejects a 74-octet one (no prefix matching): alert unknown_psk_identity (115)",
+         "expect": "server holding a 128-octet identity rejects its first 74 octets (no prefix matching): alert unknown_psk_identity (115)",
          "pcap": "pcap/g8_opaque128_text_unknown_py313.pcapng"},
     ]
     return doc("G8", "Negative cases", [

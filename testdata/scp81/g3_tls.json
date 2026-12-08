@@ -1072,10 +1072,7 @@
     "no_session_ticket_ext": true
    },
    "pcap_sha256": "BB2B5934D9ECC15972A15A0AD39BE6E01863FD1F19E443B05221421EB0A07711",
-   "verify_command": "tshark -r pcap/g3_python_srv_python_cli_cbc_full_session.pcapng -o tls.psk:7E24067817FAE0D743D6CE1F32539163 -d tcp.port==18443,tls -q -z follow,tls,ascii,0",
-   "notes": [
-    "replay_client exit 0"
-   ]
+   "verify_command": "tshark -r pcap/g3_python_srv_python_cli_cbc_full_session.pcapng -o tls.psk:7E24067817FAE0D743D6CE1F32539163 -d tcp.port==18443,tls -q -z follow,tls,ascii,0"
   },
   {
    "name": "g3_python_srv_openssl_cli_cbc_mfl512",
@@ -1236,10 +1233,7 @@
     "no_session_ticket_ext": true
    },
    "pcap_sha256": "545F647EC0EBD7795977D980408B2B82225E57F9AEEFE338ABAAA72917FD489F",
-   "verify_command": "tshark -r pcap/g3_python_srv_python_cli_gcm_full_session.pcapng -o tls.psk:7E24067817FAE0D743D6CE1F32539163 -d tcp.port==18443,tls -q -z follow,tls,ascii,0",
-   "notes": [
-    "replay_client exit 0"
-   ]
+   "verify_command": "tshark -r pcap/g3_python_srv_python_cli_gcm_full_session.pcapng -o tls.psk:7E24067817FAE0D743D6CE1F32539163 -d tcp.port==18443,tls -q -z follow,tls,ascii,0"
   },
   {
    "name": "g3_python_srv_openssl_cli_gcm_mfl512",
@@ -1633,14 +1627,14 @@
    "hint_state": "none",
    "psk_hex": "7E24067817FAE0D743D6CE1F32539163",
    "server_identity_hex": "5D3640386A4C6074474C763129345C4E297A7D3524756C3E7E596E4E50444A302125305C627B334C574C41587024263E614F74507A4479784156284D4F742443573C4A306E395D59247524516A76285A293C7441413445267344405673403E313A60404A67652E4F77376C475634727B7D25446A483E5138315A6B7C40286C5F",
-   "client_identity_hex": "4E285E39634263565043563B542B6143254A713C284A2B316D277B2F33683774437D2A526822773E29315C565258542C574D4E45753832585E2361296445285B463A3B713727585C732B",
+   "client_identity_hex": "5D3640386A4C6074474C763129345C4E297A7D3524756C3E7E596E4E50444A302125305C627B334C574C41587024263E614F74507A4479784156284D4F742443573C4A306E395D592475",
    "client_identity_length": 74,
-   "client_identity_text": "N(^9cBcVPCV;T+aC%Jq<(J+1m'{/3h7tC}*Rh\"w>)1\\VRXT,WMNEu82X^#a)dE([F:;q7'X\\s+",
+   "client_identity_text": "]6@8jL`tGLv1)4\\N)z}5$ul>~YnNPDJ0!%0\\b{3LWLAXp$&>aOtPzDyxAV(MOt$CW<J0n9]Y$u",
    "opaque_identity": {
     "length": 128,
     "kind": "text"
    },
-   "negative": "server holds a 128-octet opaque identity, client sends a 74-octet one",
+   "negative": "server holds a 128-octet opaque identity, client sends its first 74 octets (prefix)",
    "observed": {
     "negotiated_suite": "00A8",
     "server_hello_version": "0303",
@@ -1655,7 +1649,7 @@
     "server_hello_session_id_length": 32,
     "hint_sent": false,
     "hint_value": null,
-    "psk_identity_sent_hex": "4E285E39634263565043563B542B6143254A713C284A2B316D277B2F33683774437D2A526822773E29315C565258542C574D4E45753832585E2361296445285B463A3B713727585C732B",
+    "psk_identity_sent_hex": "5D3640386A4C6074474C763129345C4E297A7D3524756C3E7E596E4E50444A302125305C627B334C574C41587024263E614F74507A4479784156284D4F742443573C4A306E395D592475",
     "psk_identity_sent_matches_client": true,
     "alerts": [
      {
@@ -1673,7 +1667,7 @@
     "annexH_null_compression_only": true,
     "no_session_ticket_ext": true
    },
-   "pcap_sha256": "2B4E8F0BB7DB69DD07119EC1484ADA6384DCD90053FFB192F3A7BCC6D0CB85EC",
+   "pcap_sha256": "37D21E7A869D9F14B586906880666C9C4E32C35569377888CD20DE559805DA41",
    "verify_command": "tshark -r pcap/g8_opaque128_text_unknown_py313.pcapng -o tls.psk:7E24067817FAE0D743D6CE1F32539163 -d tcp.port==18443,tls -q -z follow,tls,ascii,0"
   },
   {
