@@ -335,6 +335,29 @@ func TestPoRDecodedAndLinked(t *testing.T) {
 	}
 }
 
+// A receipt that carries the PoR (network path) completes the card in one
+// event: report first, then the PoR.
+func TestReceiptWithPoR(t *testing.T) {
+	h := newHarness(t, 1, "camp")
+	h.activate("camp", "card1", 0)
+	mt := h.state("camp", "card1").LastMsgID
+	h.handle(pipeline.CardEvent{Type: "card.dlr_received", CampaignID: "camp", CardID: "card1", MsgID: mt,
+		DLRStatus: "DELIVRD", HasPoR: true, PayloadHex: porUD(0x00, "019000")})
+	if st := h.state("camp", "card1"); st.Status != "completed" {
+		t.Fatalf("state %s", st.Status)
+	}
+	var seq []string
+	for _, r := range h.states.rows {
+		seq = append(seq, fmt.Sprintf("%d:%s", r.TransitionSeq, r.Status))
+	}
+	if fmt.Sprint(seq) != "[1:awaiting_dlr 2:awaiting_mo 3:completed]" {
+		t.Fatalf("transitions %v", seq)
+	}
+	if por := h.states.rows[2].PoR; por == nil || por.Transport != "deliver_report" {
+		t.Fatalf("PoR %+v", por)
+	}
+}
+
 // A failed delivery whose report carries the card's PoR is decided by the
 // PoR: no resend (a resent packet would be rejected the same way).
 func TestFailedReportWithPoRDoesNotResend(t *testing.T) {

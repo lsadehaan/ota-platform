@@ -34,6 +34,8 @@ type CoordinationStore struct {
 
 	// Card state per (campaign, card): local cache over card_execution_states
 	cardStates sync.Map // campaignID + "/" + cardID -> *redispkg.CardState
+	evictAt    sync.Map // key -> time.Time: final states leave the cache after finalStateTTL
+	janitor    sync.Once
 
 	// Throttle: in-process rate limiters per campaign
 	throttleMu sync.Mutex
@@ -171,14 +173,38 @@ func (s *CoordinationStore) SetCampaignStatus(ctx context.Context, campaignID, s
 // handled asynchronously by the batched card state writer (RunCardStateWriter).
 // This avoids a synchronous 200-400ms Postgres write per card transition.
 func (s *CoordinationStore) SetCardState(_ context.Context, campaignID, cardID string, state *redispkg.CardState) error {
-	s.cardStates.Store(campaignID+"/"+cardID, state)
+	key := campaignID + "/" + cardID
+	s.cardStates.Store(key, state)
+	if state.Status != "completed" && state.Status != "failed" && state.Status != "skipped" {
+		s.evictAt.Delete(key) // e.g. retry-failed put the card back to work
+	}
 	return nil
 }
 
 // EvictCardState removes a card from the process-local cache.
 // Called when a card reaches terminal state to bound memory growth.
+// The card's state is final; it stays cached for finalStateTTL and is then
+// dropped, so that the cache does not grow with every campaign ever run.
 func (s *CoordinationStore) EvictCardState(campaignID, cardID string) {
-	s.cardStates.Delete(campaignID + "/" + cardID)
+	s.evictAt.Store(campaignID+"/"+cardID, time.Now().Add(finalStateTTL))
+	s.janitor.Do(func() { go s.evictLoop() })
+}
+
+// finalStateTTL is far longer than the batched writer's flush interval.
+const finalStateTTL = 10 * time.Minute
+
+func (s *CoordinationStore) evictLoop() {
+	t := time.NewTicker(time.Minute)
+	defer t.Stop()
+	for now := range t.C {
+		s.evictAt.Range(func(k, v any) bool {
+			if now.After(v.(time.Time)) {
+				s.evictAt.Delete(k)
+				s.cardStates.Delete(k)
+			}
+			return true
+		})
+	}
 }
 
 // GetCardState returns card state from the local cache or Postgres.

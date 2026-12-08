@@ -136,6 +136,30 @@ func TestLeaseOneCampaignPerCard(t *testing.T) {
 	}
 }
 
+// A free card goes to the campaign that started first.
+func TestLeaseStartOrder(t *testing.T) {
+	f := newLeaseFixture(t)
+	ctx := context.Background()
+	s := NewLeaseStore(f.db)
+	card := f.card()
+	a := f.campaign("running", time.Now().Add(-2*time.Minute))
+	b := f.campaign("running", time.Now().Add(-time.Minute))
+	f.state(a, card, "pending", 0)
+	f.state(b, card, "pending", 0)
+	if ok, holder, _ := s.Acquire(ctx, card, b); ok || holder != a {
+		t.Fatalf("B took the card before A: ok=%v holder=%s", ok, holder)
+	}
+	if ok, _, _ := s.Acquire(ctx, card, a); !ok {
+		t.Fatal("A could not take the card")
+	}
+	f.state(a, card, "awaiting_dlr", 0)
+	f.state(a, card, "completed", 0)
+	_ = s.Release(ctx, card, a)
+	if ok, _, _ := s.Acquire(ctx, card, b); !ok {
+		t.Fatal("B could not take the card after A")
+	}
+}
+
 // A lease whose campaign stopped working on the card is taken over.
 func TestLeaseStaleTakeover(t *testing.T) {
 	f := newLeaseFixture(t)

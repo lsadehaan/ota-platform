@@ -192,9 +192,10 @@ func (g *InProcessGateway) deliverHandler(d *smpp.Deliver) error {
 	return nil
 }
 
-// handleDLR turns a delivery receipt into a card.dlr_received event and, when
-// the receipt carries the handset's SMS-DELIVER-REPORT with the card's
-// response packet, a card.mo_received event with that PoR.
+// handleDLR turns a delivery receipt into a card.dlr_received event. When the
+// receipt carries the handset's SMS-DELIVER-REPORT with the card's response
+// packet, the event carries that PoR too (PayloadHex), so that the executor
+// handles report and PoR in order, as one event.
 func (g *InProcessGateway) handleDLR(d *smpp.Deliver) {
 	ctx := context.Background()
 	ctx, span := g.telemetry.startSpan(ctx, "inprocess-gateway.handle-dlr")
@@ -255,17 +256,9 @@ func (g *InProcessGateway) handleDLR(d *smpp.Deliver) {
 			g.logger.Warn("undecodable SMS-DELIVER-REPORT in receipt", zap.String("tpdu", event.DeliverReportHex), zap.Error(err))
 		} else if udh, _ := gsm0348.SplitResponseUD(rep.UD); rep.UDHI && udh != nil {
 			event.HasPoR = true
-			g.bus.MOCh <- pipeline.CardEvent{
-				Type:         "card.mo_received",
-				EventID:      uuid.New().String(),
-				CardID:       mapping.CardID,
-				CampaignID:   mapping.CampaignID,
-				MsgID:        mapping.MsgID,
-				SourceMSISDN: d.SourceAddr,
-				PayloadHex:   hex.EncodeToString(rep.UD),
-				Transport:    "deliver_report",
-				Timestamp:    time.Now(),
-			}
+			event.PayloadHex = hex.EncodeToString(rep.UD)
+			event.SourceMSISDN = d.SourceAddr
+			event.Transport = "deliver_report"
 		}
 	}
 	g.bus.DLRCh <- event
