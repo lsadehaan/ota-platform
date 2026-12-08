@@ -1,131 +1,296 @@
-function resolveAPIBase(): string {
-  if (process.env.NEXT_PUBLIC_API_URL) {
-    return process.env.NEXT_PUBLIC_API_URL.replace(/\/$/, '')
-  }
-  if (typeof window !== 'undefined') {
-    return ''
-  }
-  return (process.env.INTERNAL_API_URL || 'http://ota-api:8080').replace(/\/$/, '')
+// Client for the OTA Platform REST API v1. The console is served by the engine on the
+// same origin, so every call is a relative /api/v1/... path.
+
+import type {
+  ActivityEntry,
+  ApiKey,
+  Application,
+  ApplicationFields,
+  Campaign,
+  CampaignCard,
+  CAPFile,
+  CAPPreview,
+  Card,
+  CardCounter,
+  CardGroup,
+  CardImportResult,
+  CreateCampaignBody,
+  CreatedApiKey,
+  DashboardKPIs,
+  EFInfo,
+  ErrorSummary,
+  Health,
+  Me,
+  Message,
+  Page,
+  Preset,
+  Profile,
+  ProfileFields,
+  Scope,
+  Script,
+  Template,
+  TemplateBuild,
+  ThroughputPoint,
+} from "./types"
+
+const KEY_STORAGE = "ota.console.apiKey"
+
+export function getStoredKey(): string | null {
+  if (typeof window === "undefined") return null
+  return window.localStorage.getItem(KEY_STORAGE)
 }
 
-interface PaginatedResponse<T> {
-  data: T[]
-  total: number
-  page: number
-  page_size: number
-  total_pages: number
+export function storeKey(key: string) {
+  window.localStorage.setItem(KEY_STORAGE, key)
 }
 
-interface FetchOptions {
+export function clearStoredKey() {
+  window.localStorage.removeItem(KEY_STORAGE)
+}
+
+type UnauthorizedHandler = () => void
+let unauthorizedHandler: UnauthorizedHandler | null = null
+
+/** Called when the stored key is rejected (401); the auth provider returns to sign-in. */
+export function setUnauthorizedHandler(fn: UnauthorizedHandler | null) {
+  unauthorizedHandler = fn
+}
+
+export class ApiError extends Error {
+  status: number
+  constructor(status: number, message: string) {
+    super(message)
+    this.status = status
+  }
+}
+
+/** A message for a person, from any thrown value. */
+export function errorText(err: unknown): string {
+  if (err instanceof ApiError) {
+    if (err.status === 403) return `Your key does not allow this. ${err.message}`.trim()
+    return err.message
+  }
+  if (err instanceof Error) return err.message
+  return String(err)
+}
+
+type Params = Record<string, string | number | undefined | null>
+
+interface RequestOptions {
   method?: string
-  body?: any
-  params?: Record<string, string>
+  body?: unknown
+  params?: Params
+  key?: string
 }
 
-async function fetchAPI<T>(path: string, options: FetchOptions = {}): Promise<T> {
-  const base = resolveAPIBase()
-  const url = new URL(base ? `${base}${path}` : path, typeof window !== 'undefined' ? window.location.origin : undefined)
-  if (options.params) {
-    Object.entries(options.params).forEach(([k, v]) => url.searchParams.set(k, v))
+function buildURL(path: string, params?: Params): string {
+  const url = new URL(path, window.location.origin)
+  if (params) {
+    for (const [k, v] of Object.entries(params)) {
+      if (v !== undefined && v !== null && v !== "") url.searchParams.set(k, String(v))
+    }
   }
-  const headers: Record<string, string> = options.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }
-  const apiKey = process.env.NEXT_PUBLIC_API_KEY
-  if (apiKey) {
-    headers['Authorization'] = `Bearer ${apiKey}`
+  return url.pathname + url.search
+}
+
+async function send(path: string, opts: RequestOptions = {}): Promise<Response> {
+  const key = opts.key ?? getStoredKey()
+  const headers: Record<string, string> = { Accept: "application/json" }
+  if (key) headers["Authorization"] = `Bearer ${key}`
+  let body: BodyInit | undefined
+  if (opts.body instanceof FormData) {
+    body = opts.body
+  } else if (opts.body !== undefined) {
+    headers["Content-Type"] = "application/json"
+    body = JSON.stringify(opts.body)
   }
-  const res = await fetch(url.toString(), {
-    method: options.method || 'GET',
-    headers,
-    body: options.body instanceof FormData ? options.body : options.body ? JSON.stringify(options.body) : undefined,
-  })
+  let res: Response
+  try {
+    res = await fetch(buildURL(path, opts.params), { method: opts.method ?? "GET", headers, body })
+  } catch {
+    throw new ApiError(0, "The engine could not be reached. Check the network connection.")
+  }
   if (!res.ok) {
-    const err = await res.json().catch(() => ({ error: res.statusText }))
-    throw new Error(err.error || res.statusText)
+    let message = res.statusText || `Request failed (${res.status})`
+    try {
+      const json = await res.json()
+      if (json && typeof json.error === "string" && json.error) message = json.error
+    } catch {
+      // body was not JSON
+    }
+    if (res.status === 401 && opts.key === undefined) {
+      unauthorizedHandler?.()
+    }
+    throw new ApiError(res.status, message)
   }
-  const json = await res.json()
-  // Unwrap {data: ...} envelope for non-paginated responses.
-  // Paginated responses have 'total' alongside 'data' and are kept intact.
-  if (json && typeof json === 'object' && 'data' in json && !('total' in json)) {
-    return json.data as T
-  }
-  return json as T
+  return res
 }
 
-// Profiles
+async function readJSON(res: Response): Promise<any> {
+  if (res.status === 204) return null
+  const text = await res.text()
+  if (!text) return null
+  return JSON.parse(text)
+}
+
+/** Single resource: unwraps {data: ...}. */
+async function one<T>(path: string, opts: RequestOptions = {}): Promise<T> {
+  const json = await readJSON(await send(path, opts))
+  return (json?.data ?? null) as T
+}
+
+/** List: keeps the envelope with total/page/page_size/total_pages. */
+async function list<T>(path: string, params?: Params): Promise<Page<T>> {
+  const json = await readJSON(await send(path, { params }))
+  return {
+    data: json?.data ?? [],
+    total: json?.total ?? json?.data?.length ?? 0,
+    page: json?.page ?? 1,
+    page_size: json?.page_size ?? json?.data?.length ?? 0,
+    total_pages: json?.total_pages ?? 1,
+  }
+}
+
+/** Plain array under data (lists the contract does not paginate). */
+async function many<T>(path: string, params?: Params): Promise<T[]> {
+  const json = await readJSON(await send(path, { params }))
+  return (json?.data ?? []) as T[]
+}
+
+const post = <T>(path: string, body?: unknown) => one<T>(path, { method: "POST", body: body ?? {} })
+const put = <T>(path: string, body: unknown) => one<T>(path, { method: "PUT", body })
+const del = <T = unknown>(path: string, body?: unknown) => one<T>(path, { method: "DELETE", body })
+
+/** Fetches a file with the key and saves it in the browser. */
+export async function download(path: string, filename: string) {
+  const res = await send(path)
+  const blob = await res.blob()
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement("a")
+  a.href = url
+  a.download = filename
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  URL.revokeObjectURL(url)
+}
+
+const V1 = "/api/v1"
+
+export const authAPI = {
+  me: (key?: string) => one<Me>(`${V1}/me`, { key }),
+}
+
+export const keysAPI = {
+  list: () => list<ApiKey>(`${V1}/keys`, { page_size: 100 }),
+  create: (body: { name: string; scope: Scope }) => post<CreatedApiKey>(`${V1}/keys`, body),
+  revoke: (id: string) => del<ApiKey>(`${V1}/keys/${id}`),
+}
+
 export const profilesAPI = {
-  list: (params?: Record<string, string>) => fetchAPI<PaginatedResponse<any>>('/api/v1/profiles', { params }),
-  get: (id: string) => fetchAPI<any>(`/api/v1/profiles/${id}`),
-  create: (data: any) => fetchAPI<any>('/api/v1/profiles', { method: 'POST', body: data }),
-  update: (id: string, data: any) => fetchAPI<any>(`/api/v1/profiles/${id}`, { method: 'PUT', body: data }),
-  delete: (id: string) => fetchAPI<void>(`/api/v1/profiles/${id}`, { method: 'DELETE' }),
-  createApplication: (profileId: string, data: any) => fetchAPI<any>(`/api/v1/profiles/${profileId}/applications`, { method: 'POST', body: data }),
-  updateApplication: (profileId: string, appId: string, data: any) => fetchAPI<any>(`/api/v1/profiles/${profileId}/applications/${appId}`, { method: 'PUT', body: data }),
-  deleteApplication: (profileId: string, appId: string) => fetchAPI<void>(`/api/v1/profiles/${profileId}/applications/${appId}`, { method: 'DELETE' }),
+  list: (params?: Params) => list<Profile>(`${V1}/profiles`, { page_size: 100, ...params }),
+  get: (id: string) => one<Profile>(`${V1}/profiles/${id}`),
+  create: (body: ProfileFields & { applications?: ApplicationFields[] }) => post<Profile>(`${V1}/profiles`, body),
+  update: (id: string, body: Partial<ProfileFields>) => put<Profile>(`${V1}/profiles/${id}`, body),
+  delete: (id: string) => del(`${V1}/profiles/${id}`),
+  createApplication: (profileId: string, body: ApplicationFields) =>
+    post<Application>(`${V1}/profiles/${profileId}/applications`, body),
+  updateApplication: (profileId: string, appId: string, body: Partial<ApplicationFields>) =>
+    put<Application>(`${V1}/profiles/${profileId}/applications/${appId}`, body),
+  deleteApplication: (profileId: string, appId: string) => del(`${V1}/profiles/${profileId}/applications/${appId}`),
+  presets: () => many<Preset>(`${V1}/presets`),
 }
 
-// Cards
+export interface CardWrite {
+  iccid?: string
+  imsi?: string
+  msisdn?: string
+  profile_id?: string
+  kic?: string
+  kid?: string
+  kek?: string
+  status?: string
+}
+
 export const cardsAPI = {
-  list: (params?: Record<string, string>) => fetchAPI<PaginatedResponse<any>>('/api/v1/cards', { params }),
-  get: (id: string) => fetchAPI<any>(`/api/v1/cards/${id}`),
-  create: (data: any) => fetchAPI<any>('/api/v1/cards', { method: 'POST', body: data }),
-  update: (id: string, data: any) => fetchAPI<any>(`/api/v1/cards/${id}`, { method: 'PUT', body: data }),
-  delete: (id: string) => fetchAPI<void>(`/api/v1/cards/${id}`, { method: 'DELETE' }),
-  getCounters: (id: string) => fetchAPI<any[]>(`/api/v1/cards/${id}/counters`),
-  import: (formData: FormData) => fetchAPI<any>('/api/v1/cards/import', { method: 'POST', body: formData }),
+  list: (params?: Params) => list<Card>(`${V1}/cards`, params),
+  get: (id: string) => one<Card>(`${V1}/cards/${id}`),
+  create: (body: CardWrite) => post<Card>(`${V1}/cards`, body),
+  update: (id: string, body: CardWrite) => put<Card>(`${V1}/cards/${id}`, body),
+  delete: (id: string) => del(`${V1}/cards/${id}`),
+  counters: (id: string) => many<CardCounter>(`${V1}/cards/${id}/counters`),
+  messages: (id: string, params?: Params) => list<Message>(`${V1}/cards/${id}/messages`, params),
+  import: (file: File) => {
+    const form = new FormData()
+    form.append("file", file)
+    return one<CardImportResult>(`${V1}/cards/import`, { method: "POST", body: form })
+  },
+  export: () => download(`${V1}/cards/export`, "cards.csv"),
 }
 
-// Card Groups
 export const cardGroupsAPI = {
-  list: () => fetchAPI<PaginatedResponse<any>>('/api/v1/card-groups'),
-  get: (id: string) => fetchAPI<any>(`/api/v1/card-groups/${id}`),
-  create: (data: any) => fetchAPI<any>('/api/v1/card-groups', { method: 'POST', body: data }),
-  update: (id: string, data: any) => fetchAPI<any>(`/api/v1/card-groups/${id}`, { method: 'PUT', body: data }),
-  delete: (id: string) => fetchAPI<void>(`/api/v1/card-groups/${id}`, { method: 'DELETE' }),
-  addMembers: (id: string, cardIds: string[]) => fetchAPI<void>(`/api/v1/card-groups/${id}/members`, { method: 'POST', body: { card_ids: cardIds } }),
-  removeMembers: (id: string, cardIds: string[]) => fetchAPI<void>(`/api/v1/card-groups/${id}/members`, { method: 'DELETE', body: { card_ids: cardIds } }),
+  list: () => list<CardGroup>(`${V1}/card-groups`, { page_size: 100 }),
+  get: (id: string) => one<CardGroup>(`${V1}/card-groups/${id}`),
+  create: (body: { name: string; description?: string }) => post<CardGroup>(`${V1}/card-groups`, body),
+  update: (id: string, body: { name: string; description?: string }) => put<CardGroup>(`${V1}/card-groups/${id}`, body),
+  delete: (id: string) => del(`${V1}/card-groups/${id}`),
+  addMembers: (id: string, cardIds: string[]) => post(`${V1}/card-groups/${id}/members`, { card_ids: cardIds }),
+  removeMembers: (id: string, cardIds: string[]) => del(`${V1}/card-groups/${id}/members`, { card_ids: cardIds }),
 }
 
-// Campaigns
+export const templatesAPI = {
+  files: () => many<EFInfo>(`${V1}/files`),
+  list: () => many<Template>(`${V1}/templates`),
+  build: (id: string, params: Record<string, unknown>) => post<TemplateBuild>(`${V1}/templates/${id}/build`, { params }),
+}
+
 export const campaignsAPI = {
-  list: (params?: Record<string, string>) => fetchAPI<PaginatedResponse<any>>('/api/v1/campaigns', { params }),
-  get: (id: string) => fetchAPI<any>(`/api/v1/campaigns/${id}`),
-  create: (data: any) => fetchAPI<any>('/api/v1/campaigns', { method: 'POST', body: data }),
-  start: (id: string) => fetchAPI<void>(`/api/v1/campaigns/${id}/start`, { method: 'POST' }),
-  pause: (id: string) => fetchAPI<void>(`/api/v1/campaigns/${id}/pause`, { method: 'POST' }),
-  resume: (id: string) => fetchAPI<void>(`/api/v1/campaigns/${id}/resume`, { method: 'POST' }),
-  abort: (id: string) => fetchAPI<void>(`/api/v1/campaigns/${id}/abort`, { method: 'POST' }),
-  retryFailed: (id: string) => fetchAPI<void>(`/api/v1/campaigns/${id}/retry-failed`, { method: 'POST' }),
+  list: (params?: Params) => list<Campaign>(`${V1}/campaigns`, params),
+  get: (id: string) => one<Campaign>(`${V1}/campaigns/${id}`),
+  create: (body: CreateCampaignBody) => post<Campaign>(`${V1}/campaigns`, body),
+  cards: (id: string, params?: Params) => list<CampaignCard>(`${V1}/campaigns/${id}/cards`, params),
+  start: (id: string) => post<Campaign>(`${V1}/campaigns/${id}/start`),
+  pause: (id: string) => post<Campaign>(`${V1}/campaigns/${id}/pause`),
+  resume: (id: string) => post<Campaign>(`${V1}/campaigns/${id}/resume`),
+  abort: (id: string) => post<Campaign>(`${V1}/campaigns/${id}/abort`),
+  retryFailed: (id: string) => post<Campaign>(`${V1}/campaigns/${id}/retry-failed`),
 }
 
-// CAP Files
-export const capsAPI = {
-  list: () => fetchAPI<PaginatedResponse<any>>('/api/v1/caps'),
-  get: (id: string) => fetchAPI<any>(`/api/v1/caps/${id}`),
-  upload: (formData: FormData) => fetchAPI<any>('/api/v1/caps/upload', { method: 'POST', body: formData }),
-  delete: (id: string) => fetchAPI<void>(`/api/v1/caps/${id}`, { method: 'DELETE' }),
-  previewAPDUs: (id: string, maxBlockSize?: number) => fetchAPI<any>(`/api/v1/caps/${id}/apdu-preview`, { params: maxBlockSize ? { max_block_size: maxBlockSize.toString() } : undefined }),
+export const messagesAPI = {
+  list: (params?: Params) => list<Message>(`${V1}/monitoring/messages`, params),
+  get: (id: string) => one<Message>(`${V1}/monitoring/messages/${id}`),
 }
 
-// Scripts
 export const scriptsAPI = {
-  list: () => fetchAPI<PaginatedResponse<any>>('/api/v1/scripts'),
-  get: (id: string) => fetchAPI<any>(`/api/v1/scripts/${id}`),
-  create: (data: any) => fetchAPI<any>('/api/v1/scripts', { method: 'POST', body: data }),
-  update: (id: string, data: any) => fetchAPI<any>(`/api/v1/scripts/${id}`, { method: 'PUT', body: data }),
-  delete: (id: string) => fetchAPI<void>(`/api/v1/scripts/${id}`, { method: 'DELETE' }),
+  list: () => list<Script>(`${V1}/scripts`, { page_size: 100 }),
+  get: (id: string) => one<Script>(`${V1}/scripts/${id}`),
+  create: (body: { name: string; description?: string; target_tar: string; commands: string }) =>
+    post<Script>(`${V1}/scripts`, body),
+  update: (id: string, body: { name?: string; description?: string; target_tar?: string; commands?: string }) =>
+    put<Script>(`${V1}/scripts/${id}`, body),
+  delete: (id: string) => del(`${V1}/scripts/${id}`),
 }
 
-// Dashboard
+export const capsAPI = {
+  list: () => list<CAPFile>(`${V1}/caps`, { page_size: 100 }),
+  get: (id: string) => one<CAPFile>(`${V1}/caps/${id}`),
+  upload: (file: File) => {
+    const form = new FormData()
+    form.append("file", file)
+    return one<CAPFile>(`${V1}/caps/upload`, { method: "POST", body: form })
+  },
+  delete: (id: string) => del(`${V1}/caps/${id}`),
+  preview: (id: string, maxBlockSize?: number) =>
+    one<CAPPreview>(`${V1}/caps/${id}/apdu-preview`, { params: { max_block_size: maxBlockSize } }),
+}
+
 export const dashboardAPI = {
-  getKPIs: () => fetchAPI<any>('/api/v1/dashboard/kpis'),
-  getActivity: () => fetchAPI<any[]>('/api/v1/dashboard/activity'),
-  getSMSThroughput: () => fetchAPI<any[]>('/api/v1/dashboard/sms-throughput'),
+  kpis: () => one<DashboardKPIs>(`${V1}/dashboard/kpis`),
+  activity: () => many<ActivityEntry>(`${V1}/dashboard/activity`),
+  throughput: () => many<ThroughputPoint>(`${V1}/dashboard/sms-throughput`),
 }
 
-// Monitoring
 export const monitoringAPI = {
-  getHealth: () => fetchAPI<any>('/api/v1/monitoring/health'),
-  listMessages: (params?: Record<string, string>) => fetchAPI<PaginatedResponse<any>>('/api/v1/monitoring/messages', { params }),
-  getMessage: (id: string) => fetchAPI<any>(`/api/v1/monitoring/messages/${id}`),
-  getErrors: () => fetchAPI<any>('/api/v1/monitoring/errors'),
+  health: () => one<Health>(`${V1}/monitoring/health`),
+  errors: () => one<ErrorSummary>(`${V1}/monitoring/errors`),
 }

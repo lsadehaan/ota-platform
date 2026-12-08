@@ -4,240 +4,135 @@ import React, { useState } from "react"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { useQuery } from "@tanstack/react-query"
-import { campaignsAPI } from "@/lib/api"
-import type { Campaign, CampaignStatus, PaginatedResponse } from "@/lib/types"
+import { Plus, Search } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import { Badge } from "@/components/ui/badge"
 import { Progress } from "@/components/ui/progress"
-import { Skeleton } from "@/components/ui/skeleton"
-import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table"
-import { Plus, Search, ChevronLeft, ChevronRight } from "lucide-react"
-
-const STATUS_TABS = [
-  { value: "all", label: "All" },
-  { value: "running", label: "Running" },
-  { value: "scheduled", label: "Pending" },
-  { value: "completed", label: "Completed" },
-  { value: "failed", label: "Failed" },
-] as const
-
-function getStatusBadge(status: CampaignStatus) {
-  switch (status) {
-    case "draft":
-    case "scheduled":
-      return <Badge variant="secondary">{status}</Badge>
-    case "running":
-      return <Badge className="bg-blue-600 text-white hover:bg-blue-600/80 border-transparent">{status}</Badge>
-    case "completed":
-      return <Badge variant="outline" className="border-green-600 text-green-600">{status}</Badge>
-    case "failed":
-      return <Badge variant="destructive">{status}</Badge>
-    case "paused":
-      return <Badge variant="outline" className="border-yellow-500 text-yellow-600">{status}</Badge>
-    case "aborted":
-      return <Badge variant="destructive">{status}</Badge>
-    default:
-      return <Badge variant="secondary">{status}</Badge>
-  }
-}
-
-function formatCampaignType(type: string) {
-  return (type || "unknown")
-    .split("_")
-    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
-    .join(" ")
-}
-
-function formatDate(dateStr: string) {
-  if (!dateStr) return "-"
-  return new Date(dateStr).toLocaleDateString("en-US", {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  })
-}
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
+import { ErrorBox, NativeSelect, PageHeader, Pager, StatusPill } from "@/components/common"
+import { campaignsAPI } from "@/lib/api"
+import { useAuth } from "@/lib/auth"
+import { CAMPAIGN_STATUS_LABEL, campaignTone, formatDateTime, isCampaignActive } from "@/lib/format"
+import type { CampaignStatus } from "@/lib/types"
 
 export default function CampaignsPage() {
   const router = useRouter()
-  const [statusFilter, setStatusFilter] = useState("all")
+  const { can } = useAuth()
+  const [status, setStatus] = useState("")
   const [search, setSearch] = useState("")
   const [page, setPage] = useState(1)
-  const pageSize = 20
 
-  const params: Record<string, string> = {
-    page: page.toString(),
-    page_size: pageSize.toString(),
-  }
-  if (statusFilter !== "all") {
-    params.status = statusFilter
-  }
-  if (search.trim()) {
-    params.search = search.trim()
-  }
-
-  const { data, isLoading } = useQuery<PaginatedResponse<Campaign>>({
-    queryKey: ["campaigns", statusFilter, search, page],
-    queryFn: () => campaignsAPI.list(params),
+  const q = useQuery({
+    queryKey: ["campaigns", { status, search, page }],
+    queryFn: () => campaignsAPI.list({ status, search, page, page_size: 20 }),
+    refetchInterval: (query) => (query.state.data?.data.some((c) => isCampaignActive(c.status)) ? 2000 : 10000),
   })
 
-  const campaigns = data?.data ?? []
-  const totalPages = data?.total_pages ?? 1
-  const total = data?.total ?? 0
-
   return (
-    <div className="space-y-6">
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-3xl font-bold tracking-tight">Campaigns</h1>
-          <p className="text-muted-foreground mt-1">
-            Manage OTA campaign deployments
-          </p>
-        </div>
-        <Link href="/campaigns/new">
-          <Button>
-            <Plus className="mr-2 h-4 w-4" />
-            New Campaign
-          </Button>
-        </Link>
-      </div>
-
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-        <Tabs
-          value={statusFilter}
-          onValueChange={(value) => {
-            setStatusFilter(value)
-            setPage(1)
-          }}
-        >
-          <TabsList>
-            {STATUS_TABS.map((tab) => (
-              <TabsTrigger key={tab.value} value={tab.value}>
-                {tab.label}
-              </TabsTrigger>
-            ))}
-          </TabsList>
-        </Tabs>
-
-        <div className="relative w-full sm:w-72">
-          <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+    <div>
+      <PageHeader
+        title="Campaigns"
+        description="A campaign sends the same commands to a set of cards and tracks each card's answer."
+        actions={
+          can("operate") && (
+            <Button asChild>
+              <Link href="/campaigns/new/">
+                <Plus className="mr-2 h-4 w-4" /> New campaign
+              </Link>
+            </Button>
+          )
+        }
+      />
+      <div className="mb-4 flex flex-wrap gap-2">
+        <div className="relative w-72">
+          <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
           <Input
-            placeholder="Search campaigns..."
+            aria-label="Search campaigns by name"
+            placeholder="Search by name"
+            className="pl-9"
             value={search}
             onChange={(e) => {
               setSearch(e.target.value)
               setPage(1)
             }}
-            className="pl-9"
           />
         </div>
+        <NativeSelect
+          aria-label="Filter by status"
+          className="w-56"
+          value={status}
+          onChange={(e) => {
+            setStatus(e.target.value)
+            setPage(1)
+          }}
+        >
+          <option value="">All statuses</option>
+          {Object.entries(CAMPAIGN_STATUS_LABEL).map(([k, v]) => (
+            <option key={k} value={k}>
+              {v}
+            </option>
+          ))}
+        </NativeSelect>
       </div>
-
+      <ErrorBox error={q.error} className="mb-4" />
       <div className="rounded-md border">
         <Table>
           <TableHeader>
             <TableRow>
               <TableHead>Name</TableHead>
-              <TableHead>Type</TableHead>
               <TableHead>Status</TableHead>
-              <TableHead>Progress</TableHead>
-              <TableHead className="text-right">Cards</TableHead>
-              <TableHead className="text-right">Success</TableHead>
-              <TableHead className="text-right">Failed</TableHead>
+              <TableHead className="w-56">Progress</TableHead>
+              <TableHead>Cards</TableHead>
               <TableHead>Created</TableHead>
+              <TableHead>By</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
-            {isLoading ? (
-              Array.from({ length: 5 }).map((_, i) => (
-                <TableRow key={i}>
-                  {Array.from({ length: 8 }).map((_, j) => (
-                    <TableCell key={j}>
-                      <Skeleton className="h-4 w-full" />
-                    </TableCell>
-                  ))}
-                </TableRow>
-              ))
-            ) : campaigns.length === 0 ? (
+            {q.isLoading ? (
               <TableRow>
-                <TableCell colSpan={8} className="h-24 text-center text-muted-foreground">
-                  No campaigns found.
+                <TableCell colSpan={6} className="text-muted-foreground">
+                  Loading
+                </TableCell>
+              </TableRow>
+            ) : (q.data?.data.length ?? 0) === 0 ? (
+              <TableRow>
+                <TableCell colSpan={6} className="text-muted-foreground">
+                  No campaigns.
                 </TableCell>
               </TableRow>
             ) : (
-              campaigns.map((campaign) => (
-                <TableRow
-                  key={campaign.id}
-                  className="cursor-pointer"
-                  onClick={() => router.push(`/campaigns/${campaign.id}`)}
-                >
-                  <TableCell className="font-medium">{campaign.name}</TableCell>
-                  <TableCell>{formatCampaignType(campaign.type)}</TableCell>
-                  <TableCell>{getStatusBadge(campaign.status)}</TableCell>
-                  <TableCell className="min-w-[120px]">
+              q.data!.data.map((c) => (
+                <TableRow key={c.id} className="cursor-pointer" onClick={() => router.push(`/campaigns/view/?id=${c.id}`)}>
+                  <TableCell>
+                    <Link href={`/campaigns/view/?id=${c.id}`} className="font-medium hover:underline" onClick={(e) => e.stopPropagation()}>
+                      {c.name}
+                    </Link>
+                    {c.summary && <p className="text-xs text-muted-foreground">{c.summary}</p>}
+                  </TableCell>
+                  <TableCell>
+                    <StatusPill tone={campaignTone(c.status)}>{CAMPAIGN_STATUS_LABEL[c.status as CampaignStatus] ?? c.status}</StatusPill>
+                  </TableCell>
+                  <TableCell>
                     <div className="flex items-center gap-2">
-                      <Progress value={campaign.progress_percent} className="h-2 flex-1" />
-                      <span className="text-xs text-muted-foreground w-10 text-right">
-                        {campaign.progress_percent}%
-                      </span>
+                      <Progress value={c.stats?.progress_percent ?? 0} className="h-2" aria-label="Progress" />
+                      <span className="w-10 text-right text-xs tabular-nums">{Math.round(c.stats?.progress_percent ?? 0)}%</span>
                     </div>
                   </TableCell>
-                  <TableCell className="text-right">{campaign.total_cards}</TableCell>
-                  <TableCell className="text-right text-green-600">
-                    {campaign.success_cards}
+                  <TableCell className="text-sm tabular-nums">
+                    {c.stats?.completed ?? 0}/{c.stats?.total ?? 0}
+                    {(c.stats?.failed ?? 0) > 0 && <span className="ml-1 text-destructive">({c.stats.failed} failed)</span>}
                   </TableCell>
-                  <TableCell className="text-right text-red-600">
-                    {campaign.failed_cards}
-                  </TableCell>
-                  <TableCell className="text-muted-foreground">
-                    {formatDate(campaign.created_at)}
-                  </TableCell>
+                  <TableCell className="text-sm">{formatDateTime(c.created_at)}</TableCell>
+                  <TableCell className="text-sm">{c.created_by || "—"}</TableCell>
                 </TableRow>
               ))
             )}
           </TableBody>
         </Table>
       </div>
-
-      {totalPages > 1 && (
-        <div className="flex items-center justify-between">
-          <p className="text-sm text-muted-foreground">
-            Showing {(page - 1) * pageSize + 1} to{" "}
-            {Math.min(page * pageSize, total)} of {total} campaigns
-          </p>
-          <div className="flex items-center gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setPage((p) => Math.max(1, p - 1))}
-              disabled={page <= 1}
-            >
-              <ChevronLeft className="h-4 w-4" />
-              Previous
-            </Button>
-            <span className="text-sm text-muted-foreground px-2">
-              Page {page} of {totalPages}
-            </span>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-              disabled={page >= totalPages}
-            >
-              Next
-              <ChevronRight className="h-4 w-4" />
-            </Button>
-          </div>
+      {q.data && (
+        <div className="mt-3">
+          <Pager page={q.data.page} totalPages={q.data.total_pages} total={q.data.total} onChange={setPage} />
         </div>
       )}
     </div>
