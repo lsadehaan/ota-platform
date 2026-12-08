@@ -1,15 +1,11 @@
-FROM node:20-alpine AS builder
+# Builds the static console (out/). The engine serves these files at / (OTA_WEB_DIR);
+# this image only carries them, e.g. for COPY --from in the engine image.
+FROM node:20-alpine AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY . .
 RUN npm run build
 
-FROM node:20-alpine
-WORKDIR /app
-COPY --from=builder /app/.next/standalone ./
-COPY --from=builder /app/.next/static ./.next/static
-COPY --from=builder /app/public ./public
-EXPOSE 3000
-ENV PORT=3000
-CMD ["node", "server.js"]
+FROM scratch
+COPY --from=build /app/out /web
