@@ -245,6 +245,8 @@ export type CampaignCardStatus =
   | "queued"
   | "awaiting_dlr"
   | "awaiting_por"
+  | "awaiting_session"
+  | "in_session"
   | "completed"
   | "failed"
   | "skipped"
@@ -420,4 +422,62 @@ export interface SimFile {
 export interface SimCardDetail extends SimCardSummary {
   updated_at: string
   files: SimFile[]
+}
+
+export interface CardKeyInfo {
+  kvn: number
+  kid: number
+  type: string
+  usage: string
+  algorithm: string
+  length: number
+  kcv: string
+  kcv_method: string
+  kcv_source: string
+  status: string
+  import_batch_id: string | null
+  source_file: string | null
+  source_line: number | null
+  updated_at: string
+}
+
+export interface SCP81Status {
+  enabled: boolean
+  admin_path?: string
+  connect_ip?: string
+  connect_port?: number
+  http_host?: string
+  rfm_aid?: string
+  psk_derivers: string[]
+}
+
+export interface CardSCP81 {
+  sd_aid: string
+  eid?: string
+  identity_format: "sgp02" | "opaque"
+  opaque_identity?: string
+  kvn: number
+  psk_kid: number
+  psk_source: "stored" | "derived"
+  psk_deriver?: string
+  psk_master_key_ref?: string
+  connect_ip: string | null
+  connect_port: number | null
+  http_host?: string
+  endpoint_source: "card" | "group" | "deployment"
+}
+
+export interface SCP81Session {
+  id: string
+  campaign_id: string | null
+  card_id: string
+  status: string
+  cipher: string | null
+  tls_version: string | null
+  max_fragment_length: number | null
+  resumes: number
+  steps: unknown[] | null
+  error: string | null
+  created_at: string
+  finished_at: string | null
 }

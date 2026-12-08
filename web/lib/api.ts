@@ -12,6 +12,8 @@ import type {
   CAPPreview,
   Card,
   CardCounter,
+  CardKeyInfo,
+  CardSCP81,
   CardGroup,
   CardImportResult,
   CreateCampaignBody,
@@ -27,6 +29,8 @@ import type {
   Profile,
   ProfileFields,
   Scope,
+  SCP81Session,
+  SCP81Status,
   Script,
   Template,
   TemplateBuild,
@@ -219,6 +223,8 @@ export const cardsAPI = {
   update: (id: string, body: CardWrite) => put<Card>(`${V1}/cards/${id}`, body),
   delete: (id: string) => del(`${V1}/cards/${id}`),
   counters: (id: string) => many<CardCounter>(`${V1}/cards/${id}/counters`),
+  keys: (id: string) => many<CardKeyInfo>(`${V1}/cards/${id}/keys`),
+  scp81: (id: string) => one<CardSCP81>(`${V1}/cards/${id}/scp81`),
   messages: (id: string, params?: Params) => list<Message>(`${V1}/cards/${id}/messages`, params),
   import: (file: File) => {
     const form = new FormData()
@@ -226,6 +232,11 @@ export const cardsAPI = {
     return one<CardImportResult>(`${V1}/cards/import`, { method: "POST", body: form })
   },
   export: () => download(`${V1}/cards/export`, "cards.csv"),
+}
+
+export const scp81API = {
+  status: () => one<SCP81Status>(`${V1}/scp81`),
+  sessions: (params?: Params) => many<SCP81Session>(`${V1}/scp81/sessions`, params),
 }
 
 export const cardGroupsAPI = {

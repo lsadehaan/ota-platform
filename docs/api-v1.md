@@ -158,6 +158,38 @@ Request:
 ImportResult: `{batch_id, dry_run, cards, keys, inserted, updated, results: [{iccid, line,
 card_id, status: inserted|updated|rejected, inserted, updated}], error_count, errors}`.
 
+### SCP81 (admin over HTTPS)
+
+Present when the engine runs with SCP81 (`SCP81_SOCKET_DIR`); otherwise these return
+409 and the SCP81 templates are not listed. See [scp81.md](scp81.md).
+
+| Method | Path | Scope | |
+|---|---|---|---|
+| GET | `/scp81` | read | `{enabled, admin_path, connect_ip, connect_port, http_host, rfm_aid, psk_derivers}` |
+| GET | `/cards/:id/scp81` | read | the card's settings and the endpoint in force (404 if none) |
+| PUT | `/cards/:id/scp81` | admin | create or replace the settings |
+| PUT | `/card-groups/:id/scp81-endpoint` | operate | `{connect_ip, connect_port, http_host}` for the group's cards |
+| DELETE | `/card-groups/:id/scp81-endpoint` | operate | remove it |
+| GET | `/scp81/sessions` | read | `?card_id=&campaign_id=&status=`, newest first |
+
+`PUT /cards/:id/scp81`:
+
+```json
+{"sd_aid": "a000000151000000", "identity_format": "opaque", "opaque_identity": "<1–255 bytes hex>",
+ "kvn": 64, "psk_kid": 1, "psk_source": "stored",
+ "connect_ip": "192.0.2.10", "connect_port": 8443, "http_host": "ras.example"}
+```
+
+- `identity_format` `sgp02` (the identity is built from `eid`, SGP.02 2.4.4) or `opaque`
+  (the exact bytes the card sends; unique across cards, 409 if another card has it).
+- `psk_source` `stored` (the PSK is key `psk_kid` of key set `kvn` in the key store) or
+  `derived` (`psk_deriver`, one of the registered derivers, and `psk_master_key_ref`).
+- `connect_ip` must be an IP address; a host name needs the Amendment B v1.2 DNS tags
+  (not supported).
+
+Card statuses of SCP81 campaigns add `awaiting_session` (trigger delivered, waiting for
+the card to connect) and `in_session` (admin session running).
+
 ## Files and templates
 
 `GET /files` (read): the EFs the RFM templates know:

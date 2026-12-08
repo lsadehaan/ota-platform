@@ -33,6 +33,8 @@ export const CARD_STATUS_LABEL: Record<CampaignCardStatus, string> = {
   queued: "Queued — waiting for another campaign on this card",
   awaiting_dlr: "Waiting for delivery",
   awaiting_por: "Waiting for PoR",
+  awaiting_session: "Waiting for the card to connect (SCP81)",
+  in_session: "Admin session running (SCP81)",
   completed: "Done",
   failed: "Failed",
   skipped: "Skipped",
@@ -70,6 +72,8 @@ export function cardTone(s: string): Tone {
   switch (s) {
     case "awaiting_dlr":
     case "awaiting_por":
+    case "awaiting_session":
+    case "in_session":
       return "info"
     case "queued":
       return "warning"

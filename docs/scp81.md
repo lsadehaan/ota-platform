@@ -6,9 +6,98 @@ connection to the remote administration server (RAS), and the engine drives an
 HTTP admin session over it (Amendment B 3.4/3.5, SGP.02 2.4.4): RAM/RFM scripts
 in expanded format, PUT KEY for PSK rotation.
 
-This document covers the key store the session depends on. The rest of the
-SCP81 design (TLS terminator, admin server, session orchestration, API and
-console) is described in the sections added with that work.
+
+## Architecture
+
+```
+card --BIP/TCP--> scp81-tlsd (C, OpenSSL)  --key.sock-->  engine key service (keystore)
+                  TLS 1.2 PSK terminator   --admin.sock-> engine admin server (HTTP, sessions)
+engine executor --SMPP (go-smsc)--> trigger SMS (SCP80, TAR B20100) --> card
+```
+
+- **`scp81-tlsd`** (`cmd/scp81-tlsd`, C, OpenSSL 3) terminates TLS. TLS 1.2 only;
+  PSK-AES128-CBC-SHA256 and PSK-AES128-GCM-SHA256; PSK-NULL-SHA256 only with
+  `--allow-null` (a lab flag, `@SECLEVEL=0`). No session tickets, no session cache, no
+  renegotiation; max fragment length (RFC 6066) as the client asks, down to 512.
+  Handshake and idle timeouts and a connection cap (`--handshake-timeout`,
+  `--idle-timeout`, `--max-conns`).
+- The PSK callback asks the engine over `key.sock` (`PSK <hex identity>` →
+  `OK <ticket> <hex psk>` or `NO`); an unknown identity aborts the handshake. The PSK
+  is cleansed after use and never logged; the identity is logged sanitised. A handshake
+  that fails after the identity was known is reported (`FAIL <ticket> <reason>`).
+- Plaintext goes to `admin.sock` behind a header line
+  `SCP81/1 <ticket> <cipher> <version> <peer> <mfl>\r\n`. The ticket is one-time
+  (2 minutes, at most 4096 outstanding) and ties the connection to the identity that
+  was resolved; the admin server never trusts an identity from the plaintext side.
+- Both sockets live in `SCP81_SOCKET_DIR` (0700), mode 0600; the engine checks the
+  peer uid with `SO_PEERCRED` (`SCP81_SIDECAR_UID`).
+
+Why a separate C terminator rather than Go `crypto/tls`: Go's TLS has no PSK cipher
+suites. The alternatives were cgo OpenSSL inside the engine or a young pure-Go PSK
+library. The sidecar:
+
+- keeps memory-unsafe TLS parsing of card input out of the process that holds the
+  key store;
+- keeps the engine `CGO_ENABLED=0`;
+- uses OpenSSL, which is independent of the TLS stacks cards and simulators use
+  (typically mbed TLS), so interop tests compare two implementations;
+- avoids `tlsx`-style Go PSK libraries, which are young and lack the NULL suites.
+
+Build: `make -C cmd/scp81-tlsd` (needs `libssl-dev`); `make -C cmd/scp81-tlsd asan`
+for the sanitizer build the interop tests use.
+
+## Trigger and endpoint
+
+The trigger is an SCP80 secured SMS to the ISD's TAR (application of the campaign,
+e.g. B20100) whose secured data is the Amendment B trigger
+`81{83 84 85 86 89{8A 8B 8C}}`. The engine sends it through the normal SMS path
+(SMPP to go-smsc); nothing in go-smsc is SCP81-specific.
+
+The RAS is a plain TCP endpoint. The address and port the card is told to connect to
+(tag '84') and the HTTP Host ('8A') are set at three levels, the most specific wins:
+
+1. card (`PUT /api/v1/cards/:id/scp81`, `connect_ip`, `connect_port`, `http_host`);
+2. card group (`PUT /api/v1/card-groups/:id/scp81-endpoint`);
+3. deployment (`SCP81_CONNECT=ip:port`, `SCP81_HTTP_HOST`).
+
+They are independent of where `scp81-tlsd` listens (NAT, VPN, relays). Only IP
+addresses are supported: a host name needs the DNS tags of Amendment B v1.2, which
+are not implemented.
+
+## Engine configuration
+
+SCP81 is on when `SCP81_SOCKET_DIR` is set.
+
+| Variable | Meaning |
+|---|---|
+| `SCP81_SOCKET_DIR` | directory for `key.sock` and `admin.sock` |
+| `SCP81_SIDECAR_UID` | uid of `scp81-tlsd` (default: the engine's) |
+| `SCP81_CONNECT`, `SCP81_HTTP_HOST` | deployment default endpoint ('84', '8A') |
+| `SCP81_ADMIN_PATH` | first POST URI ('8C'), default `/scp81/admin` |
+| `SCP81_BEARER`, `SCP81_BUFFER_SIZE`, `SCP81_APN` | OPEN CHANNEL parameters |
+| `SCP81_RETRY` | `<counter>/<delay s>` retry policy ('86') |
+| `SCP81_SESSION_TIMEOUT_SEC`, `SCP81_RESUME_WINDOW_SEC` | session deadline, resume window |
+| `SCP81_MAX_SESSIONS` | sessions at a time |
+| `SCP81_RFM_AID` | default RFM application AID for the templates |
+| `SCP81_AGENT_ID` | `off` drops the SGP.02 Agent ID ('8B') |
+
+## Campaigns and sessions
+
+An SCP81 campaign is created like a template campaign
+(`template.id` = `scp81_rfm_read_file`, `scp81_rfm_update_file`, ...;
+`application_id` = the trigger application with its SCP80 keys). The session plan is
+stored in `template_params.scp81`. Every target card needs SCP81 settings.
+
+Per card: the executor builds the trigger, sends it (card status `awaiting_dlr`), and
+on delivery waits for the connection (`awaiting_session`). When the card connects with
+the identity of that card, the session runs (`in_session`); the admin server sends the
+plan's scripts, collects the responses and finishes the card `completed` or `failed`.
+A card that does not connect before the deadline fails; another attempt
+(`max_attempts`) sends a new trigger. An interrupted session can resume within
+`SCP81_RESUME_WINDOW_SEC` (Amendment B 3.5, `X-Admin-Resume`).
+
+`GET /api/v1/scp81/sessions` lists sessions (TLS cipher, version, max fragment length,
+scripts and responses, error); the console shows them on the card page.
 
 ## Key store
 

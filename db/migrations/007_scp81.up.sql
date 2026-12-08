@@ -38,6 +38,8 @@ CREATE TABLE scp81_cards (
     CHECK (identity_format <> 'opaque' OR opaque_identity IS NOT NULL)
 );
 
+CREATE UNIQUE INDEX idx_scp81_cards_opaque_identity ON scp81_cards (opaque_identity) WHERE opaque_identity IS NOT NULL;
+
 CREATE TABLE scp81_group_endpoints (
     card_group_id UUID PRIMARY KEY REFERENCES card_groups(id) ON DELETE CASCADE,
     connect_ip    INET NOT NULL,

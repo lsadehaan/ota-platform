@@ -136,9 +136,13 @@ var persistedCardStatuses = map[string][]string{
 	"queued":       {"queued"},
 	"awaiting_dlr": {"awaiting_dlr", "in_progress"},
 	"awaiting_por": {"awaiting_mo"},
-	"completed":    {"completed"},
-	"failed":       {"failed"},
-	"skipped":      {"skipped"},
+	// SCP81: trigger delivered, waiting for the card's TLS connection; admin
+	// session running.
+	"awaiting_session": {"awaiting_session"},
+	"in_session":       {"in_session"},
+	"completed":        {"completed"},
+	"failed":           {"failed"},
+	"skipped":          {"skipped"},
 }
 
 // normalizePoR decodes a stored PoR with lowercase hex fields and the counter
@@ -431,7 +435,13 @@ func (a *API) createCampaign(c *gin.Context) {
 				return err
 			}
 		}
-		return addTargets(ctx, tx, camp.ID, cardIDs, groupID, profileIDs, apps)
+		if err := addTargets(ctx, tx, camp.ID, cardIDs, groupID, profileIDs, apps); err != nil {
+			return err
+		}
+		if camp.CampaignType == "scp81" {
+			return checkSCP81Targets(ctx, tx, camp.ID)
+		}
+		return nil
 	})
 	if err != nil {
 		a.fail(c, err)
@@ -497,6 +507,13 @@ func (a *API) campaignFromRequest(ctx context.Context, req createCampaignRequest
 		params := req.Template.Params
 		if params == nil {
 			params = map[string]any{}
+		}
+		if strings.HasPrefix(req.Template.ID, "scp81_") {
+			cmds, err := a.scp81Campaign(&camp, app, req.Template.ID, params)
+			if err != nil {
+				return camp, nil, nil, err
+			}
+			return camp, cmds, []db.Application{app}, nil
 		}
 		build, err := rfm.BuildScript(req.Template.ID, params)
 		if err != nil {
