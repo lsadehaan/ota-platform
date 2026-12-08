@@ -111,3 +111,24 @@ Validation was read-only: five provisioning tests and in-memory cleanup checks p
 | 5 | KCV columns whose target takes its version from the row are left to the per-row check too (KIC_KCV with KIC1_KCV). |
 | 6 | The XML preflight uses the same charset handling as the decode and limits Order, CreateSubscription, MBCard, SecurityDomain and Keyset elements to MaxRecords each (16 x MaxRecords elements in all). |
 | new | Batch listings, HLR presence checks and ownership count cleanup and update-not-restored rows as live. |
+
+## Re-review (round 4, verbatim)
+
+1. **Partly — secret metadata:** Decimal keys under `Comment` are now masked, but `report.go:328` still exposes arbitrary-length digit strings under identity names, including a 32-digit key labeled `IMSI`; validate identity lengths before exempting them.
+2. **Resolved — upload fallback:** Previously verified as resolved and unchanged by these diffs; `subscribers.go` is absent from this snapshot.
+3. **Resolved — rollback authentication and flags:** Restoration checks cleared authentication and restores both enable flags; all five provisioning tests pass.
+4. **Resolved — abandoned subscriber cleanup:** Creation records the HLR identity immediately, and failed deletions retain the actionable `cleanup` state.
+5. **Resolved — implicit/explicit columns:** Implicit KCV targets now defer duplicate detection until row KVN resolution.
+6. **Resolved — XML allocation limits:** Preflight uses the actual charset conversion and bounds each allocated collection before decoding.
+7. **Resolved — cleanup batch listings:** Both incomplete rollback states now receive subscriber counts and HLR presence checks.
+
+**NEW — High, `tools/hlr_import.py:652`:** The later-batch deletion guard still excludes every failed batch, including those containing `update-not-restored`; an in-memory reproduction confirmed deleting the original batch removes that subscriber without `--force`. Include failed batches’ `LIVE` rows in the guard and apply the same correction to ownership lookup at line 190.
+
+**Verdict: Changes required — identity metadata can still leak keys, and failed rollback states bypass deletion protection.**
+
+### Resolution of round 4
+
+| # | Fix |
+|---|---|
+| 1 | Identity names exempt only 6-20 digit values. |
+| new | Failed batches take part in ownership and in the later-batch delete guard (their live rows are still in osmo-hlr). |

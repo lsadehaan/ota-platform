@@ -32,7 +32,7 @@ func TestReviewFindings(t *testing.T) {
 		t.Errorf("AES with an 8-byte key accepted")
 	}
 	// 3: secret-looking header and input values are not in the report.
-	out := "*HEADER DESCRIPTION\nCustomer: LAB\nOP: cdc202d5123e20f62b6d676ac72cb318\nNote: aabbccddeeff00112233\nPIN1: 4321\nComment: 00112233445566778899001122334455\n" +
+	out := "*HEADER DESCRIPTION\nCustomer: LAB\nOP: cdc202d5123e20f62b6d676ac72cb318\nNote: aabbccddeeff00112233\nPIN1: 4321\nComment: 00112233445566778899001122334455\nIMSI: 99887766554433221100998877665544\n" +
 		"Transport_key: 7\nvar_In:\n ICCID: 8999901000000001003\n IMSI: 001010000000500\n" +
 		"var_Out: ICCID/IMSI/KI\n8999901000000001003 001010000000500 000102030405060708090a0b0c0d0e0f\n"
 	f, err = Parse(strings.NewReader(out), Options{})
@@ -41,7 +41,7 @@ func TestReviewFindings(t *testing.T) {
 	}
 	b, _ := json.Marshal(f.Report(5))
 	js := string(b)
-	for _, s := range []string{"cdc202d5", "aabbccddeeff", "4321", "0011223344556677"} {
+	for _, s := range []string{"cdc202d5", "aabbccddeeff", "4321", "0011223344556677", "9988776655"} {
 		if strings.Contains(js, s) {
 			t.Errorf("report shows header secret %s…", s)
 		}
