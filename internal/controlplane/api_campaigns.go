@@ -143,7 +143,7 @@ type CreateCampaignRequest struct {
 	CardGroupID       string           `json:"card_group_id"`
 	CAPFileID         string           `json:"cap_file_id"`
 	ScriptID          string           `json:"script_id"`
-	MaxRetries        int              `json:"max_retries"`
+	MaxRetries        *int             `json:"max_retries"` // attempts per card; default 3
 	ThrottleSMSPerSec int              `json:"throttle_sms_per_sec"`
 	MaxConcatOverride int              `json:"max_concat_override"`
 	ScheduledAt       string           `json:"scheduled_at"`
@@ -342,7 +342,14 @@ func (a *API) CreateCampaign(c *gin.Context) {
 		Name:         req.Name,
 		CampaignType: req.CampaignType,
 		Status:       "pending",
-		MaxRetries:   req.MaxRetries,
+		MaxRetries:   3,
+	}
+	if req.MaxRetries != nil {
+		if *req.MaxRetries < 0 {
+			errorResponse(c, http.StatusBadRequest, "max_retries must be >= 0")
+			return
+		}
+		campaign.MaxRetries = *req.MaxRetries
 	}
 
 	if req.ThrottleSMSPerSec > 0 {

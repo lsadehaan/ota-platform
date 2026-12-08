@@ -76,7 +76,7 @@ type Campaign struct {
 	CAPFileID         *uuid.UUID        `gorm:"type:uuid;column:cap_file_id" json:"cap_file_id,omitempty"`
 	ScriptID          *uuid.UUID        `gorm:"type:uuid;column:script_id" json:"script_id,omitempty"`
 	ScheduledAt       *time.Time        `json:"scheduled_at,omitempty"`
-	MaxRetries        int               `gorm:"not null;default:3" json:"max_retries"`
+	MaxRetries        int               `gorm:"not null" json:"max_retries"`
 	ThrottleSMSPerSec *int              `gorm:"column:throttle_sms_per_sec" json:"throttle_sms_per_sec,omitempty"`
 	MaxConcatOverride *int              `json:"max_concat_override,omitempty"`
 	StartedAt         *time.Time        `json:"started_at,omitempty"`
