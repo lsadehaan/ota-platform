@@ -797,7 +797,7 @@
   },
   {
    "name": "learn_note_56_byte_trigger",
-   "source": "master_plan 03-telco-sip/learn/02-modern-ota-scp81-bip-psk.md 4.2 (illustrative; CR-set tags)",
+   "source": "illustrative trigger from our own learning notes, not a spec template (CR-set tags; values card0001, ota.lab, /ras, port 2560, 192.0.2.10 are illustrative)",
    "note": "comprehension tags with CR set (B5/B9/BC/BE); 56 bytes",
    "trigger_tlv": "813683348413B50103B9020400BC030201BBBE0521C000020A850C086361726430303031024001890F8A076F74612E6C61628C042F726173",
    "trigger_len": 56,
