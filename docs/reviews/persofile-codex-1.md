@@ -132,3 +132,7 @@ Validation was read-only: five provisioning tests and in-memory cleanup checks p
 |---|---|
 | 1 | Identity names exempt only 6-20 digit values. |
 | new | Failed batches take part in ownership and in the later-batch delete guard (their live rows are still in osmo-hlr). |
+
+## Re-review (round 5, parser items)
+
+Secret metadata: resolved (identity names show only 6-20 digit values). The remaining item was in the lab HLR import (private repo).
