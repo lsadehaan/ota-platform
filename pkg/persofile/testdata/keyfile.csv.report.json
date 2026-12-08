@@ -1,0 +1,134 @@
+{
+  "format": "csv",
+  "separator": ";",
+  "variables": [
+    {
+      "name": "ICCID",
+      "field": "iccid",
+      "mapped": true
+    },
+    {
+      "name": "IMSI",
+      "field": "imsi",
+      "mapped": true
+    },
+    {
+      "name": "KVN",
+      "field": "kvn",
+      "mapped": true
+    },
+    {
+      "name": "ALG",
+      "field": "alg (key version from KVN)",
+      "mapped": true
+    },
+    {
+      "name": "KIC:enc",
+      "field": "kic (key version from KVN)",
+      "mapped": true,
+      "encrypted": true
+    },
+    {
+      "name": "KID:enc",
+      "field": "kid (key version from KVN)",
+      "mapped": true,
+      "encrypted": true
+    },
+    {
+      "name": "KIK",
+      "field": "kik (key version from KVN)",
+      "mapped": true,
+      "encrypted": true
+    },
+    {
+      "name": "KIC_KCV",
+      "field": "kcv:kic (key version from KVN)",
+      "mapped": true
+    },
+    {
+      "name": "TAR",
+      "field": "tar (key version from KVN)",
+      "mapped": true
+    },
+    {
+      "name": "SPI",
+      "field": "spi (key version from KVN)",
+      "mapped": true
+    },
+    {
+      "name": "COUNTER",
+      "field": "counter (key version from KVN)",
+      "mapped": true
+    }
+  ],
+  "unmapped": [],
+  "transport_key_id": "12",
+  "key_file": true,
+  "cards": 3,
+  "card_lines": 4,
+  "errors": 0,
+  "warnings": 0,
+  "issues": [],
+  "plmns": {
+    "00101": 3
+  },
+  "contents": {
+    "imsi": 3,
+    "msisdn": 0,
+    "ki": 0,
+    "opc": 0,
+    "op": 0,
+    "sqn": 0,
+    "pins": 0,
+    "adm": 0,
+    "ota_kvns": [
+      1,
+      2
+    ]
+  },
+  "sample": [
+    {
+      "line": 4,
+      "iccid": "8999901000000001003",
+      "imsi": "001010000000500",
+      "keys": {
+        "kic:1": "16 bytes, KCV 41d8cc",
+        "kic:2": "16 bytes, KCV 5bee55",
+        "kid:1": "16 bytes, KCV 5bee55",
+        "kid:2": "16 bytes, KCV b5c538",
+        "kik:1": "16 bytes, KCV b5c538",
+        "kik:2": "16 bytes, KCV 41d8cc"
+      },
+      "keysets": {
+        "kvn 1": "3des/3des, TAR b00010, SPI 1221, counter 0",
+        "kvn 2": "aes/aes, TAR b00011 b00012, SPI 1621"
+      }
+    },
+    {
+      "line": 6,
+      "iccid": "8999901000000001011",
+      "imsi": "001010000000501",
+      "keys": {
+        "kic:1": "16 bytes, KCV ebcfc5",
+        "kid:1": "16 bytes, KCV ae1885",
+        "kik:1": "16 bytes, KCV 1da3ec"
+      },
+      "keysets": {
+        "kvn 1": "3des/3des, TAR b00010, SPI 1221, counter 1"
+      }
+    },
+    {
+      "line": 7,
+      "iccid": "8999901000000001029",
+      "imsi": "001010000000502",
+      "keys": {
+        "kic:1": "16 bytes, KCV 35a611",
+        "kid:1": "16 bytes, KCV fd9efe",
+        "kik:1": "16 bytes, KCV 59fd76"
+      },
+      "keysets": {
+        "kvn 1": "3des/3des, TAR b00010, SPI 1221, counter 2"
+      }
+    }
+  ]
+}
