@@ -274,3 +274,40 @@ reason).
 
 Derived PSKs cannot be rotated with PUT KEY from stored values; such cards keep
 their DEK (`scp81_dek`) in the key store for other key loads.
+
+## Interop tests
+
+`go test -tags scp81interop -run TestInterop ./internal/scp81` runs the real
+`scp81-tlsd` (CI: the ASan/UBSan build) in front of the admin server and drives it
+with independent TLS stacks. Every tool is required; a missing one fails the test.
+
+| Variable | |
+|---|---|
+| `SCP81_TLSD` | the terminator binary |
+| `MBEDTLS_SSL_CLIENT2` | Mbed TLS 3.6 `programs/ssl/ssl_client2` |
+| `SCP81_PYTHON` | Python 3.13 or later (ssl PSK callbacks) |
+| `SCP81_INTEROP_ADDR`, `SCP81_INTEROP_NULL_ADDR` | listen addresses (default `127.0.0.1:18443`, `:18444`) |
+| `OPENSSL`, `GNUTLS_CLI` | default `openssl`, `gnutls-cli` |
+
+Cases:
+
+- full admin sessions (RAM script, then RFM script, then 204) through
+  `openssl s_client` (both suites, max fragment length 512) and `gnutls-cli` (both
+  suites); the session record shows the cipher, TLS 1.2 and MFL 512;
+- `ssl_client2` handshakes (both suites, MFL 512 negotiated both ways, no tickets);
+- an unknown identity (text, 128 bytes, an SGP.02 identity with another KVN) gets
+  alert 115 (`unknown_psk_identity`); a wrong PSK fails the handshake and the
+  pending session of the card (retryable); TLS 1.1 gets alert 70
+  (`protocol_version`); PSK-NULL-SHA256 gets alert 40 unless `--allow-null`; no
+  session ID and no ticket in the ServerHello, and `gnutls-cli -r` gets a full
+  handshake; client renegotiation is refused;
+- the G4/G6/G8 vector scenarios a RAS takes part in (`testdata/scp81`), played by
+  `cmd/scp81-tlsd/interop/replay_adaptive.py`. It is the vectors' `replay_client.py`
+  with two changes: requests follow the Next-URIs the RAS sends (the vectors' RAS
+  uses `?cmd=N`, ours per-session unguessable paths; Amendment B leaves the URI to
+  the RAS), and a RAS response the vector cuts short (`partial_bytes`, a simulated
+  link drop) is read whole before the client drops the link.
+
+Scenarios that test how a card handles unusual RAS responses (G4 `rx_*`, G8 4xx/5xx,
+malformed scripts, `intermediate_204_next_uri`, `final_200_without_next_uri`) are card
+tests: this RAS does not send those responses.

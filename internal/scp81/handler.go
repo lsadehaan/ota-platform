@@ -55,6 +55,13 @@ func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Path
 	log := m.logger.With(zap.String("card_id", ci.Ref.CardID), zap.Uint64("conn", ci.ID), zap.String("uri", path))
 
+	if path != m.cfg.AdminPath && !strings.HasPrefix(path, m.cfg.AdminPath+"/") {
+		// Not a URI this server hands out: a client error, whether or not a
+		// session waits (G8 ras_rejects_unexpected_uri).
+		log.Info("scp81: request to a URI outside the admin path")
+		writeEnd(w, http.StatusBadRequest)
+		return
+	}
 	s, code, why := m.sessionFor(r.Context(), ci, path, resume, r.Header.Get(scp81.HeaderFrom))
 	if s == nil {
 		log.Info("scp81: no session for request", zap.Int("status", code), zap.String("reason", why))
