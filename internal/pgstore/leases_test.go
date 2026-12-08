@@ -7,29 +7,15 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
 
 	"ota-platform/internal/executor"
+	"ota-platform/internal/testdb"
 )
 
-// The lease tests need a migrated Postgres:
-//
-//	OTA_TEST_DATABASE_URL=postgres://user:pass@host:5432/db?sslmode=disable
-//
-// They create their own rows (random ids) and remove them afterwards.
-func testDB(t *testing.T) *gorm.DB {
-	dsn := os.Getenv("OTA_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("OTA_TEST_DATABASE_URL not set")
-	}
-	d, err := gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return d
-}
+func TestMain(m *testing.M) { os.Exit(testdb.Main(m)) }
+
+// The lease tests create their own rows (random ids) and remove them afterwards.
 
 type leaseFixture struct {
 	t       *testing.T
@@ -41,7 +27,7 @@ type leaseFixture struct {
 }
 
 func newLeaseFixture(t *testing.T) *leaseFixture {
-	f := &leaseFixture{t: t, db: testDB(t), profile: uuid.NewString(), seq: map[string]int{}}
+	f := &leaseFixture{t: t, db: testdb.DB(t), profile: uuid.NewString(), seq: map[string]int{}}
 	f.exec(`INSERT INTO profiles (id, name) VALUES (?, ?)`, f.profile, "lease-test-"+f.profile[:8])
 	t.Cleanup(func() {
 		for _, c := range f.camps {
