@@ -497,8 +497,23 @@ func (w *CardWorker) handleActivate(ctx context.Context, event *pipeline.CardEve
 	return nil
 }
 
-// handleDLR processes a delivery report for the card's last MT.
+// handleDLR processes a delivery report for the card's last MT and then the
+// card's PoR when the report carries one (SMS-DELIVER-REPORT user data).
 func (w *CardWorker) handleDLR(ctx context.Context, event *pipeline.CardEvent) error {
+	if err := w.handleReceipt(ctx, event); err != nil {
+		return err
+	}
+	if !event.HasPoR || event.PayloadHex == "" {
+		return nil
+	}
+	por := *event
+	por.Type = "card.mo_received"
+	por.Transport = "deliver_report"
+	return w.handleMO(ctx, &por)
+}
+
+// handleReceipt applies the delivery report itself.
+func (w *CardWorker) handleReceipt(ctx context.Context, event *pipeline.CardEvent) error {
 	opStart := time.Now()
 	state, err := w.redis.GetCardState(ctx, event.CampaignID, event.CardID)
 	w.telemetry.recordOp(ctx, "dlr", "get_state", time.Since(opStart))

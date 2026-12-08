@@ -40,11 +40,35 @@ const holderActiveSQL = `EXISTS (
 	    OR (c.status = 'paused' AND l.status IN ('awaiting_dlr', 'awaiting_mo'))))`
 
 // Acquire makes campaignID the owner of the card when the card is free,
-// already owned by campaignID, or owned by a stale lease. Otherwise it
-// returns false and the owning campaign.
+// already owned by campaignID, or owned by a stale lease, and no running
+// campaign that started earlier still has the card waiting (start order).
+// Otherwise it returns false and the campaign the card is kept for.
 func (s *LeaseStore) Acquire(ctx context.Context, cardID, campaignID string) (bool, string, error) {
+	holder, err := s.Holder(ctx, cardID)
+	if err != nil {
+		return false, "", err
+	}
+	if holder != campaignID {
+		var earlier []string
+		if err := s.db.WithContext(ctx).Raw(`
+			SELECT l.campaign_id::text
+			FROM campaign_card_latest l
+			JOIN campaigns c ON c.id = l.campaign_id
+			JOIN campaigns me ON me.id = ?
+			WHERE l.card_id = ? AND l.campaign_id <> me.id
+			  AND c.status = 'running' AND l.status IN ('pending', 'queued')
+			  AND (COALESCE(c.started_at, c.created_at), c.created_at, c.id)
+			    < (COALESCE(me.started_at, me.created_at), me.created_at, me.id)
+			ORDER BY COALESCE(c.started_at, c.created_at), c.created_at
+			LIMIT 1`, campaignID, cardID).Scan(&earlier).Error; err != nil {
+			return false, "", fmt.Errorf("earlier campaigns for card: %w", err)
+		}
+		if len(earlier) > 0 {
+			return false, earlier[0], nil
+		}
+	}
 	var owner []string
-	err := s.db.WithContext(ctx).Raw(`
+	err = s.db.WithContext(ctx).Raw(`
 		INSERT INTO card_leases (card_id, campaign_id, acquired_at) VALUES (?, ?, now())
 		ON CONFLICT (card_id) DO UPDATE
 		   SET campaign_id = EXCLUDED.campaign_id,
@@ -58,7 +82,7 @@ func (s *LeaseStore) Acquire(ctx context.Context, cardID, campaignID string) (bo
 	if len(owner) == 1 {
 		return true, campaignID, nil
 	}
-	holder, err := s.Holder(ctx, cardID)
+	holder, err = s.Holder(ctx, cardID)
 	if err != nil {
 		return false, "", err
 	}
