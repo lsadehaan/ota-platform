@@ -53,3 +53,6 @@ tmp/
 # Worktrees
 .worktrees/
 __pycache__/
+
+# synthetic perso output test files
+!pkg/persofile/testdata/*.out
