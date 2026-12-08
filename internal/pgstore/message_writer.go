@@ -49,6 +49,9 @@ func RunMessageWriter(ctx context.Context, ch <-chan pipeline.MessageLogAction, 
 	// Separate creates and updates for efficient batching.
 	creates := make(map[string]*msgWriterRow, cfg.MaxBatch)
 	updates := make(map[string]map[string]interface{}, cfg.MaxBatch)
+	const maxUpdateAttempts = 5
+	updateAttempts := make(map[string]int)
+
 	ticker := time.NewTicker(cfg.FlushInterval)
 	defer ticker.Stop()
 
@@ -77,7 +80,8 @@ func RunMessageWriter(ctx context.Context, ch <-chan pipeline.MessageLogAction, 
 		if len(updates) > 0 {
 			n := len(updates)
 			start := time.Now()
-			if err := flushMessageUpdates(ctx, database, updates, logger); err != nil {
+			unmatched, err := flushMessageUpdates(ctx, database, updates, logger)
+			if err != nil {
 				logger.Error("message update batch failed", zap.Error(err), zap.Int("batch_size", n))
 			} else {
 				elapsed := float64(time.Since(start).Microseconds()) / 1000.0
@@ -89,7 +93,23 @@ func RunMessageWriter(ctx context.Context, ch <-chan pipeline.MessageLogAction, 
 				}
 			}
 			for k := range updates {
+				if _, retry := unmatched[k]; !retry {
+					delete(updateAttempts, k)
+				}
 				delete(updates, k)
+			}
+			// An update can reach the writer before the create of its row
+			// (the PoR often arrives within milliseconds of the MT send, on
+			// another goroutine) and a flush can fall in between. Keep such
+			// updates for a few flushes instead of dropping them.
+			for id, fields := range unmatched {
+				updateAttempts[id]++
+				if updateAttempts[id] >= maxUpdateAttempts {
+					logger.Warn("dropping message update: row not found", zap.String("id", id))
+					delete(updateAttempts, id)
+					continue
+				}
+				updates[id] = fields
 			}
 		}
 	}
@@ -115,6 +135,7 @@ func RunMessageWriter(ctx context.Context, ch <-chan pipeline.MessageLogAction, 
 				if pending, ok := updates[action.Log.ID]; ok {
 					applyUpdatesToRow(row, pending)
 					delete(updates, action.Log.ID)
+					delete(updateAttempts, action.Log.ID)
 				}
 				creates[action.Log.ID] = row
 				if len(creates) >= cfg.MaxBatch {
@@ -161,6 +182,9 @@ type msgWriterRow struct {
 	SecuredPayload []byte
 	CounterHex     *string
 	SMPPMessageID  *string
+	DLRStatus      *string
+	PORStatusCode  *int16
+	PORData        []byte
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
 }
@@ -225,23 +249,13 @@ func flushMessageCreates(ctx context.Context, database *gorm.DB, rows map[string
 	columns := []string{
 		"id", "campaign_id", "card_id", "direction", "status",
 		"raw_payload", "secured_payload", "counter_hex", "smpp_message_id",
+		"dlr_status", "por_status_code", "por_data",
 		"created_at", "updated_at",
 	}
 
 	copyRows := make([][]interface{}, 0, len(rows))
 	for _, row := range rows {
-		var counterHex, smppMsgID interface{}
-		if row.CounterHex != nil {
-			counterHex = *row.CounterHex
-		}
-		if row.SMPPMessageID != nil {
-			smppMsgID = *row.SMPPMessageID
-		}
-		copyRows = append(copyRows, []interface{}{
-			row.ID, row.CampaignID, row.CardID, row.Direction, row.Status,
-			row.RawPayload, row.SecuredPayload, counterHex, smppMsgID,
-			row.CreatedAt, row.UpdatedAt,
-		})
+		copyRows = append(copyRows, row.values())
 	}
 
 	sqlDB, err := database.DB()
@@ -277,7 +291,7 @@ func flushMessageCreates(ctx context.Context, database *gorm.DB, rows map[string
 // flushMessageCreatesFallback uses bulk INSERT when pgx COPY is unavailable.
 // Chunks rows to stay under PostgreSQL's 65,535 bind parameter limit.
 func flushMessageCreatesFallback(ctx context.Context, database *gorm.DB, rows map[string]*msgWriterRow) error {
-	const cols = 11
+	const cols = 14
 	const maxRows = 65535 / cols // 5957 rows per chunk
 
 	// Collect into a slice for chunking.
@@ -297,21 +311,18 @@ func flushMessageCreatesFallback(ctx context.Context, database *gorm.DB, rows ma
 		args := make([]interface{}, 0, len(chunk)*cols)
 		for i, row := range chunk {
 			base := i * cols
-			placeholders = append(placeholders, fmt.Sprintf(
-				"($%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d)",
-				base+1, base+2, base+3, base+4, base+5,
-				base+6, base+7, base+8, base+9, base+10, base+11,
-			))
-			args = append(args,
-				row.ID, row.CampaignID, row.CardID, row.Direction, row.Status,
-				row.RawPayload, row.SecuredPayload, row.CounterHex, row.SMPPMessageID,
-				row.CreatedAt, row.UpdatedAt,
-			)
+			ph := make([]string, cols)
+			for j := range ph {
+				ph[j] = fmt.Sprintf("$%d", base+j+1)
+			}
+			placeholders = append(placeholders, "("+strings.Join(ph, ",")+")")
+			args = append(args, row.values()...)
 		}
 
 		sql := fmt.Sprintf(`INSERT INTO message_history
 			(id, campaign_id, card_id, direction, status,
 			 raw_payload, secured_payload, counter_hex, smpp_message_id,
+			 dlr_status, por_status_code, por_data,
 			 created_at, updated_at)
 			VALUES %s
 			ON CONFLICT (id, created_at) DO NOTHING`, strings.Join(placeholders, ","))
@@ -327,9 +338,13 @@ func flushMessageCreatesFallback(ctx context.Context, database *gorm.DB, rows ma
 // Updates are executed individually (not in a single transaction) because
 // TimescaleDB hypertable updates can fail for individual rows (e.g., row not
 // yet inserted by another writer), and we don't want one failure to abort all.
-func flushMessageUpdates(ctx context.Context, database *gorm.DB, updates map[string]map[string]interface{}, logger *zap.Logger) error {
+//
+// It returns the updates that matched no row (the create has not been written
+// yet) so that the caller can retry them.
+func flushMessageUpdates(ctx context.Context, database *gorm.DB, updates map[string]map[string]interface{}, logger *zap.Logger) (map[string]map[string]interface{}, error) {
+	unmatched := make(map[string]map[string]interface{})
 	if len(updates) == 0 {
-		return nil
+		return unmatched, nil
 	}
 
 	// Allowed update columns (prevent arbitrary column writes).
@@ -359,17 +374,45 @@ func flushMessageUpdates(ctx context.Context, database *gorm.DB, updates map[str
 			filtered["updated_at"] = time.Now().UTC()
 		}
 
-		if err := database.WithContext(ctx).
+		res := database.WithContext(ctx).
 			Table("message_history").
 			Where("id = ?", id).
-			Updates(filtered).Error; err != nil {
-			logger.Warn("message_history update failed", zap.String("id", idStr), zap.Error(err))
+			Updates(filtered)
+		if res.Error != nil {
+			logger.Warn("message_history update failed", zap.String("id", idStr), zap.Error(res.Error))
+		} else if res.RowsAffected == 0 {
+			unmatched[idStr] = fields
 		}
 	}
-	return nil
+	return unmatched, nil
 }
 
-// applyUpdatesToRow merges update fields into a pending create row.
+// values returns the row in the column order used by the COPY and INSERT paths.
+func (row *msgWriterRow) values() []interface{} {
+	var counterHex, smppMsgID, dlrStatus, porStatus interface{}
+	if row.CounterHex != nil {
+		counterHex = *row.CounterHex
+	}
+	if row.SMPPMessageID != nil {
+		smppMsgID = *row.SMPPMessageID
+	}
+	if row.DLRStatus != nil {
+		dlrStatus = *row.DLRStatus
+	}
+	if row.PORStatusCode != nil {
+		porStatus = *row.PORStatusCode
+	}
+	return []interface{}{
+		row.ID, row.CampaignID, row.CardID, row.Direction, row.Status,
+		row.RawPayload, row.SecuredPayload, counterHex, smppMsgID,
+		dlrStatus, porStatus, row.PORData,
+		row.CreatedAt, row.UpdatedAt,
+	}
+}
+
+// applyUpdatesToRow merges update fields into a pending create row. It must
+// cover every column an update can set: a PoR or DLR often arrives within the
+// same flush window as the MT create it updates.
 func applyUpdatesToRow(row *msgWriterRow, updates map[string]interface{}) {
 	if v, ok := updates["status"].(string); ok {
 		row.Status = v
@@ -379,5 +422,14 @@ func applyUpdatesToRow(row *msgWriterRow, updates map[string]interface{}) {
 	}
 	if v, ok := updates["counter_hex"].(string); ok {
 		row.CounterHex = &v
+	}
+	if v, ok := updates["dlr_status"].(string); ok && v != "" {
+		row.DLRStatus = &v
+	}
+	if v, ok := updates["por_status_code"].(int16); ok {
+		row.PORStatusCode = &v
+	}
+	if v, ok := updates["por_data"].([]byte); ok {
+		row.PORData = v
 	}
 }
