@@ -183,13 +183,6 @@ func NewCardWorker(database *gorm.DB, rdb CoordinationStore, leases LeaseStore, 
 	}
 }
 
-// nextSeq increments and returns the next transition_seq for a card state.
-// The state object is mutated in place.
-func nextSeq(state *redispkg.CardState) int64 {
-	state.TransitionSeq++
-	return state.TransitionSeq
-}
-
 // HandleEvent is the message handler for card events.
 func (w *CardWorker) HandleEvent(ctx context.Context, key []byte, value []byte) error {
 	var event pipeline.CardEvent

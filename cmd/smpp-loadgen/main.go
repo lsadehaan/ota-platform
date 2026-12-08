@@ -165,7 +165,7 @@ func (lg *loadGenerator) run(ctx context.Context) error {
 	if err := lg.pool.Connect(ctx); err != nil {
 		return err
 	}
-	defer lg.pool.Close()
+	defer func() { _ = lg.pool.Close() }()
 
 	lg.startedAt = time.Now()
 	lg.logger.Info("starting benchmark",
@@ -336,10 +336,9 @@ func (lg *loadGenerator) writeArtifacts(summary resultSummary) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	w := csv.NewWriter(f)
-	defer w.Flush()
 
 	header := []string{
 		"started_at", "finished_at", "target_host", "target_port", "connections", "window_size",
@@ -381,6 +380,13 @@ func (lg *loadGenerator) writeArtifacts(summary resultSummary) error {
 		return err
 	}
 	if err := w.Write(row); err != nil {
+		return err
+	}
+	w.Flush()
+	if err := w.Error(); err != nil {
+		return err
+	}
+	if err := f.Close(); err != nil {
 		return err
 	}
 

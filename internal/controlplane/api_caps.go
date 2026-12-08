@@ -92,7 +92,7 @@ func (a *API) uploadCAPFile(c *gin.Context) {
 		a.fail(c, errBadRequest("Send the CAP file as the multipart field \"file\"."))
 		return
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	data, err := io.ReadAll(io.LimitReader(file, maxCAPSize+1))
 	if err != nil {
 		a.fail(c, err)

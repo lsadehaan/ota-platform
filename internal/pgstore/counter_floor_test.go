@@ -6,12 +6,14 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"ota-platform/internal/testdb"
 )
 
 // With the unix_time floor, counters jump to at least the current time and
 // then keep increasing; without it they continue from the stored value.
 func TestCounterFloor(t *testing.T) {
-	d := testDB(t)
+	d := testdb.DB(t)
 	ctx := context.Background()
 	card, app := uuid.NewString(), uuid.NewString()
 	t.Cleanup(func() {
