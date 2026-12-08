@@ -92,6 +92,15 @@ type CardEvent struct {
 
 	// For card.response_timeout: MsgID is the MT that got no answer.
 
+	// For card.session_started / card.session_finished (SCP81 admin
+	// sessions; MsgID is the trigger MT): SessionOK when every script ran,
+	// Retryable when a new trigger may help (TLS or transport trouble),
+	// Detail says what happened.
+	SessionID string `json:"session_id,omitempty"`
+	SessionOK bool   `json:"session_ok,omitempty"`
+	Retryable bool   `json:"retryable,omitempty"`
+	Detail    string `json:"detail,omitempty"`
+
 	Timestamp time.Time `json:"timestamp"`
 }
 

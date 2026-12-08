@@ -117,7 +117,27 @@ type CardWorker struct {
 	// profile_id) are immutable — cache indefinitely to avoid repeated
 	// DB reads (~200k reads eliminated per 200k-card campaign).
 	cardKeyCache *shardedCache[*keystore.CardKeyMaterial]
+
+	// scp81 connects SCP81 campaigns (campaign_type scp81) to the admin
+	// server; nil when SCP81 is off.
+	scp81 SCP81Hook
 }
+
+// SCP81Hook is the admin server side of SCP81 campaigns. The executor sends
+// the trigger SMS (SCP80, the campaign's application) like any command; the
+// hook supplies its secured data and later reports the admin session as
+// card.session_started / card.session_finished events.
+type SCP81Hook interface {
+	// PrepareTrigger returns the administration session triggering
+	// parameters for the card and expects its connection; msgID is the
+	// trigger MT, attempt counts from 0.
+	PrepareTrigger(ctx context.Context, campaignID, cardID, msgID string, attempt int) ([]byte, error)
+	// Release drops the card's pending or open session of the campaign.
+	Release(campaignID, cardID string)
+}
+
+// SetSCP81 enables SCP81 campaigns.
+func (w *CardWorker) SetSCP81(h SCP81Hook) { w.scp81 = h }
 
 type campaignExecutionContext struct {
 	commands      []redispkg.CampaignCommandCache
@@ -216,6 +236,10 @@ func (w *CardWorker) HandleEvent(ctx context.Context, key []byte, value []byte) 
 		handleErr = w.handleMO(ctx, &event)
 	case "card.response_timeout":
 		handleErr = w.handleTimeout(ctx, &event)
+	case "card.session_started":
+		handleErr = w.handleSessionStarted(ctx, &event)
+	case "card.session_finished":
+		handleErr = w.handleSessionFinished(ctx, &event)
 	default:
 		w.logger.Warn("unknown event type", zap.String("type", event.Type))
 		handleErr = nil
@@ -264,6 +288,10 @@ func (w *CardWorker) HandleCardEvent(ctx context.Context, event *pipeline.CardEv
 		handleErr = w.handleMO(ctx, event)
 	case "card.response_timeout":
 		handleErr = w.handleTimeout(ctx, event)
+	case "card.session_started":
+		handleErr = w.handleSessionStarted(ctx, event)
+	case "card.session_finished":
+		handleErr = w.handleSessionFinished(ctx, event)
 	default:
 		w.logger.Warn("unknown event type", zap.String("type", event.Type))
 	}
@@ -380,11 +408,26 @@ func (w *CardWorker) handleActivate(ctx context.Context, event *pipeline.CardEve
 	binary.BigEndian.PutUint32(counter[1:], uint32(counterVal))
 	counter[0] = byte(counterVal >> 32)
 
-	// 8. Secured packet.
+	// 8. Secured packet. For an SCP81 campaign the secured data is the
+	// card's administration session trigger.
+	msgID := uuid.New().String()
+	userData := cmd.Script
+	if campaignParams.CampaignType == "scp81" {
+		if w.scp81 == nil {
+			return w.finish(ctx, event.CampaignID, event.CardID, prev, "failed", event.Step, event.RetryCount, "",
+				"SCP81 is not enabled on this engine")
+		}
+		trig, err := w.scp81.PrepareTrigger(ctx, event.CampaignID, event.CardID, msgID, event.RetryCount)
+		if err != nil {
+			return w.finish(ctx, event.CampaignID, event.CardID, prev, "failed", event.Step, event.RetryCount, "",
+				fmt.Sprintf("cannot build the SCP81 trigger: %v", err))
+		}
+		userData = trig
+	}
 	secProfile := buildSecProfileFromCache(cmd)
 	var tar [3]byte
 	copy(tar[:], cmd.TAR)
-	input := &gsm0348.CommandPacketInput{TAR: tar, Counter: counter, UserData: cmd.Script}
+	input := &gsm0348.CommandPacketInput{TAR: tar, Counter: counter, UserData: userData}
 	if w.cryptoProvider != nil {
 		input.CryptoProvider = w.cryptoProvider
 		input.CardID = event.CardID
@@ -417,7 +460,6 @@ func (w *CardWorker) handleActivate(ctx context.Context, event *pipeline.CardEve
 
 	// 10. Record the send before publishing it, so that the report and the
 	// PoR find the card waiting.
-	msgID := uuid.New().String()
 	now := time.Now().UTC()
 	if err := w.transition(ctx, event.CampaignID, event.CardID, prev, redispkg.CardState{
 		CurrentStep: event.Step,
@@ -436,7 +478,7 @@ func (w *CardWorker) handleActivate(ctx context.Context, event *pipeline.CardEve
 		Direction:      "MT",
 		CreatedAt:      now,
 		UpdatedAt:      now,
-		RawPayload:     cmd.Script,
+		RawPayload:     userData,
 		SecuredPayload: packet,
 		CounterHex:     hex.EncodeToString(counter[:]),
 		MSISDN:         cardKeys.MSISDN,
@@ -548,6 +590,9 @@ func (w *CardWorker) handleReceipt(ctx context.Context, event *pipeline.CardEven
 			return fmt.Errorf("load campaign context: %w", err)
 		}
 		cmd := campaignCtx.commandByStep[state.CurrentStep]
+		if cmd != nil && !cmd.ExpectResponse && campaignCtx.params.CampaignType == "scp81" {
+			return w.awaitSession(ctx, event.CampaignID, event.CardID, state)
+		}
 		if cmd != nil && cmd.ExpectResponse {
 			next := *state
 			next.Status = "awaiting_mo"
@@ -711,6 +756,16 @@ func (w *CardWorker) handleMO(ctx context.Context, event *pipeline.CardEvent) er
 	})
 	w.broadcastCard(event.CampaignID, event.CardID, map[string]interface{}{"por": por})
 
+	if campaignCtx.params.CampaignType == "scp81" {
+		// The trigger's PoR. The card may already be in its session (the
+		// connection can overtake the PoR): then the PoR is only recorded.
+		if state.Status == "in_session" {
+			return nil
+		}
+		if por.OK {
+			return w.awaitSession(ctx, event.CampaignID, event.CardID, state)
+		}
+	}
 	if por.OK {
 		return w.advanceOrComplete(ctx, event.CampaignID, event.CardID, state, campaignCtx.commands, por)
 	}
@@ -761,8 +816,13 @@ func (w *CardWorker) handleTimeout(ctx context.Context, event *pipeline.CardEven
 	}
 	secs := int(w.responseTimeout / time.Second)
 	errText := fmt.Sprintf("no delivery report within %d s", secs)
-	if state.Status == "awaiting_mo" {
+	switch state.Status {
+	case "awaiting_mo":
 		errText = fmt.Sprintf("delivered, but no proof of receipt from the card within %d s", secs)
+	case "awaiting_session":
+		errText = fmt.Sprintf("trigger delivered, but the card did not open an admin session within %d s", secs)
+	case "in_session":
+		errText = fmt.Sprintf("the admin session did not finish within %d s", secs)
 	}
 	w.logLogUpdate(ctx, event.CardID, event.MsgID, map[string]interface{}{"status": "timeout", "error_code": errText})
 	w.telemetry.recordRetry(ctx, "timeout")
@@ -921,6 +981,9 @@ func (w *CardWorker) finishWith(ctx context.Context, campaignID, cardID string, 
 	w.cardKeyCache.Delete(cardID)
 	w.counterStore.EvictCard(cardID)
 	w.redis.EvictCardState(campaignID, cardID)
+	if w.scp81 != nil {
+		w.scp81.Release(campaignID, cardID)
+	}
 	w.releaseCard(ctx, campaignID, cardID)
 	return nil
 }
@@ -1011,7 +1074,13 @@ func isFinal(status string) bool {
 }
 
 func isAwaiting(status string) bool {
-	return status == "awaiting_dlr" || status == "awaiting_mo"
+	return status == "awaiting_dlr" || status == "awaiting_mo" || isSessionState(status)
+}
+
+// isSessionState: SCP81 trigger delivered (awaiting_session) or admin
+// session running (in_session).
+func isSessionState(status string) bool {
+	return status == "awaiting_session" || status == "in_session"
 }
 
 // RunSweeper periodically (1) sends a timeout event for cards that waited
@@ -1084,7 +1153,7 @@ func (w *CardWorker) loadCampaignParamsCached(ctx context.Context, campaignID st
 	}
 	// Cache miss — load from DB.
 	var campaign db.Campaign
-	if err := w.db.WithContext(ctx).Select("max_concat_override", "throttle_sms_per_sec", "max_attempts").
+	if err := w.db.WithContext(ctx).Select("max_concat_override", "throttle_sms_per_sec", "max_attempts", "campaign_type").
 		First(&campaign, "id = ?", campaignID).Error; err != nil {
 		return nil, fmt.Errorf("load campaign params from db: %w", err)
 	}
@@ -1092,6 +1161,7 @@ func (w *CardWorker) loadCampaignParamsCached(ctx context.Context, campaignID st
 		MaxConcatOverride: campaign.MaxConcatOverride,
 		ThrottleSMSPerSec: campaign.ThrottleSMSPerSec,
 		MaxRetries:        campaign.MaxAttempts,
+		CampaignType:      campaign.CampaignType,
 	}
 	_ = w.redis.CacheCampaignParams(ctx, campaignID, params)
 	return params, nil
@@ -1313,4 +1383,68 @@ func buildSecProfileFromCache(cmd *redispkg.CampaignCommandCache) *gsm0348.Secur
 		KIDMode:     parseCipherMode(cmd.KIdMode),
 		KIDKeysetID: byte(cmd.KIdKeysetID),
 	}
+}
+
+// awaitSession moves a card whose SCP81 trigger was taken (PoR OK, or
+// delivered when no PoR is asked) to awaiting_session: the card now opens
+// its TLS connection to the admin server.
+func (w *CardWorker) awaitSession(ctx context.Context, campaignID, cardID string, state *redispkg.CardState) error {
+	if state.Status == "awaiting_session" || state.Status == "in_session" {
+		return nil
+	}
+	next := *state
+	next.Status = "awaiting_session"
+	if err := w.transition(ctx, campaignID, cardID, state, next, "", time.Now(), nil); err != nil {
+		return err
+	}
+	w.broadcastCard(campaignID, cardID, map[string]interface{}{"status": "awaiting_session"})
+	return nil
+}
+
+// handleSessionStarted: the card connected for the trigger event.MsgID. The
+// connection may come before the report or the PoR.
+func (w *CardWorker) handleSessionStarted(ctx context.Context, event *pipeline.CardEvent) error {
+	state, err := w.redis.GetCardState(ctx, event.CampaignID, event.CardID)
+	if err != nil {
+		return fmt.Errorf("get card state: %w", err)
+	}
+	if state == nil || state.LastMsgID != event.MsgID || !isAwaiting(state.Status) || state.Status == "in_session" {
+		return nil
+	}
+	next := *state
+	next.Status = "in_session"
+	if err := w.transition(ctx, event.CampaignID, event.CardID, state, next, "", time.Now(), nil); err != nil {
+		return err
+	}
+	w.broadcastCard(event.CampaignID, event.CardID, map[string]interface{}{"status": "in_session", "session_id": event.SessionID})
+	return nil
+}
+
+// handleSessionFinished: the admin session for trigger event.MsgID ended.
+// Success completes the card (an SCP81 campaign has one trigger step);
+// a retryable failure sends a new trigger if attempts are left.
+func (w *CardWorker) handleSessionFinished(ctx context.Context, event *pipeline.CardEvent) error {
+	state, err := w.redis.GetCardState(ctx, event.CampaignID, event.CardID)
+	if err != nil {
+		return fmt.Errorf("get card state: %w", err)
+	}
+	if state == nil || state.LastMsgID != event.MsgID || !isAwaiting(state.Status) {
+		return nil
+	}
+	if event.SessionOK {
+		campaignCtx, err := w.loadCampaignContext(ctx, event.CampaignID)
+		if err != nil {
+			return fmt.Errorf("load campaign context: %w", err)
+		}
+		return w.advanceOrComplete(ctx, event.CampaignID, event.CardID, state, campaignCtx.commands, nil)
+	}
+	errText := event.Detail
+	if errText == "" {
+		errText = "the admin session failed"
+	}
+	if event.Retryable {
+		w.telemetry.recordRetry(ctx, "scp81_session")
+		return w.retryOrFail(ctx, event.CampaignID, event.CardID, errText)
+	}
+	return w.finish(ctx, event.CampaignID, event.CardID, state, "failed", state.CurrentStep, state.RetryCount, state.LastMsgID, errText)
 }

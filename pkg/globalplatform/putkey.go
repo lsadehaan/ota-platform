@@ -40,6 +40,9 @@ type PutKeyRequest struct {
 	// command: for SCP81 the DEK of the key set used for the TLS session
 	// (same KVN, KID + 1); an AES key.
 	DEK []byte
+	// Cipher, when set, ciphers a clear key value (whole blocks) instead of
+	// DEK: the hook for HSM backends that do not release the DEK.
+	Cipher func(clearKey []byte) ([]byte, error)
 	// Rand supplies the padding bytes of PSK keys (Amendment B 3.8: "random
 	// bytes"); nil uses crypto/rand.
 	Rand io.Reader
@@ -62,9 +65,13 @@ func BuildPutKey(req *PutKeyRequest) ([]byte, error) {
 	if req.FirstKID == 0 || req.FirstKID > 0x7F {
 		return nil, fmt.Errorf("globalplatform: key identifier %02X", req.FirstKID)
 	}
-	block, err := aes.NewCipher(req.DEK)
-	if err != nil {
-		return nil, fmt.Errorf("globalplatform: DEK: %w", err)
+	encrypt := req.Cipher
+	if encrypt == nil {
+		block, err := aes.NewCipher(req.DEK)
+		if err != nil {
+			return nil, fmt.Errorf("globalplatform: DEK: %w", err)
+		}
+		encrypt = func(in []byte) ([]byte, error) { return encryptCBCZeroIV(block, in), nil }
 	}
 	rnd := req.Rand
 	if rnd == nil {
@@ -79,7 +86,10 @@ func BuildPutKey(req *PutKeyRequest) ([]byte, error) {
 			if len(k.Value) != 16 && len(k.Value) != 32 {
 				return nil, fmt.Errorf("globalplatform: key %d: AES key of %d bytes", i+1, len(k.Value))
 			}
-			ct := encryptCBCZeroIV(block, k.Value)
+			ct, err := encrypt(k.Value)
+			if err != nil {
+				return nil, fmt.Errorf("globalplatform: key %d: %w", i+1, err)
+			}
 			kcv, err := KCVAES(k.Value)
 			if err != nil {
 				return nil, err
@@ -99,8 +109,11 @@ func BuildPutKey(req *PutKeyRequest) ([]byte, error) {
 			if _, err := io.ReadFull(rnd, padded[len(k.Value):]); err != nil {
 				return nil, fmt.Errorf("globalplatform: padding: %w", err)
 			}
-			ct := encryptCBCZeroIV(block, padded)
+			ct, err := encrypt(padded)
 			clear(padded)
+			if err != nil {
+				return nil, fmt.Errorf("globalplatform: key %d: %w", i+1, err)
+			}
 			var kd []byte
 			kd = appendGPLength(kd, len(k.Value))
 			kd = append(kd, ct...)

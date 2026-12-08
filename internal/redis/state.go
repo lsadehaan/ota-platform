@@ -461,6 +461,9 @@ type CampaignParams struct {
 	MaxConcatOverride *int `json:"max_concat_override,omitempty"`
 	ThrottleSMSPerSec *int `json:"throttle_sms_per_sec,omitempty"`
 	MaxRetries        int  `json:"max_retries"`
+	// CampaignType is the campaign's type; "scp81" campaigns send a trigger
+	// built per card by the SCP81 hook.
+	CampaignType string `json:"campaign_type,omitempty"`
 }
 
 func campaignParamsKey(campaignID string) string {
