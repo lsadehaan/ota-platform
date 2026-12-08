@@ -32,13 +32,8 @@ func DefaultCardStateWriterConfig() CardStateWriterConfig {
 	}
 }
 
-// statsDelta tracks cumulative counter adjustments per campaign.
-type statsDelta struct {
-	pending, inProgress, completed, failed, skipped int64
-}
-
 // RunCardStateWriter consumes CardStateChange events from the channel and
-// batch-upserts them into card_execution_states + campaign_stats.
+// batch-appends them to card_execution_states (campaign_stats is a view over it).
 // It flushes when the batch reaches cfg.MaxBatch or the flush interval fires.
 func RunCardStateWriter(ctx context.Context, ch <-chan pipeline.CardStateChange, database *gorm.DB, cfg CardStateWriterConfig, logger *zap.Logger) {
 	meter := otel.Meter("ota-engine")
@@ -90,14 +85,31 @@ func RunCardStateWriter(ctx context.Context, ch <-chan pipeline.CardStateChange,
 		case <-ticker.C:
 			flush()
 		case <-ctx.Done():
+			// Shutdown: take what is still queued and write it with a live
+			// context (ctx is cancelled and would fail every query).
+			for drained := false; !drained; {
+				select {
+				case ev, ok := <-ch:
+					if !ok {
+						drained = true
+						break
+					}
+					batch = append(batch, ev)
+				default:
+					drained = true
+				}
+			}
+			flushCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			ctx = flushCtx
 			flush()
+			cancel()
 			return
 		}
 	}
 }
 
 // writeCardStateBatch deduplicates events per (card_id, campaign_id), appends
-// card_execution_states rows (no UPDATEs), and updates campaign_stats counters.
+// card_execution_states rows (no UPDATEs).
 func writeCardStateBatch(ctx context.Context, database *gorm.DB, events []pipeline.CardStateChange, logger *zap.Logger) error {
 	// Deduplicate: keep the latest event per (card_id, campaign_id) by TransitionSeq.
 	type key struct{ cardID, campaignID string }
@@ -111,22 +123,6 @@ func writeCardStateBatch(ctx context.Context, database *gorm.DB, events []pipeli
 			(ev.TransitionSeq == existing.TransitionSeq && ev.Timestamp.After(existing.Timestamp)) {
 			latest[k] = ev
 		}
-	}
-
-	// Aggregate counter deltas from ALL events (not just deduped) for campaign_stats.
-	counterDeltas := make(map[string]*statsDelta)
-	for i := range events {
-		ev := &events[i]
-		if ev.StatsFrom == "" && ev.StatsTo == "" {
-			continue
-		}
-		d, ok := counterDeltas[ev.CampaignID]
-		if !ok {
-			d = &statsDelta{}
-			counterDeltas[ev.CampaignID] = d
-		}
-		applyDelta(d, ev.StatsFrom, -1)
-		applyDelta(d, ev.StatsTo, +1)
 	}
 
 	// Build COPY rows for card_execution_states.
@@ -160,7 +156,7 @@ func writeCardStateBatch(ctx context.Context, database *gorm.DB, events []pipeli
 		})
 	}
 
-	if len(copyRows) == 0 && len(counterDeltas) == 0 {
+	if len(copyRows) == 0 {
 		return nil
 	}
 
@@ -168,22 +164,6 @@ func writeCardStateBatch(ctx context.Context, database *gorm.DB, events []pipeli
 	if len(copyRows) > 0 {
 		if err := flushCardStatesCopy(ctx, database, columns, copyRows, logger); err != nil {
 			return err
-		}
-	}
-
-	// Update campaign_stats counters (single row per campaign — trivial UPDATE).
-	for campIDStr, d := range counterDeltas {
-		campID, err := uuid.Parse(campIDStr)
-		if err != nil {
-			continue
-		}
-		sql, args := buildStatsUpdateSQL(d, campID)
-		if sql == "" {
-			continue
-		}
-		if err := database.WithContext(ctx).Exec(sql, args...).Error; err != nil {
-			logger.Warn("campaign stats counter update failed",
-				zap.String("campaign_id", campIDStr), zap.Error(err))
 		}
 	}
 
@@ -262,73 +242,4 @@ func flushCardStatesFallback(ctx context.Context, database *gorm.DB, _ []string,
 		}
 	}
 	return nil
-}
-
-// applyDelta adjusts the delta for a normalized status column.
-func applyDelta(d *statsDelta, status string, adj int64) {
-	switch statusColumn(status) {
-	case "pending":
-		d.pending += adj
-	case "in_progress":
-		d.inProgress += adj
-	case "completed":
-		d.completed += adj
-	case "failed":
-		d.failed += adj
-	case "skipped":
-		d.skipped += adj
-	}
-}
-
-// statusColumn normalizes card statuses to their counter column names.
-func statusColumn(status string) string {
-	switch status {
-	case "pending", "activating":
-		return "pending"
-	case "in_progress", "awaiting_dlr", "awaiting_mo":
-		return "in_progress"
-	case "completed":
-		return "completed"
-	case "failed":
-		return "failed"
-	case "skipped":
-		return "skipped"
-	default:
-		return ""
-	}
-}
-
-// buildStatsUpdateSQL builds a dynamic UPDATE for campaign_stats with only non-zero deltas.
-func buildStatsUpdateSQL(d *statsDelta, campaignID uuid.UUID) (string, []interface{}) {
-	var sets []string
-	var args []interface{}
-
-	if d.pending != 0 {
-		sets = append(sets, fmt.Sprintf("pending = pending + $%d", len(args)+1))
-		args = append(args, d.pending)
-	}
-	if d.inProgress != 0 {
-		sets = append(sets, fmt.Sprintf("in_progress = in_progress + $%d", len(args)+1))
-		args = append(args, d.inProgress)
-	}
-	if d.completed != 0 {
-		sets = append(sets, fmt.Sprintf("completed = completed + $%d", len(args)+1))
-		args = append(args, d.completed)
-	}
-	if d.failed != 0 {
-		sets = append(sets, fmt.Sprintf("failed = failed + $%d", len(args)+1))
-		args = append(args, d.failed)
-	}
-	if d.skipped != 0 {
-		sets = append(sets, fmt.Sprintf("skipped = skipped + $%d", len(args)+1))
-		args = append(args, d.skipped)
-	}
-
-	if len(sets) == 0 {
-		return "", nil
-	}
-
-	args = append(args, campaignID)
-	sql := fmt.Sprintf("UPDATE campaign_stats SET %s WHERE campaign_id = $%d", strings.Join(sets, ", "), len(args))
-	return sql, args
 }

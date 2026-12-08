@@ -14,9 +14,9 @@ import (
 
 	"go.uber.org/zap"
 
+	"github.com/idnteq/go-smsc/smpp"
 	"ota-platform/internal/bootstrap"
 	"ota-platform/internal/config"
-	"github.com/idnteq/go-smsc/smpp"
 )
 
 type loadgenConfig struct {
@@ -161,7 +161,7 @@ func (lg *loadGenerator) run(ctx context.Context) error {
 		SubmitTimeout:    60 * time.Second,
 	}
 
-	lg.pool = smpp.NewPool(smppCfg, poolCfg, lg.handleDeliver, lg.logger.Named("pool"))
+	lg.pool = smpp.NewPool(smppCfg, poolCfg, func(d *smpp.Deliver) error { return lg.handleDeliver(d.SourceAddr, d.DestAddr, d.ESMClass, d.Payload) }, lg.logger.Named("pool"))
 	if err := lg.pool.Connect(ctx); err != nil {
 		return err
 	}

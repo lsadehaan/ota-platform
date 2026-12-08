@@ -19,12 +19,6 @@ type CardKeyCacheWriter interface {
 	PreloadCardKeys(keys map[string]*keystore.CardKeyMaterial)
 }
 
-// MSISDNCacheWriter allows the batch preloader to populate the MSISDN
-// resolver's process-local cache from card key data already being loaded.
-type MSISDNCacheWriter interface {
-	PreloadMSISDNs(mappings map[string]string)
-}
-
 // BatchPreloader batch-loads card data from Postgres and populates
 // process-local caches before shard events are published to the executor.
 // This eliminates per-card Postgres queries during campaign execution.
@@ -32,7 +26,6 @@ type BatchPreloader struct {
 	db           *gorm.DB
 	counterStore *CounterStore
 	cardKeyCache CardKeyCacheWriter
-	msisdnCache  MSISDNCacheWriter
 	logger       *zap.Logger
 
 	// campaignMeta caches campaign command metadata (immutable during execution).
@@ -46,12 +39,11 @@ type campaignCommandMeta struct {
 }
 
 // NewBatchPreloader creates a BatchPreloader that populates the given caches.
-func NewBatchPreloader(db *gorm.DB, counterStore *CounterStore, cardKeyCache CardKeyCacheWriter, msisdnCache MSISDNCacheWriter, logger *zap.Logger) *BatchPreloader {
+func NewBatchPreloader(db *gorm.DB, counterStore *CounterStore, cardKeyCache CardKeyCacheWriter, logger *zap.Logger) *BatchPreloader {
 	return &BatchPreloader{
 		db:           db,
 		counterStore: counterStore,
 		cardKeyCache: cardKeyCache,
-		msisdnCache:  msisdnCache,
 		logger:       logger,
 		campaignMeta: make(map[string]*campaignCommandMeta),
 	}
@@ -149,20 +141,6 @@ func (p *BatchPreloader) preloadCardKeys(ctx context.Context, cardIDs []string) 
 
 	if len(keys) > 0 {
 		p.cardKeyCache.PreloadCardKeys(keys)
-	}
-
-	// Populate MSISDN resolver cache from the same data (avoids per-card
-	// Postgres queries when MO messages arrive for these cards).
-	if p.msisdnCache != nil {
-		msisdns := make(map[string]string, len(rows))
-		for _, row := range rows {
-			if row.MSISDN != "" {
-				msisdns[row.MSISDN] = row.ID.String()
-			}
-		}
-		if len(msisdns) > 0 {
-			p.msisdnCache.PreloadMSISDNs(msisdns)
-		}
 	}
 
 	p.logger.Debug("preloaded card keys",
