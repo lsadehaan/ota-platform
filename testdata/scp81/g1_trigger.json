@@ -11,6 +11,14 @@
   "SGP.02 2.4.4.1 Table 4 (PSK identity format)"
  ],
  "lab": {
+  "scp81_keyset": {
+   "kvn": "40",
+   "psk_kid": "01",
+   "psk": "7E24067817FAE0D743D6CE1F32539163",
+   "dek_kid": "02",
+   "dek": "7691BE035E5020A8AC6E618529F9A0DC",
+   "note": "public lab test keys (RFC 3686 examples), lab.yaml scp81.keyset"
+  },
   "psk_identity": "8001028110899990100000000000000000000009994F08A000000151000000820101830140",
   "psk_identity_tlv": "8001028110899990100000000000000000000009994F08A000000151000000820101830140",
   "agent_id": "//se-id/eid/89999010000000000000000000000999;//aa-id/aid/A000000151/000000",
