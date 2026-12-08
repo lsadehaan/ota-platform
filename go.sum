@@ -59,6 +59,8 @@ github.com/idnteq/go-smsc v0.0.0-20260314133853-559ea51264d9 h1:OmNw18XInJ8Widmr
 github.com/idnteq/go-smsc v0.0.0-20260314133853-559ea51264d9/go.mod h1:I/9meCbQMKMPB11zh0J7VBzakLxdevBNZ9OYNyFumQc=
 github.com/idnteq/go-smsc v0.1.0 h1:8RF3vqbscI9c+NfD1YXtIiL21wW+jAjL81MVIbsWKlw=
 github.com/idnteq/go-smsc v0.1.0/go.mod h1:I/9meCbQMKMPB11zh0J7VBzakLxdevBNZ9OYNyFumQc=
+github.com/idnteq/go-smsc v0.2.0 h1:sNZLLzOsHfGM1NEGyyTRY5rUfvq0O8+Q4P0dUV7WyjE=
+github.com/idnteq/go-smsc v0.2.0/go.mod h1:I/9meCbQMKMPB11zh0J7VBzakLxdevBNZ9OYNyFumQc=
 github.com/jackc/pgpassfile v1.0.0 h1:/6Hmqy13Ss2zCq62VdNG8tM1wchn8zjSGOBJ6icpsIM=
 github.com/jackc/pgpassfile v1.0.0/go.mod h1:CEx0iS5ambNFdcRtxPj5JhEz+xB6uRky5eyVu/W2HEg=
 github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761 h1:iCEnooe7UlwOQYpKFhBabPMi4aNAfoODPEFNiAnClxo=
