@@ -30,7 +30,7 @@ var ErrNotConfigured = errors.New("scp81: the card has no SCP81 settings")
 
 // CardConfig is a card's SCP81 settings.
 type CardConfig struct {
-	CardID         string
+	CardID         string `gorm:"column:card_id"`
 	SDAID          []byte
 	EID            string
 	IdentityFormat string
@@ -56,12 +56,12 @@ func (c *CardConfig) Identity(kvn byte) ([]byte, error) {
 }
 
 type cardRow struct {
-	CardID         string
-	SDAID          []byte `gorm:"column:sd_aid"`
-	EID            *string
+	CardID         string  `gorm:"column:card_id"`
+	SDAID          []byte  `gorm:"column:sd_aid"`
+	EID            *string `gorm:"column:eid"`
 	IdentityFormat string
 	OpaqueIdentity []byte
-	KVN            int
+	KVN            int     `gorm:"column:kvn"`
 	PSKKID         int     `gorm:"column:psk_kid"`
 	ConnectIP      *string `gorm:"column:connect_ip"`
 	ConnectPort    *int
@@ -234,7 +234,8 @@ func (s *Store) PutKeyset(ctx context.Context, cardID string, kvn byte, status s
 // Keys lists a card's keys (KCVs, not values).
 func (s *Store) Keys(ctx context.Context, cardID string) ([]KeyInfo, error) {
 	var rows []struct {
-		KVN, KID  int
+		KVN       int `gorm:"column:kvn"`
+		KID       int `gorm:"column:kid"`
 		KeyType   string
 		Length    int
 		KCV       []byte `gorm:"column:kcv"`
@@ -257,7 +258,7 @@ func (s *Store) Keys(ctx context.Context, cardID string) ([]KeyInfo, error) {
 // The caller zeroizes the values.
 func (s *Store) PendingKeyset(ctx context.Context, cardID string, kvn byte) ([]KeyInput, error) {
 	var rows []struct {
-		KID      int
+		KID      int `gorm:"column:kid"`
 		KeyType  string
 		KeyValue []byte
 	}
@@ -311,7 +312,10 @@ func rebuildIdentities(ctx context.Context, tx *gorm.DB, cardID string) error {
 	if err != nil {
 		return err
 	}
-	var psks []struct{ KVN, KID int }
+	var psks []struct {
+		KVN int `gorm:"column:kvn"`
+		KID int `gorm:"column:kid"`
+	}
 	if err := tx.Raw(`SELECT kvn, kid FROM card_keys WHERE card_id = ? AND key_type = 'psk_tls' AND status IN ('active', 'pending') AND kid = ?`,
 		cardID, int(cfg.PSKKID)).Scan(&psks).Error; err != nil {
 		return err
@@ -332,8 +336,8 @@ func rebuildIdentities(ctx context.Context, tx *gorm.DB, cardID string) error {
 		if owner != "" {
 			return fmt.Errorf("scp81: PSK identity already belongs to card %s", owner)
 		}
-		if err := tx.Exec(`INSERT INTO scp81_identities (lookup_key, identity, card_id, kvn, kid) VALUES (?, ?, ?, ?, ?)`,
-			key, id, cardID, p.KVN, p.KID).Error; err != nil {
+		if err := tx.Exec(`INSERT INTO scp81_identities (card_id, kvn, kid, lookup_key, identity) VALUES (?, ?, ?, ?, ?)`,
+			cardID, p.KVN, p.KID, key, id).Error; err != nil {
 			return err
 		}
 	}
@@ -373,10 +377,13 @@ func (s *Store) GroupEndpoint(ctx context.Context, groupID string) (*Endpoint, e
 
 // PlanFor loads the SCP81 plan of a campaign.
 func (s *Store) PlanFor(ctx context.Context, campaignID string) (*Plan, error) {
-	var raw []byte
-	if err := s.db.WithContext(ctx).Raw(`SELECT template_params FROM campaigns WHERE id = ? AND campaign_type = 'scp81'`, campaignID).Scan(&raw).Error; err != nil {
+	var row struct {
+		TemplateParams []byte `gorm:"column:template_params"`
+	}
+	if err := s.db.WithContext(ctx).Raw(`SELECT template_params FROM campaigns WHERE id = ? AND campaign_type = 'scp81'`, campaignID).Scan(&row).Error; err != nil {
 		return nil, err
 	}
+	raw := row.TemplateParams
 	var tp struct {
 		SCP81 *Plan `json:"scp81"`
 	}
