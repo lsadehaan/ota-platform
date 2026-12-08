@@ -26,6 +26,7 @@ import (
 
 	"ota-platform/internal/db"
 	"ota-platform/internal/keystore"
+	"ota-platform/internal/scp81"
 )
 
 // API owns the control-plane HTTP surface (docs/api-v1.md) and serves the
@@ -35,6 +36,7 @@ type API struct {
 	campaign    *CampaignService
 	query       QueryStore
 	keys        *keystore.Store
+	scp81       *scp81.Manager // nil: SCP81 disabled
 	counterRead CounterReader
 	wsHub       *WSHub
 	logger      *zap.Logger
@@ -125,6 +127,12 @@ func (a *API) SetupRouter() *gin.Engine {
 		v1.DELETE("/cards/:id", operate, a.deleteCard)
 		v1.GET("/cards/:id/counters", read, a.getCardCounters)
 		v1.GET("/cards/:id/keys", read, a.getCardKeys)
+		v1.GET("/cards/:id/scp81", read, a.getCardSCP81)
+		v1.PUT("/cards/:id/scp81", admin, a.putCardSCP81)
+		v1.PUT("/card-groups/:id/scp81-endpoint", operate, a.putGroupSCP81Endpoint)
+		v1.DELETE("/card-groups/:id/scp81-endpoint", operate, a.deleteGroupSCP81Endpoint)
+		v1.GET("/scp81", read, a.getSCP81)
+		v1.GET("/scp81/sessions", read, a.listSCP81Sessions)
 		v1.GET("/key-imports", admin, a.listKeyImports)
 		v1.POST("/key-imports", admin, a.importKeys)
 		v1.GET("/cards/:id/messages", read, a.listCardMessages)

@@ -200,6 +200,16 @@ func (s *Store) PutCardSettings(ctx context.Context, cardID string, in CardSetti
 		if n := len(in.OpaqueIdentity); n > maxIdentityLen {
 			return fmt.Errorf("scp81: an identity has at most %d bytes, got %d", maxIdentityLen, n)
 		}
+		if len(in.OpaqueIdentity) > 0 {
+			var owner string
+			if err := tx.Raw(`SELECT card_id::text FROM scp81_cards WHERE opaque_identity = ? AND card_id <> ?`,
+				in.OpaqueIdentity, cardID).Scan(&owner).Error; err != nil {
+				return err
+			}
+			if owner != "" {
+				return fmt.Errorf("scp81: PSK identity already belongs to card %s", owner)
+			}
+		}
 		if err := tx.Exec(`
 			INSERT INTO scp81_cards (card_id, sd_aid, eid, identity_format, opaque_identity, kvn, psk_kid, connect_ip, connect_port, http_host,
 				psk_source, psk_deriver, psk_master_key_ref, updated_at)

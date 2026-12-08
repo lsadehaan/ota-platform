@@ -11,6 +11,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { BackLink, DefinitionList, ErrorBox, FieldError, Help, Loading, NativeSelect, Notice, PageHeader, Pager, StatusPill } from "@/components/common"
+import { CardKeys, CardSCP81 } from "@/components/card-keys-scp81"
 import { MessagesTable } from "@/components/messages-table"
 import { cardsAPI, profilesAPI, type CardWrite } from "@/lib/api"
 import { useAuth } from "@/lib/auth"
@@ -233,6 +234,9 @@ function CardView({ id }: { id: string }) {
           )}
         </CardContent>
       </Card>
+
+      <CardKeys id={c.id} />
+      <CardSCP81 id={c.id} />
 
       <Card>
         <CardHeader>

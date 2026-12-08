@@ -28,6 +28,7 @@ import (
 	"ota-platform/internal/pgstore"
 	"ota-platform/internal/pipeline"
 	"ota-platform/internal/planner"
+	"ota-platform/internal/scp81"
 	"ota-platform/internal/transport"
 )
 
@@ -122,6 +123,26 @@ func run(ctx context.Context, logger *zap.Logger) error {
 		&wsHubAdapter{hub: wsHub},
 		logger.Named("executor"),
 	)
+	// SCP81 (enabled by SCP81_SOCKET_DIR): the admin server behind the
+	// scp81-tlsd terminator; triggers go out as the command of scp81 campaigns.
+	scpCfg, err := scp81.ConfigFromEnv()
+	if err != nil {
+		logger.Fatal("SCP81 configuration", zap.Error(err))
+	}
+	var scpMgr *scp81.Manager
+	if scpCfg != nil {
+		psk, err := keystore.BuildPSK(ksCfg, keyStore, logger.Named("psk"))
+		if err != nil {
+			logger.Fatal("SCP81 PSK provider", zap.Error(err))
+		}
+		scpMgr = scp81.NewManager(scpCfg, database, keyStore, psk, eventProducer, logger.Named("scp81"))
+		cardWorker.SetSCP81(scpMgr)
+		go func() {
+			if err := scpMgr.Run(runCtx); err != nil {
+				logger.Error("SCP81 admin server stopped", zap.Error(err))
+			}
+		}()
+	}
 	cardWorker.StartCacheSweeper(runCtx)
 	go cardWorker.RunSweeper(runCtx, time.Duration(envInt("ENGINE_SWEEP_INTERVAL_SEC", 3))*time.Second)
 
@@ -153,6 +174,9 @@ func run(ctx context.Context, logger *zap.Logger) error {
 	campaignSvc := controlplane.NewCampaignService(database, coordination, queryStore, wsHub, logger.Named("campaign"))
 	api := controlplane.NewAPI(database, campaignSvc, queryStore, keyStore, counterReader, wsHub, logger.Named("api"))
 	api.SetChannelStats(bus)
+	if scpMgr != nil {
+		api.SetSCP81(scpMgr)
+	}
 
 	// 11. Workers.
 	var workers sync.WaitGroup
