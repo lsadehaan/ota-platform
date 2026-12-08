@@ -415,8 +415,9 @@ func TestInterop(t *testing.T) {
 	}{
 		{"g4:amdB_a1_nominal", ""}, {"g4:amdB_a1_nominal_chunked", ""}, {"g4:amdB_a2_targeted_application", ""},
 		{"g4:amdB_a3_security_error", ""}, {"g4:unknown_application", ""}, {"g4:amdB_a4_resume_request", ""},
-		{"g4:sgp11_https_session_chunked", ""}, {"g4:two_command_sessions", ""},
+		{"g4:sgp11_https_session_chunked", ""}, {"g4:two_command_sessions", ""}, {"g4:rfm_content_types", ""},
 		{"g6:drop_after_complete_script", ""}, {"g6:drop_mid_script", ""}, {"g6:drop_mid_response", ""},
+		{"g6:drop_mid_script_in_headers", ""}, {"g6:drop_mid_response_in_headers", ""},
 		{"g6:drop_before_first_response", ""}, {"g6:tls_failure_no_retry", hex.EncodeToString(wrongPSK)},
 		{"g8:ras_rejects_unexpected_uri", ""},
 	}
