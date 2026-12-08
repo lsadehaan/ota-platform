@@ -253,7 +253,7 @@
    "name": "amdB_a3_security_error",
    "source": "GP Amendment B v1.1.1 Annex A.3 (targeted SD cannot verify the secured script)",
    "profile": "gp_amdB",
-   "requires_card_setup": "an SD with AID A000000018 0001 whose own secure channel rejects the script; otherwise see unknown_application",
+   "requires_card_setup": "security-error only with an SD A000000018 0001 that has its own key set; otherwise unknown-application",
    "steps": [
     {
      "from": "card",
@@ -289,27 +289,58 @@
     },
     {
      "from": "card",
-     "kind": "request",
-     "canonical": "504F5354202F73637038312F61646D696E3F636D643D3220485454502F312E310D0A486F73743A207261732E6C61620D0A582D41646D696E2D50726F746F636F6C3A20676C6F62616C706C6174666F726D2D72656D6F74652D61646D696E2F312E300D0A582D41646D696E2D46726F6D3A202F2F73652D69642F6569642F38393939393031303030303030303030303030303030303030303030303939393B2F2F61612D69642F6169642F413030303030303135312F3030303030300D0A582D41646D696E2D5363726970742D5374617475733A2073656375726974792D6572726F720D0A0D0A",
-     "canonical_text": "POST /scp81/admin?cmd=2 HTTP/1.1\r\nHost: ras.lab\r\nX-Admin-Protocol: globalplatform-remote-admin/1.0\r\nX-Admin-From: //se-id/eid/89999010000000000000000000000999;//aa-id/aid/A000000151/000000\r\nX-Admin-Script-Status: security-error\r\n\r\n",
-     "expect": {
-      "method": "POST",
-      "uri": "/scp81/admin?cmd=2",
-      "headers": {
-       "host": "ras.lab",
-       "x-admin-protocol": "globalplatform-remote-admin/1.0",
-       "x-admin-from": "//se-id/eid/89999010000000000000000000000999;//aa-id/aid/A000000151/000000",
-       "x-admin-script-status": "security-error"
+     "kind": "either",
+     "options": [
+      {
+       "from": "card",
+       "kind": "request",
+       "canonical": "504F5354202F73637038312F61646D696E3F636D643D3220485454502F312E310D0A486F73743A207261732E6C61620D0A582D41646D696E2D50726F746F636F6C3A20676C6F62616C706C6174666F726D2D72656D6F74652D61646D696E2F312E300D0A582D41646D696E2D46726F6D3A202F2F73652D69642F6569642F38393939393031303030303030303030303030303030303030303030303939393B2F2F61612D69642F6169642F413030303030303135312F3030303030300D0A582D41646D696E2D5363726970742D5374617475733A2073656375726974792D6572726F720D0A0D0A",
+       "canonical_text": "POST /scp81/admin?cmd=2 HTTP/1.1\r\nHost: ras.lab\r\nX-Admin-Protocol: globalplatform-remote-admin/1.0\r\nX-Admin-From: //se-id/eid/89999010000000000000000000000999;//aa-id/aid/A000000151/000000\r\nX-Admin-Script-Status: security-error\r\n\r\n",
+       "expect": {
+        "method": "POST",
+        "uri": "/scp81/admin?cmd=2",
+        "headers": {
+         "host": "ras.lab",
+         "x-admin-protocol": "globalplatform-remote-admin/1.0",
+         "x-admin-from": "//se-id/eid/89999010000000000000000000000999;//aa-id/aid/A000000151/000000",
+         "x-admin-script-status": "security-error"
+        },
+        "forbidden_headers": [
+         "content-type",
+         "content-length",
+         "transfer-encoding",
+         "x-admin-resume"
+        ],
+        "body": "",
+        "body_framing": "none"
+       }
       },
-      "forbidden_headers": [
-       "content-type",
-       "content-length",
-       "transfer-encoding",
-       "x-admin-resume"
-      ],
-      "body": "",
-      "body_framing": "none"
-     }
+      {
+       "from": "card",
+       "kind": "request",
+       "canonical": "504F5354202F73637038312F61646D696E3F636D643D3220485454502F312E310D0A486F73743A207261732E6C61620D0A582D41646D696E2D50726F746F636F6C3A20676C6F62616C706C6174666F726D2D72656D6F74652D61646D696E2F312E300D0A582D41646D696E2D46726F6D3A202F2F73652D69642F6569642F38393939393031303030303030303030303030303030303030303030303939393B2F2F61612D69642F6169642F413030303030303135312F3030303030300D0A582D41646D696E2D5363726970742D5374617475733A20756E6B6E6F776E2D6170706C69636174696F6E0D0A0D0A",
+       "canonical_text": "POST /scp81/admin?cmd=2 HTTP/1.1\r\nHost: ras.lab\r\nX-Admin-Protocol: globalplatform-remote-admin/1.0\r\nX-Admin-From: //se-id/eid/89999010000000000000000000000999;//aa-id/aid/A000000151/000000\r\nX-Admin-Script-Status: unknown-application\r\n\r\n",
+       "expect": {
+        "method": "POST",
+        "uri": "/scp81/admin?cmd=2",
+        "headers": {
+         "host": "ras.lab",
+         "x-admin-protocol": "globalplatform-remote-admin/1.0",
+         "x-admin-from": "//se-id/eid/89999010000000000000000000000999;//aa-id/aid/A000000151/000000",
+         "x-admin-script-status": "unknown-application"
+        },
+        "forbidden_headers": [
+         "content-type",
+         "content-length",
+         "transfer-encoding",
+         "x-admin-resume"
+        ],
+        "body": "",
+        "body_framing": "none"
+       }
+      }
+     ],
+     "note": "security-error needs an SD with AID A000000018 0001 and its own key set that rejects the script; a card without that SD answers unknown-application (Amendment B 3.4.1), which is also correct"
     },
     {
      "from": "ras",
@@ -406,7 +437,8 @@
    "name": "amdB_a4_resume_request",
    "source": "GP Amendment B v1.1.1 Annex A.4 (first POST of a resumed session)",
    "profile": "gp_amdB",
-   "note": "A.4 prints 'X-Admin-Resume: true' without CRLF; we send the CRLF. Full resume flows are in G6.",
+   "note": "A.4 prints 'X-Admin-Resume: true' without CRLF; we send the CRLF. This is a single-message fragment a freshly triggered card never produces (it tests a RAS via replay_client); full resume flows are in G6.",
+   "tests": "ras",
    "steps": [
     {
      "from": "card",
