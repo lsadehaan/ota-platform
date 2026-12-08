@@ -1,0 +1,111 @@
+{
+  "format": "csv",
+  "separator": ",",
+  "variables": [
+    {
+      "name": "id",
+      "field": "extra",
+      "mapped": true
+    },
+    {
+      "name": "imsi",
+      "field": "imsi",
+      "mapped": true
+    },
+    {
+      "name": "iccid",
+      "field": "iccid",
+      "mapped": true
+    },
+    {
+      "name": "acc",
+      "field": "acc",
+      "mapped": true
+    },
+    {
+      "name": "pin1",
+      "field": "pin1",
+      "mapped": true
+    },
+    {
+      "name": "puk1",
+      "field": "puk1",
+      "mapped": true
+    },
+    {
+      "name": "pin2",
+      "field": "pin2",
+      "mapped": true
+    },
+    {
+      "name": "puk2",
+      "field": "puk2",
+      "mapped": true
+    },
+    {
+      "name": "ki",
+      "field": "ki",
+      "mapped": true,
+      "encrypted": true
+    },
+    {
+      "name": "opc",
+      "field": "opc",
+      "mapped": true,
+      "encrypted": true
+    },
+    {
+      "name": "adm1",
+      "field": "adm1",
+      "mapped": true
+    }
+  ],
+  "unmapped": [],
+  "cards": 3,
+  "card_lines": 3,
+  "errors": 0,
+  "warnings": 0,
+  "issues": [],
+  "plmns": {
+    "00101": 3
+  },
+  "contents": {
+    "imsi": 3,
+    "msisdn": 0,
+    "ki": 3,
+    "opc": 3,
+    "op": 0,
+    "sqn": 0,
+    "pins": 3,
+    "adm": 3
+  },
+  "sample": [
+    {
+      "line": 2,
+      "iccid": "8999901000000001003",
+      "imsi": "001010000000500",
+      "keys": {
+        "ki": "16 bytes, KCV 1f9f0f",
+        "opc": "16 bytes, KCV f2901f"
+      }
+    },
+    {
+      "line": 3,
+      "iccid": "8999901000000001011",
+      "imsi": "001010000000501",
+      "keys": {
+        "ki": "16 bytes, KCV e0d541",
+        "opc": "16 bytes, KCV db2e77"
+      }
+    },
+    {
+      "line": 4,
+      "iccid": "8999901000000001029",
+      "imsi": "001010000000502",
+      "keys": {
+        "ki": "16 bytes, KCV 501fde",
+        "opc": "16 bytes, KCV 8b9c66"
+      }
+    }
+  ]
+}

@@ -1,0 +1,188 @@
+{
+  "format": "out",
+  "separator": "whitespace",
+  "header": [
+    {
+      "key": "Customer",
+      "value": "LAB OPERATOR"
+    },
+    {
+      "key": "Quantity",
+      "value": "3"
+    },
+    {
+      "key": "Type",
+      "value": "USIM"
+    },
+    {
+      "key": "Profile",
+      "value": "TEST-PROFILE-A"
+    },
+    {
+      "key": "Batch",
+      "value": "000101"
+    }
+  ],
+  "input_vars": [
+    {
+      "key": "ICCID",
+      "value": "8999901000000001003"
+    },
+    {
+      "key": "IMSI",
+      "value": "001010000000500"
+    }
+  ],
+  "variables": [
+    {
+      "name": "ICCID",
+      "field": "iccid",
+      "mapped": true
+    },
+    {
+      "name": "IMSI",
+      "field": "imsi",
+      "mapped": true
+    },
+    {
+      "name": "PIN1",
+      "field": "pin1",
+      "mapped": true
+    },
+    {
+      "name": "PUK1",
+      "field": "puk1",
+      "mapped": true
+    },
+    {
+      "name": "PIN2",
+      "field": "pin2",
+      "mapped": true
+    },
+    {
+      "name": "PUK2",
+      "field": "puk2",
+      "mapped": true
+    },
+    {
+      "name": "KI",
+      "field": "ki",
+      "mapped": true
+    },
+    {
+      "name": "OPC",
+      "field": "opc",
+      "mapped": true
+    },
+    {
+      "name": "ADM1",
+      "field": "adm1",
+      "mapped": true
+    },
+    {
+      "name": "ACC",
+      "field": "acc",
+      "mapped": true
+    },
+    {
+      "name": "KIC1",
+      "field": "kic:1",
+      "mapped": true
+    },
+    {
+      "name": "KID1",
+      "field": "kid:1",
+      "mapped": true
+    },
+    {
+      "name": "KIK1",
+      "field": "kik:1",
+      "mapped": true
+    },
+    {
+      "name": "KIC2",
+      "field": "kic:2",
+      "mapped": true
+    },
+    {
+      "name": "KID2",
+      "field": "kid:2",
+      "mapped": true
+    },
+    {
+      "name": "KIK2",
+      "field": "kik:2",
+      "mapped": true
+    }
+  ],
+  "unmapped": [],
+  "cards": 3,
+  "card_lines": 3,
+  "errors": 0,
+  "warnings": 0,
+  "issues": [],
+  "plmns": {
+    "00101": 3
+  },
+  "contents": {
+    "imsi": 3,
+    "msisdn": 0,
+    "ki": 3,
+    "opc": 3,
+    "op": 0,
+    "sqn": 0,
+    "pins": 3,
+    "adm": 3,
+    "ota_kvns": [
+      1,
+      2
+    ]
+  },
+  "sample": [
+    {
+      "line": 19,
+      "iccid": "8999901000000001003",
+      "imsi": "001010000000500",
+      "keys": {
+        "ki": "16 bytes, KCV 1f9f0f",
+        "kic:1": "16 bytes, KCV 41d8cc",
+        "kic:2": "16 bytes, KCV 5bee55",
+        "kid:1": "16 bytes, KCV 5bee55",
+        "kid:2": "16 bytes, KCV b5c538",
+        "kik:1": "16 bytes, KCV b5c538",
+        "kik:2": "16 bytes, KCV 41d8cc",
+        "opc": "16 bytes, KCV f2901f"
+      }
+    },
+    {
+      "line": 20,
+      "iccid": "8999901000000001011",
+      "imsi": "001010000000501",
+      "keys": {
+        "ki": "16 bytes, KCV e0d541",
+        "kic:1": "16 bytes, KCV ebcfc5",
+        "kic:2": "16 bytes, KCV ae1885",
+        "kid:1": "16 bytes, KCV ae1885",
+        "kid:2": "16 bytes, KCV 1da3ec",
+        "kik:1": "16 bytes, KCV 1da3ec",
+        "kik:2": "16 bytes, KCV ebcfc5",
+        "opc": "16 bytes, KCV db2e77"
+      }
+    },
+    {
+      "line": 21,
+      "iccid": "8999901000000001029",
+      "imsi": "001010000000502",
+      "keys": {
+        "ki": "16 bytes, KCV 501fde",
+        "kic:1": "16 bytes, KCV 35a611",
+        "kic:2": "16 bytes, KCV fd9efe",
+        "kid:1": "16 bytes, KCV fd9efe",
+        "kid:2": "16 bytes, KCV 59fd76",
+        "kik:1": "16 bytes, KCV 59fd76",
+        "kik:2": "16 bytes, KCV 35a611",
+        "opc": "16 bytes, KCV 8b9c66"
+      }
+    }
+  ]
+}

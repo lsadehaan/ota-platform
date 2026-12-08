@@ -1,0 +1,9 @@
+# Key file: one row per card and key set. Lab test values only; replace every row.
+# Columns are matched by name in any order, case-insensitive; leave out the ones you do not have.
+# KVN is the key version in decimal (64 is '40'; 0x40 works too). Keys, TAR, SPI and KCVs in hex.
+# Encrypted values: add :enc to the column name (KIC:enc) or a line "#@ encrypted: KIC,KID,KIK",
+# and enter the transport key at import. "#@ transport_key: 7" names the transport key the file expects.
+# Several TARs in one cell are separated by spaces. A second row with the same ICCID adds a key set.
+ICCID,IMSI,MSISDN,KI,OPC,KVN,ALG,KIC,KID,KIK,KIC_KCV,TAR,SPI,COUNTER,PSK,PSK_IDENTITY,DEK
+8999901000000009998,001010000009990,99915000990,000102030405060708090a0b0c0d0e0f,a1b4d69c6ba701c05d9389743625b15c,1,aes,2b7e151628aed2a6abf7158809cf4f3c,000102030405060708090a0b0c0d0e0f,603deb1015ca71be2b73aef0857d7781,7df76b,b00011 b00012,1621,0,,,
+8999901000000009998,,,,,64,,,,,,,,,a0a1a2a3a4a5a6a7a8a9aaabacadaeaf,6c61622d70736b2d6964656e746974792d38393939393031303030303030303039393938,b0b1b2b3b4b5b6b7b8b9babbbcbdbebf

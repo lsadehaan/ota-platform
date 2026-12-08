@@ -1,0 +1,137 @@
+{
+  "format": "csv",
+  "separator": ",",
+  "variables": [
+    {
+      "name": "ICCID",
+      "field": "iccid",
+      "mapped": true
+    },
+    {
+      "name": "IMSI",
+      "field": "imsi",
+      "mapped": true
+    },
+    {
+      "name": "MSISDN",
+      "field": "msisdn",
+      "mapped": true
+    },
+    {
+      "name": "KI",
+      "field": "ki",
+      "mapped": true
+    },
+    {
+      "name": "OPC",
+      "field": "opc",
+      "mapped": true
+    },
+    {
+      "name": "KVN",
+      "field": "kvn",
+      "mapped": true
+    },
+    {
+      "name": "ALG",
+      "field": "alg (key version from KVN)",
+      "mapped": true
+    },
+    {
+      "name": "KIC",
+      "field": "kic (key version from KVN)",
+      "mapped": true
+    },
+    {
+      "name": "KID",
+      "field": "kid (key version from KVN)",
+      "mapped": true
+    },
+    {
+      "name": "KIK",
+      "field": "kik (key version from KVN)",
+      "mapped": true
+    },
+    {
+      "name": "KIC_KCV",
+      "field": "kcv:kic (key version from KVN)",
+      "mapped": true
+    },
+    {
+      "name": "TAR",
+      "field": "tar (key version from KVN)",
+      "mapped": true
+    },
+    {
+      "name": "SPI",
+      "field": "spi (key version from KVN)",
+      "mapped": true
+    },
+    {
+      "name": "COUNTER",
+      "field": "counter (key version from KVN)",
+      "mapped": true
+    },
+    {
+      "name": "PSK",
+      "field": "psk (key version from KVN)",
+      "mapped": true
+    },
+    {
+      "name": "PSK_IDENTITY",
+      "field": "psk_id (key version from KVN)",
+      "mapped": true
+    },
+    {
+      "name": "DEK",
+      "field": "dek (key version from KVN)",
+      "mapped": true
+    }
+  ],
+  "unmapped": [],
+  "key_file": true,
+  "cards": 1,
+  "card_lines": 2,
+  "errors": 0,
+  "warnings": 0,
+  "issues": [],
+  "plmns": {
+    "00101": 1
+  },
+  "contents": {
+    "imsi": 1,
+    "msisdn": 1,
+    "ki": 1,
+    "opc": 1,
+    "op": 0,
+    "sqn": 0,
+    "pins": 0,
+    "adm": 0,
+    "ota_kvns": [
+      1
+    ],
+    "scp81_kvns": [
+      64
+    ]
+  },
+  "sample": [
+    {
+      "line": 8,
+      "iccid": "8999901000000009998",
+      "imsi": "001010000009990",
+      "msisdn": "99915000990",
+      "keys": {
+        "dek:64": "16 bytes, KCV a56fd8",
+        "ki": "16 bytes, KCV c6a13b",
+        "kic:1": "16 bytes, KCV 7df76b",
+        "kid:1": "16 bytes, KCV c6a13b",
+        "kik:1": "16 bytes, KCV 96dc68",
+        "opc": "16 bytes, KCV bd2522",
+        "psk:64": "16 bytes, KCV b88291"
+      },
+      "keysets": {
+        "kvn 1": "aes/aes, TAR b00011 b00012, SPI 1621, counter 0"
+      }
+    }
+  ]
+}
