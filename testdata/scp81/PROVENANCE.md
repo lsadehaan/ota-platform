@@ -157,7 +157,7 @@ Choices not in lab.yaml (ours, recorded here):
 | SMS concatenation reference | `01` | TS 23.040 8-bit reference; any value |
 | TS 103 481 files | DFTEST `7F4A`, EFTARU `6F03`, EFTPRU `6F06` | the spec's suggested FIDs (Annex B.1) |
 | EFBIG `6F04` (300 bytes) | lab-only | needed for the Le=00 > 255 bytes and 62F1 cases |
-| Command scripts in G4/G6/G8 | GET STATUS (ISD) `80F28000024F0000`, SELECT MF | SGP.11 uses GET STATUS too; the R-APDU is simulated (`card_dependent_body`) |
+| Command scripts in G4/G6/G8 | GET STATUS (ISD) `80F28000024F0000` for every GP-content-type script; SELECT MF `00A4000C023F00` only in `rfm_content_types`, sent to an RFM application with the ETSI command-data content type | SGP.11 uses GET STATUS too. A GP ISD answers file-system commands with `6D00`/`6E00`, so a SELECT MF to the ISD (as in our first version) would not return `9000` (found by the card-side implementation). The GET STATUS R-APDU is simulated (`card_dependent_body`: compare the shape) |
 | RFM application AID (G4 `rfm_content_types`) | `A000000087 1002FFFFFFFF89B00120` | placeholder: needs a card with an RFM application |
 | PSK identity hint when "set" | `scp81-lab` | any string |
 
