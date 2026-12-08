@@ -15,110 +15,26 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
-	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
 
-	migrations "ota-platform/db/migrations"
 	"ota-platform/internal/controlplane"
 	"ota-platform/internal/pgstore"
+	"ota-platform/internal/testdb"
 )
 
-// The handler tests run against a real Postgres/TimescaleDB:
-// TEST_DATABASE_URL (e.g. postgres://otaplat:...@127.0.10.25:5432/otaplat_test).
-// TestMain drops the schema's own objects, applies db/migrations and each
-// test truncates the tables. Without the variable the DB tests skip.
+// The handler tests run against a real Postgres/TimescaleDB, set up by
+// internal/testdb (TEST_DATABASE_URL); each test truncates the tables.
 
-const (
-	bootstrapKey = "test-bootstrap-key"
-	lockID       = 74001
-)
-
-var testDB *gorm.DB
+const bootstrapKey = "test-bootstrap-key"
 
 func TestMain(m *testing.M) {
 	gin.SetMode(gin.TestMode)
-	dsn := os.Getenv("TEST_DATABASE_URL")
-	if dsn == "" {
-		os.Exit(m.Run())
-	}
-	os.Exit(runWithDB(m, dsn))
+	os.Exit(testdb.Main(m))
 }
 
-func runWithDB(m *testing.M, dsn string) int {
-	ctx := context.Background()
-	database, err := gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "open test database:", err)
-		return 1
-	}
-	sqlDB, err := database.DB()
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		return 1
-	}
-	defer sqlDB.Close()
-	// Serialize with other packages' DB tests on the same database.
-	lock, err := sqlDB.Conn(ctx)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		return 1
-	}
-	defer lock.Close()
-	if _, err := lock.ExecContext(ctx, "SELECT pg_advisory_lock($1)", lockID); err != nil {
-		fmt.Fprintln(os.Stderr, "advisory lock:", err)
-		return 1
-	}
-	if err := resetSchema(database); err != nil {
-		fmt.Fprintln(os.Stderr, "reset schema:", err)
-		return 1
-	}
-	testDB = database
-	return m.Run()
-}
-
-// resetSchema drops the views and tables of public (not those of extensions)
-// and applies the embedded migrations.
-func resetSchema(database *gorm.DB) error {
-	notExtension := "NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.objid = c.oid AND d.deptype = 'e')"
-	var views, tables []string
-	if err := database.Raw(`SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-		WHERE n.nspname = 'public' AND c.relkind = 'v' AND ` + notExtension).Scan(&views).Error; err != nil {
-		return err
-	}
-	for _, v := range views {
-		if err := database.Exec(`DROP VIEW IF EXISTS "` + v + `" CASCADE`).Error; err != nil {
-			return err
-		}
-	}
-	if err := database.Raw(`SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-		WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') AND ` + notExtension).Scan(&tables).Error; err != nil {
-		return err
-	}
-	for _, t := range tables {
-		if err := database.Exec(`DROP TABLE IF EXISTS "` + t + `" CASCADE`).Error; err != nil {
-			return err
-		}
-	}
-	files, err := migrations.UpFiles()
-	if err != nil {
-		return err
-	}
-	for _, name := range files {
-		sql, err := migrations.Files.ReadFile(name)
-		if err != nil {
-			return err
-		}
-		if err := database.Exec(string(sql)).Error; err != nil {
-			return fmt.Errorf("%s: %w", name, err)
-		}
-	}
-	return nil
-}
-
-func truncateAll(t *testing.T) {
+func truncateAll(t *testing.T, db *gorm.DB) {
 	t.Helper()
-	err := testDB.Exec(`TRUNCATE profiles, applications, cards, card_counters, campaigns, campaign_commands,
+	err := db.Exec(`TRUNCATE profiles, applications, cards, card_counters, campaigns, campaign_commands,
 		campaign_targets, cap_files, scripts, card_groups, card_group_members, campaign_shards,
 		card_execution_states, sms_submission_ledger, message_history, card_leases, api_keys CASCADE`).Error
 	if err != nil {
@@ -136,10 +52,8 @@ type env struct {
 // newEnv gives a test a clean database and the engine's router.
 func newEnv(t *testing.T) *env {
 	t.Helper()
-	if testDB == nil {
-		t.Skip("TEST_DATABASE_URL is not set")
-	}
-	truncateAll(t)
+	db := testdb.DB(t)
+	truncateAll(t, db)
 	t.Setenv("API_KEY", bootstrapKey)
 	t.Setenv("OTA_WEB_DIR", "")
 	log := zap.NewNop()
@@ -147,11 +61,11 @@ func newEnv(t *testing.T) *env {
 	t.Cleanup(cancel)
 	hub := controlplane.NewWSHub(log)
 	go hub.Run(ctx)
-	qs := pgstore.NewQueryStore(testDB)
-	keys := pgstore.NewCardKeyStore(testDB, log)
-	svc := controlplane.NewCampaignService(testDB, pgstore.NewCoordinationStore(testDB), qs, hub, log)
-	api := controlplane.NewAPI(testDB, svc, qs, keys, keys, hub, log)
-	return &env{t: t, db: testDB, svc: svc, router: api.SetupRouter()}
+	qs := pgstore.NewQueryStore(db)
+	keys := pgstore.NewCardKeyStore(db, log)
+	svc := controlplane.NewCampaignService(db, pgstore.NewCoordinationStore(db), qs, hub, log)
+	api := controlplane.NewAPI(db, svc, qs, keys, keys, hub, log)
+	return &env{t: t, db: db, svc: svc, router: api.SetupRouter()}
 }
 
 // resp is a decoded JSON response.

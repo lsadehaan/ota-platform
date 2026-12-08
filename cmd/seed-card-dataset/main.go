@@ -138,8 +138,8 @@ func importProfileCards(client *apiClient, prefix, profileName string, profileIn
 	mw := multipart.NewWriter(pw)
 
 	go func() {
-		defer pw.Close()
-		defer mw.Close()
+		defer func() { _ = pw.Close() }()
+		defer func() { _ = mw.Close() }()
 
 		fw, err := mw.CreateFormFile("file", profileName+".csv")
 		if err != nil {
@@ -182,7 +182,7 @@ func importProfileCards(client *apiClient, prefix, profileName string, profileIn
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
 		return fmt.Errorf("import status %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
@@ -211,7 +211,7 @@ func postJSON(client *apiClient, path string, body any, expected int, out any) e
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != expected {
 		b, _ := io.ReadAll(resp.Body)
 		return fmt.Errorf("%s returned %d: %s", path, resp.StatusCode, strings.TrimSpace(string(b)))

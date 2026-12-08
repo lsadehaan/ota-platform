@@ -239,13 +239,13 @@ func TestBuildLoadBlockAPDUs(t *testing.T) {
 
 func TestBuildSTKParameters(t *testing.T) {
 	params := BuildSTKParameters(
-		2,                    // maxMenuItems
-		[]byte{0x01, 0x02},   // menuIDPositions
-		[]byte{0xFF},         // accessDomain
-		0x01,                 // priorityLevel
-		0x08,                 // maxTimers
-		0x20,                 // maxMenuEntryLength
-		0x02,                 // maxChannels
+		2,                  // maxMenuItems
+		[]byte{0x01, 0x02}, // menuIDPositions
+		[]byte{0xFF},       // accessDomain
+		0x01,               // priorityLevel
+		0x08,               // maxTimers
+		0x20,               // maxMenuEntryLength
+		0x02,               // maxChannels
 	)
 
 	// Should start with C9 tag

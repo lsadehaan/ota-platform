@@ -506,7 +506,7 @@ func (a *API) importCards(c *gin.Context) {
 		a.fail(c, errBadRequest("Send the CSV as the multipart field \"file\"."))
 		return
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	ctx := c.Request.Context()
 
 	reader := csv.NewReader(file)
@@ -578,7 +578,7 @@ func (a *API) importCards(c *gin.Context) {
 		a.fail(c, err)
 		return
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 
 	const batchSize = 5000
 	batch := make([]db.Card, 0, batchSize)

@@ -189,7 +189,7 @@ func flushCardStatesCopy(ctx context.Context, database *gorm.DB, columns []strin
 	if err != nil {
 		return fmt.Errorf("get conn: %w", err)
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 
 	return conn.Raw(func(driverConn interface{}) error {
 		stdlibConn, ok := driverConn.(*stdlib.Conn)

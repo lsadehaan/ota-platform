@@ -47,8 +47,8 @@ type Capture struct {
 	MessageID  string `json:"message_id"`
 	SourceAddr string `json:"source_addr"`
 	DestAddr   string `json:"dest_addr"`
-	RawBody    []byte `json:"-"`         // raw submit_sm body bytes (binary)
-	RawBodyHex string `json:"raw_body"`  // hex-encoded for JSON
+	RawBody    []byte `json:"-"`        // raw submit_sm body bytes (binary)
+	RawBodyHex string `json:"raw_body"` // hex-encoded for JSON
 	ReceivedAt string `json:"received_at"`
 }
 
@@ -101,10 +101,10 @@ func (cs *CaptureStore) Clear() {
 
 // SubmitConfig controls how submit_sm_resp is sent.
 type SubmitConfig struct {
-	mu       sync.RWMutex
-	mode     string // "accept", "reject", "timeout"
-	status   uint32 // SMPP status for "reject" mode
-	delayMs  int    // delay before sending response
+	mu      sync.RWMutex
+	mode    string // "accept", "reject", "timeout"
+	status  uint32 // SMPP status for "reject" mode
+	delayMs int    // delay before sending response
 }
 
 func NewSubmitConfig() *SubmitConfig {
@@ -166,11 +166,11 @@ func (ps *ProbeServer) Start() error {
 func (ps *ProbeServer) Stop() {
 	close(ps.done)
 	if ps.listener != nil {
-		ps.listener.Close()
+		_ = ps.listener.Close()
 	}
 	ps.connsMu.Lock()
 	for conn := range ps.conns {
-		conn.Close()
+		_ = conn.Close()
 	}
 	ps.conns = make(map[net.Conn]*sync.Mutex)
 	ps.connsMu.Unlock()
@@ -204,7 +204,7 @@ func (ps *ProbeServer) handleConnection(conn net.Conn) {
 		ps.connsMu.Lock()
 		delete(ps.conns, conn)
 		ps.connsMu.Unlock()
-		conn.Close()
+		_ = conn.Close()
 		log.Printf("SMPP client disconnected: %s", conn.RemoteAddr())
 	}()
 
@@ -262,7 +262,10 @@ func (ps *ProbeServer) handleConnection(conn net.Conn) {
 				SequenceNumber: pdu.SequenceNumber,
 				Body:           respBody,
 			}
-			ps.writePDU(conn, resp)
+			if err := ps.writePDU(conn, resp); err != nil {
+				log.Printf("write response: %v", err)
+				return
+			}
 
 		case smpp.CmdSubmitSM:
 			ps.handleSubmitSM(conn, pdu)
@@ -273,7 +276,10 @@ func (ps *ProbeServer) handleConnection(conn net.Conn) {
 				CommandStatus:  smpp.StatusOK,
 				SequenceNumber: pdu.SequenceNumber,
 			}
-			ps.writePDU(conn, resp)
+			if err := ps.writePDU(conn, resp); err != nil {
+				log.Printf("write response: %v", err)
+				return
+			}
 
 		case smpp.CmdDeliverSMResp:
 			log.Printf("deliver_sm_resp: seq=%d status=%d",
@@ -285,7 +291,10 @@ func (ps *ProbeServer) handleConnection(conn net.Conn) {
 				CommandStatus:  smpp.StatusOK,
 				SequenceNumber: pdu.SequenceNumber,
 			}
-			ps.writePDU(conn, resp)
+			if err := ps.writePDU(conn, resp); err != nil {
+				log.Printf("write response: %v", err)
+				return
+			}
 			return
 
 		default:
@@ -295,7 +304,10 @@ func (ps *ProbeServer) handleConnection(conn net.Conn) {
 				CommandStatus:  smpp.StatusInvCmdID,
 				SequenceNumber: pdu.SequenceNumber,
 			}
-			ps.writePDU(conn, resp)
+			if err := ps.writePDU(conn, resp); err != nil {
+				log.Printf("write response: %v", err)
+				return
+			}
 		}
 	}
 }
@@ -341,7 +353,9 @@ func (ps *ProbeServer) handleSubmitSM(conn net.Conn, pdu *smpp.PDU) {
 			SequenceNumber: pdu.SequenceNumber,
 			Body:           []byte{0x00},
 		}
-		ps.writePDU(conn, resp)
+		if err := ps.writePDU(conn, resp); err != nil {
+			log.Printf("write response: %v", err)
+		}
 
 	case "timeout":
 		// Do not send any response — simulate SMSC timeout.
@@ -355,7 +369,9 @@ func (ps *ProbeServer) handleSubmitSM(conn net.Conn, pdu *smpp.PDU) {
 			SequenceNumber: pdu.SequenceNumber,
 			Body:           respBody,
 		}
-		ps.writePDU(conn, resp)
+		if err := ps.writePDU(conn, resp); err != nil {
+			log.Printf("write response: %v", err)
+		}
 	}
 }
 
@@ -411,13 +427,13 @@ func (ps *ProbeServer) StartHTTP() error {
 
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
-		w.Write([]byte(`{"status":"ok"}`))
+		_, _ = w.Write([]byte(`{"status":"ok"}`))
 	})
 
 	mux.HandleFunc("GET /captures", func(w http.ResponseWriter, r *http.Request) {
 		captures := ps.store.All()
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(captures)
+		_ = json.NewEncoder(w).Encode(captures)
 	})
 
 	mux.HandleFunc("GET /captures/{id}", func(w http.ResponseWriter, r *http.Request) {
@@ -428,13 +444,13 @@ func (ps *ProbeServer) StartHTTP() error {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(c)
+		_ = json.NewEncoder(w).Encode(c)
 	})
 
 	mux.HandleFunc("POST /captures/clear", func(w http.ResponseWriter, r *http.Request) {
 		ps.store.Clear()
 		w.WriteHeader(http.StatusOK)
-		w.Write([]byte(`{"cleared":true}`))
+		_, _ = w.Write([]byte(`{"cleared":true}`))
 	})
 
 	// POST /dlr — trigger DLR for a message ID.
@@ -482,7 +498,7 @@ func (ps *ProbeServer) StartHTTP() error {
 		}
 
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]string{
+		_ = json.NewEncoder(w).Encode(map[string]string{
 			"sent": "dlr", "message_id": req.MessageID, "status": req.Status,
 		})
 	})
@@ -531,7 +547,7 @@ func (ps *ProbeServer) StartHTTP() error {
 		}
 
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]string{"sent": "mo"})
+		_ = json.NewEncoder(w).Encode(map[string]string{"sent": "mo"})
 	})
 
 	// POST /config — set submit response behavior.
@@ -559,7 +575,7 @@ func (ps *ProbeServer) StartHTTP() error {
 		log.Printf("config updated: mode=%s status=%d delay_ms=%d", req.Mode, req.Status, req.DelayMs)
 
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]any{
+		_ = json.NewEncoder(w).Encode(map[string]any{
 			"mode": req.Mode, "status": req.Status, "delay_ms": req.DelayMs,
 		})
 	})
@@ -568,7 +584,7 @@ func (ps *ProbeServer) StartHTTP() error {
 	log.Printf("probe SMSC HTTP API listening on %s", ps.httpAddr)
 	go func() {
 		<-ps.done
-		server.Close()
+		_ = server.Close()
 	}()
 	return server.ListenAndServe()
 }
@@ -616,8 +632,8 @@ func buildDeliverSMBody(sourceAddr, destAddr string, esmClass byte, shortMessage
 
 	if len(shortMessage) > 254 {
 		buf.WriteByte(0x00)
-		binary.Write(&buf, binary.BigEndian, uint16(0x0424))
-		binary.Write(&buf, binary.BigEndian, uint16(len(shortMessage)))
+		_ = binary.Write(&buf, binary.BigEndian, uint16(0x0424)) // bytes.Buffer writes cannot fail
+		_ = binary.Write(&buf, binary.BigEndian, uint16(len(shortMessage)))
 		buf.Write(shortMessage)
 	} else {
 		buf.WriteByte(byte(len(shortMessage)))

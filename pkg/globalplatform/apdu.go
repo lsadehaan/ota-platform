@@ -20,7 +20,7 @@ const (
 // Data: 4F <len> <AID>
 func BuildDeleteAPDU(aid []byte, deleteRelated bool) []byte {
 	if len(aid) == 0 {
-		panic(fmt.Sprintf("AID must not be empty"))
+		panic("AID must not be empty")
 	}
 
 	p2 := byte(0x00)

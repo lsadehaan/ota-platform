@@ -182,10 +182,10 @@ func TestParseUDH(t *testing.T) {
 			wantPayload: []byte{0xAA, 0xBB},
 		},
 		{
-			name:       "concat UDH",
-			raw:        []byte{0x07, 0x00, 0x03, 0x10, 0x03, 0x01, 0x70, 0x00, 0xCC},
-			wantUDHLen: 7,
-			wantConcat: &ConcatInfo{RefNum: 0x10, Total: 3, Part: 1},
+			name:        "concat UDH",
+			raw:         []byte{0x07, 0x00, 0x03, 0x10, 0x03, 0x01, 0x70, 0x00, 0xCC},
+			wantUDHLen:  7,
+			wantConcat:  &ConcatInfo{RefNum: 0x10, Total: 3, Part: 1},
 			wantPayload: []byte{0xCC},
 		},
 		{

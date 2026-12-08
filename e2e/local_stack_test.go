@@ -252,7 +252,7 @@ func importCardsCSV(t *testing.T, client *apiClient, prefix, profileName string,
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		b, _ := io.ReadAll(resp.Body)
@@ -261,13 +261,12 @@ func importCardsCSV(t *testing.T, client *apiClient, prefix, profileName string,
 	return nil
 }
 
-
 func createCampaignByProfile(t *testing.T, client *apiClient, prefix, appID, profileID string, expectResponse bool) string {
 	t.Helper()
 	body := map[string]any{
 		"name":              prefix + "-campaign",
 		"campaign_type":     "script",
-		"profile_id":       profileID,
+		"profile_id":        profileID,
 		"max_retries":       1,
 		"start_immediately": true,
 		"commands": []map[string]any{{
@@ -348,7 +347,7 @@ func postJSON(t *testing.T, client *apiClient, path string, body any, wantStatus
 	if err != nil {
 		t.Fatalf("post %s: %v", path, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	decodeResponse(t, resp, wantStatus, out)
 }
 
@@ -364,7 +363,7 @@ func getJSONE(client *apiClient, path string, wantStatus int, out any) error {
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	return decodeResponseE(resp, wantStatus, out)
 }
 
