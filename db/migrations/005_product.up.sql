@@ -11,11 +11,15 @@
 
 DROP TABLE IF EXISTS campaign_stats;
 
+-- The decoded PoR that decided a state (final states after a PoR). It is written
+-- with the state, so a card is never final without its PoR.
+ALTER TABLE card_execution_states ADD COLUMN por JSONB;
+
 -- Latest state per (campaign, card); used by the stats view and queries.
 CREATE VIEW campaign_card_latest AS
 SELECT DISTINCT ON (campaign_id, card_id)
        campaign_id, card_id, status, current_step, retry_count, last_msg_id,
-       last_smpp_id, last_error, transition_seq, updated_at
+       last_smpp_id, last_error, transition_seq, updated_at, por
 FROM card_execution_states
 ORDER BY campaign_id, card_id, transition_seq DESC;
 

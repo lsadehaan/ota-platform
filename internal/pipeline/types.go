@@ -108,8 +108,8 @@ type CardStateChange struct {
 	LastErrCode   string    `json:"last_error_code,omitempty"`
 	Timestamp     time.Time `json:"timestamp"`
 	TransitionSeq int64     `json:"transition_seq,omitempty"`
-	StatsFrom     string    `json:"stats_from,omitempty"`
-	StatsTo       string    `json:"stats_to,omitempty"`
+	// PoR that decided this state (written with it), or nil.
+	PoR *PoR `json:"por,omitempty"`
 }
 
 // PoR is a decoded proof of receipt (ETSI TS 102 225 response packet), as

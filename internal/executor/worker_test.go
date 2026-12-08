@@ -328,6 +328,11 @@ func TestPoRDecodedAndLinked(t *testing.T) {
 	if st := h.state("camp", "card1"); st.Status != "completed" {
 		t.Fatalf("state %s", st.Status)
 	}
+	// The final state row carries the PoR, so a finished card always has it.
+	last := h.states.rows[len(h.states.rows)-1]
+	if last.Status != "completed" || last.PoR == nil || last.PoR.LastSW != "9000" {
+		t.Fatalf("final state row: %+v", last)
+	}
 }
 
 // A failed delivery whose report carries the card's PoR is decided by the

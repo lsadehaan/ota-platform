@@ -80,14 +80,34 @@ func NewInProcessGateway(
 	return g
 }
 
-// Start connects the SMPP pool and starts background cleanup.
+// Start connects the SMPP pool and starts background cleanup. If the SMSC
+// cannot be reached yet, it keeps trying every few seconds in the background;
+// until then submits fail and the cards are resent or failed as usual.
 func (g *InProcessGateway) Start(ctx context.Context) error {
+	go g.cleanupCorrelations(ctx)
 	if err := g.smppPool.Connect(ctx); err != nil {
-		return fmt.Errorf("connect SMPP pool: %w", err)
+		g.logger.Warn("SMSC not reachable, retrying every 3 s", zap.Error(err))
+		go g.connectLoop(ctx)
+		return nil
 	}
 	g.logger.Info("SMPP pool connected", zap.Int("active", g.smppPool.ActiveConnections()))
-	go g.cleanupCorrelations(ctx)
 	return nil
+}
+
+func (g *InProcessGateway) connectLoop(ctx context.Context) {
+	t := time.NewTicker(3 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		if err := g.smppPool.Connect(ctx); err == nil {
+			g.logger.Info("SMPP pool connected", zap.Int("active", g.smppPool.ActiveConnections()))
+			return
+		}
+	}
 }
 
 // Close shuts down the SMPP pool.
