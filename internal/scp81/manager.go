@@ -57,6 +57,7 @@ type pending struct {
 	attempt                   int
 	plan                      *Plan
 	created                   time.Time
+	failedHandshakes          int // TLS handshakes with the card's key that failed (telemetry)
 }
 
 // NewManager creates the manager.
@@ -73,16 +74,17 @@ func (m *Manager) Config() *Config { return m.cfg }
 
 // Run serves key.sock and admin.sock until ctx ends.
 func (m *Manager) Run(ctx context.Context) error {
-	keyLn, err := listenUnix(m.cfg.SocketDir, "key.sock")
+	keyLn, err := listenUnix(m.cfg.SocketDir, "key.sock", m.cfg.SocketGID)
 	if err != nil {
 		return fmt.Errorf("scp81: key socket: %w", err)
 	}
-	adminLn, err := listenUnix(m.cfg.SocketDir, "admin.sock")
+	adminLn, err := listenUnix(m.cfg.SocketDir, "admin.sock", m.cfg.SocketGID)
 	if err != nil {
 		_ = keyLn.Close()
 		return fmt.Errorf("scp81: admin socket: %w", err)
 	}
-	ks := &KeyService{psk: m.psk, tickets: &m.tickets, uid: m.cfg.SidecarUID, logger: m.logger, onHandshakeFailure: m.handshakeFailed}
+	ks := &KeyService{psk: m.psk, tickets: &m.tickets, uid: m.cfg.SidecarUID, logger: m.logger,
+		onHandshakeFailure: m.handshakeFailed, onConnFailure: m.connTLSFailed}
 	al := newAdminListener(adminLn, &m.tickets, m.cfg.SidecarUID, m.logger)
 	srv := &http.Server{
 		Handler:           m,
@@ -224,31 +226,55 @@ func (m *Manager) Release(campaignID, cardID string) {
 	}
 }
 
-// handshakeFailed: a card failed TLS with a known key. A pending session
-// (or an interrupted one trying to resume) fails; the executor retries with
-// a new trigger if attempts are left.
+// handshakeFailed: a TLS handshake with a known identity failed. Whoever
+// sent the identity never proved the key, so this is telemetry only: the
+// card's pending or interrupted session is left alone (an unauthenticated
+// client must not be able to fail it). A card that really holds a wrong key
+// runs into the executor's session timeout, which retries with a new
+// trigger.
 func (m *Manager) handshakeFailed(ref keystore.KeyRef, reason string) {
-	detail := "the TLS handshake failed (" + reason + ")"
 	m.mu.Lock()
-	s := m.sessions[ref.CardID]
-	if s != nil && s.connID == 0 {
-		m.mu.Unlock()
-		s.finish("failed", detail+" while resuming", true)
-		return
-	}
-	p := m.pending[ref.CardID]
-	if p != nil {
-		delete(m.pending, ref.CardID)
+	n := 0
+	if p := m.pending[ref.CardID]; p != nil {
+		p.failedHandshakes++
+		n = p.failedHandshakes
 	}
 	m.mu.Unlock()
-	if p != nil {
-		m.publish(p, "", EventSessionFinished, false, true, detail)
+	m.logger.Warn("scp81: TLS handshake with the card's key failed; session left waiting",
+		zap.String("key", ref.String()), zap.String("reason", reason), zap.Int("failures_since_trigger", n))
+}
+
+// connTLSFailed: the terminator reports that an authenticated connection
+// ended with a fatal TLS error (bad record MAC, decode error, a fatal alert
+// from the card), as opposed to a transport loss. Amendment B 3.3.1 and
+// 3.3.4: a TLS failure ends administration; only a communication breakdown
+// may be resumed. The session on that connection fails (retryable: a new
+// trigger runs a new session). The report comes from the terminator's uid
+// over key.sock, for a ticket of an established connection.
+func (m *Manager) connTLSFailed(ci *ConnInfo, reason string) {
+	m.mu.Lock()
+	s := m.sessions[ci.Ref.CardID]
+	m.mu.Unlock()
+	if s == nil {
+		return
+	}
+	detail := "the TLS connection failed (" + reason + ")"
+	s.mu.Lock()
+	if s.connID != ci.ID && (s.connID != 0 || s.lastConnID != ci.ID) {
+		s.mu.Unlock()
+		return
+	}
+	done := s.markDone("failed", detail)
+	s.mu.Unlock()
+	if done {
+		s.afterFinish("failed", detail, true)
 	}
 }
 
 // connClosed: a connection ended. An open session on it waits ResumeWindow
 // for the card to come back with X-Admin-Resume, then fails (retryable).
 func (m *Manager) connClosed(ci *ConnInfo) {
+	m.tickets.unbind(ci)
 	m.mu.Lock()
 	s := m.sessions[ci.Ref.CardID]
 	m.mu.Unlock()
@@ -260,13 +286,31 @@ func (m *Manager) connClosed(ci *ConnInfo) {
 	if s.connID != ci.ID || s.done {
 		return
 	}
-	s.connID = 0
+	s.connID, s.lastConnID = 0, ci.ID
 	s.state = "interrupted"
-	s.resumeTimer = time.AfterFunc(m.cfg.ResumeWindow, func() {
-		s.finish("failed", fmt.Sprintf("the connection dropped and the card did not resume within %s", m.cfg.ResumeWindow), true)
-	})
+	s.interruption++
+	gen := s.interruption
+	s.resumeTimer = time.AfterFunc(m.cfg.ResumeWindow, func() { s.resumeExpired(gen) })
 	go s.persist(false)
 	m.logger.Info("scp81: session interrupted", zap.String("session_id", s.id), zap.String("card_id", s.p.cardID))
+}
+
+// resumeExpired fails the session when interruption gen is still the
+// current one. A resume (or a later interruption) changes the generation,
+// so a timer whose Stop came too late (its callback already waiting for
+// s.mu) does nothing.
+func (s *session) resumeExpired(gen uint64) {
+	errText := fmt.Sprintf("the connection dropped and the card did not resume within %s", s.m.cfg.ResumeWindow)
+	s.mu.Lock()
+	if s.interruption != gen || s.connID != 0 {
+		s.mu.Unlock()
+		return
+	}
+	done := s.markDone("failed", errText)
+	s.mu.Unlock()
+	if done {
+		s.afterFinish("failed", errText, true)
+	}
 }
 
 func (m *Manager) publish(p *pending, sessionID, typ string, ok, retryable bool, detail string) {
@@ -289,22 +333,34 @@ type session struct {
 	started time.Time
 	agentID string
 
-	mu          sync.Mutex
-	info        *ConnInfo
-	connID      uint64 // connection carrying the session; 0 while interrupted
-	postsOnConn int
-	state       string // connected | interrupted | completed | failed
-	done        bool
-	next        int // next script to send
-	sent        int // script whose results are due, -1 before the first
-	expectURI   string
-	sentScript  []byte
-	answered    map[string]*cachedResponse // by request URI, for resume replay
-	results     []StepResult
-	resumes     int
-	errText     string
-	resumeTimer *time.Timer
-	deadline    *time.Timer
+	mu           sync.Mutex
+	info         *ConnInfo
+	connID       uint64 // connection carrying the session; 0 while interrupted
+	lastConnID   uint64 // the connection that carried it before the interruption
+	interruption uint64 // generation: bumped on every interruption and resume
+	postsOnConn  int
+	state        string // connected | interrupted | completed | failed
+	done         bool
+	next         int // next script to send
+	sent         int // script whose results are due, -1 before the first
+	expectURI    string
+	sentScript   []byte
+	last         *exchange // the last request answered, for resume replay
+	putKey       *putKeyExpect
+	card         *CardConfig // the card's settings, loaded with the first script
+	results      []StepResult
+	resumes      int
+	errText      string
+	resumeTimer  *time.Timer
+	deadline     *time.Timer
+}
+
+// putKeyExpect is what a PUT KEY script delivered: the pending key set's
+// revision (activated only if unchanged) and the card's expected answer.
+type putKeyExpect struct {
+	kvn      byte
+	revision string
+	kcvs     []byte // KCV of each key, in order
 }
 
 type cachedResponse struct {
@@ -337,7 +393,7 @@ type CommandResult struct {
 
 func (m *Manager) newSession(p *pending, ci *ConnInfo, agentID string) *session {
 	s := &session{m: m, id: uuid.New().String(), p: p, started: time.Now(), agentID: agentID, info: ci, connID: ci.ID,
-		state: "connected", sent: -1, answered: map[string]*cachedResponse{}}
+		state: "connected", sent: -1}
 	s.deadline = time.AfterFunc(m.cfg.SessionTimeout, func() {
 		s.finish("failed", fmt.Sprintf("the session did not finish within %s", m.cfg.SessionTimeout), true)
 	})
@@ -356,13 +412,26 @@ func (s *session) nextURI() string {
 // refused.
 func (s *session) finish(status, errText string, retryable bool) {
 	s.mu.Lock()
+	done := s.markDone(status, errText)
+	s.mu.Unlock()
+	if done {
+		s.afterFinish(status, errText, retryable)
+	}
+}
+
+// markDone ends the session's state machine; false if it had already ended.
+// Called with s.mu held; the caller then runs afterFinish without it.
+func (s *session) markDone(status, errText string) bool {
 	if s.done {
-		s.mu.Unlock()
-		return
+		return false
 	}
 	s.done, s.state, s.errText = true, status, errText
 	s.stopTimers()
-	s.mu.Unlock()
+	return true
+}
+
+// afterFinish removes a finished session, saves it and tells the executor.
+func (s *session) afterFinish(status, errText string, retryable bool) {
 	m := s.m
 	m.mu.Lock()
 	if m.sessions[s.p.cardID] == s {

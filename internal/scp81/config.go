@@ -31,11 +31,16 @@ type Endpoint struct {
 
 // Config configures the SCP81 server side.
 type Config struct {
-	// SocketDir holds key.sock and admin.sock; created 0700, sockets 0600.
+	// SocketDir holds key.sock and admin.sock; created 0700, sockets 0600
+	// (with SocketGID: 0750 and 0660, group SocketGID).
 	SocketDir string
 	// SidecarUID is the uid the TLS terminator runs as; connections from
 	// another uid are refused (SO_PEERCRED). -1: the engine's own uid.
 	SidecarUID int
+	// SocketGID is the group of the socket directory and sockets when the
+	// terminator runs under another uid: a group shared by the engine and
+	// the terminator only (not 0). 0: none (same uid).
+	SocketGID int
 	// AdminPath is the URI of the first POST (trigger tag '8C').
 	AdminPath string
 	// Endpoint is the deployment default for the trigger's '84'/'8A'; card
@@ -88,6 +93,16 @@ func ConfigFromEnv() (*Config, error) {
 		if c.SidecarUID, err = strconv.Atoi(v); err != nil {
 			return nil, fmt.Errorf("SCP81_SIDECAR_UID: %w", err)
 		}
+	}
+	if v := os.Getenv("SCP81_SOCKET_GID"); v != "" {
+		if c.SocketGID, err = strconv.Atoi(v); err != nil || c.SocketGID <= 0 {
+			return nil, fmt.Errorf("SCP81_SOCKET_GID must be a group id")
+		}
+	}
+	if c.SidecarUID >= 0 && c.SidecarUID != os.Getuid() && c.SocketGID == 0 {
+		// 0700/0600 sockets owned by the engine would refuse the terminator
+		// before SO_PEERCRED is even checked.
+		return nil, fmt.Errorf("SCP81_SIDECAR_UID %d is not the engine's uid: set SCP81_SOCKET_GID to a group both share", c.SidecarUID)
 	}
 	if !strings.HasPrefix(c.AdminPath, "/") {
 		return nil, fmt.Errorf("SCP81_ADMIN_PATH must start with /")

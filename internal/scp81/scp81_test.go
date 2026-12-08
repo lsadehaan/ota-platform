@@ -520,24 +520,6 @@ func TestNoPendingSessionEnds(t *testing.T) {
 	}
 }
 
-func TestHandshakeFailureIsRetryable(t *testing.T) {
-	e := newEnv(t, twoStepPlan(t))
-	e.trigger("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb")
-	tk, _ := e.handshake(e.identity(0x40))
-	if r := e.keyReq("FAIL " + tk + " decrypt_error\n"); r != "OK" {
-		t.Fatal(r)
-	}
-	ev := e.ev.wait(t, EventSessionFinished)
-	if ev.SessionOK || !ev.Retryable || !strings.Contains(ev.Detail, "decrypt_error") {
-		t.Fatalf("%+v", ev)
-	}
-	// The pending session is gone: a late connection gets the end of session.
-	tk, _ = e.handshake(e.identity(0x40))
-	if r := e.connect(tk).mustPost("/scp81/admin", nil, nil); r.status != 204 {
-		t.Fatalf("%d", r.status)
-	}
-}
-
 func TestRotatePSK(t *testing.T) {
 	plan, _, err := BuildPlan("scp81_rotate_psk", map[string]any{"kvn": "41"}, nil)
 	must(t, err)
