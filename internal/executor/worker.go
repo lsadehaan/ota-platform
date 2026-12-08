@@ -335,7 +335,7 @@ func (w *CardWorker) handleActivate(ctx context.Context, event *pipeline.CardEve
 					CurrentStep: event.Step,
 					Status:      "queued",
 					RetryCount:  event.RetryCount,
-				}, "waiting for campaign "+holder, time.Now()); err != nil {
+				}, "waiting for campaign "+holder, time.Now(), nil); err != nil {
 					return err
 				}
 				w.broadcastCard(event.CampaignID, event.CardID, map[string]interface{}{"status": "queued"})
@@ -432,7 +432,7 @@ func (w *CardWorker) handleActivate(ctx context.Context, event *pipeline.CardEve
 		RetryCount:  event.RetryCount,
 		LastMsgID:   msgID,
 		LastEventID: event.EventID,
-	}, "", now); err != nil {
+	}, "", now, nil); err != nil {
 		return err
 	}
 
@@ -543,13 +543,13 @@ func (w *CardWorker) handleDLR(ctx context.Context, event *pipeline.CardEvent) e
 		if cmd != nil && cmd.ExpectResponse {
 			next := *state
 			next.Status = "awaiting_mo"
-			if err := w.transition(ctx, event.CampaignID, event.CardID, state, next, "", time.Now()); err != nil {
+			if err := w.transition(ctx, event.CampaignID, event.CardID, state, next, "", time.Now(), nil); err != nil {
 				return err
 			}
 			w.broadcastCard(event.CampaignID, event.CardID, map[string]interface{}{"status": "awaiting_mo"})
 			return nil
 		}
-		return w.advanceOrComplete(ctx, event.CampaignID, event.CardID, state, campaignCtx.commands)
+		return w.advanceOrComplete(ctx, event.CampaignID, event.CardID, state, campaignCtx.commands, nil)
 	}
 
 	// Not delivered. When the handset's report carries the card's response
@@ -704,9 +704,9 @@ func (w *CardWorker) handleMO(ctx context.Context, event *pipeline.CardEvent) er
 	w.broadcastCard(event.CampaignID, event.CardID, map[string]interface{}{"por": por})
 
 	if por.OK {
-		return w.advanceOrComplete(ctx, event.CampaignID, event.CardID, state, campaignCtx.commands)
+		return w.advanceOrComplete(ctx, event.CampaignID, event.CardID, state, campaignCtx.commands, por)
 	}
-	return w.finish(ctx, event.CampaignID, event.CardID, state, "failed", state.CurrentStep, state.RetryCount, state.LastMsgID, errText)
+	return w.finishWith(ctx, event.CampaignID, event.CardID, state, "failed", state.CurrentStep, state.RetryCount, state.LastMsgID, errText, por)
 }
 
 // decodePoR turns a parsed response packet into the API's PoR.
@@ -779,7 +779,7 @@ func (w *CardWorker) retryOrFail(ctx context.Context, campaignID, cardID, errTex
 		next := *state
 		next.Status = "pending"
 		next.RetryCount = state.RetryCount + 1
-		if err := w.transition(ctx, campaignID, cardID, state, next, errText+"; sending again", time.Now()); err != nil {
+		if err := w.transition(ctx, campaignID, cardID, state, next, errText+"; sending again", time.Now(), nil); err != nil {
 			return err
 		}
 		w.logger.Info("resending to card",
@@ -855,7 +855,7 @@ func (w *CardWorker) DrainRetries() {
 }
 
 // advanceOrComplete activates the card's next step or completes the card.
-func (w *CardWorker) advanceOrComplete(ctx context.Context, campaignID, cardID string, state *redispkg.CardState, commands []redispkg.CampaignCommandCache) error {
+func (w *CardWorker) advanceOrComplete(ctx context.Context, campaignID, cardID string, state *redispkg.CardState, commands []redispkg.CampaignCommandCache, por *pipeline.PoR) error {
 	nextStep := -1
 	for _, cmd := range commands {
 		if cmd.Sequence > state.CurrentStep && (nextStep == -1 || cmd.Sequence < nextStep) {
@@ -863,13 +863,13 @@ func (w *CardWorker) advanceOrComplete(ctx context.Context, campaignID, cardID s
 		}
 	}
 	if nextStep == -1 {
-		return w.finish(ctx, campaignID, cardID, state, "completed", state.CurrentStep, state.RetryCount, state.LastMsgID, "")
+		return w.finishWith(ctx, campaignID, cardID, state, "completed", state.CurrentStep, state.RetryCount, state.LastMsgID, "", por)
 	}
 	next := *state
 	next.Status = "pending"
 	next.CurrentStep = nextStep
 	next.RetryCount = 0
-	if err := w.transition(ctx, campaignID, cardID, state, next, "", time.Now()); err != nil {
+	if err := w.transition(ctx, campaignID, cardID, state, next, "", time.Now(), nil); err != nil {
 		return err
 	}
 	_, err := w.eventProducer.Publish(ctx, cardID, pipeline.CardEvent{
@@ -886,12 +886,17 @@ func (w *CardWorker) advanceOrComplete(ctx context.Context, campaignID, cardID s
 // finish puts the card in a final state for the campaign, releases the card
 // and starts the next campaign waiting for it.
 func (w *CardWorker) finish(ctx context.Context, campaignID, cardID string, prev *redispkg.CardState, status string, step, retryCount int, lastMsgID, errText string) error {
+	return w.finishWith(ctx, campaignID, cardID, prev, status, step, retryCount, lastMsgID, errText, nil)
+}
+
+// finishWith is finish with the PoR that decided the final state.
+func (w *CardWorker) finishWith(ctx context.Context, campaignID, cardID string, prev *redispkg.CardState, status string, step, retryCount int, lastMsgID, errText string, por *pipeline.PoR) error {
 	if err := w.transition(ctx, campaignID, cardID, prev, redispkg.CardState{
 		CurrentStep: step,
 		Status:      status,
 		RetryCount:  retryCount,
 		LastMsgID:   lastMsgID,
-	}, errText, time.Now()); err != nil {
+	}, errText, time.Now(), por); err != nil {
 		return err
 	}
 	data := map[string]interface{}{"status": status}
@@ -948,7 +953,7 @@ func (w *CardWorker) wake(ctx context.Context, q QueuedCard) {
 
 // transition records the card's next state: in the process cache at once and
 // in card_execution_states through the batched writer.
-func (w *CardWorker) transition(ctx context.Context, campaignID, cardID string, prev *redispkg.CardState, next redispkg.CardState, errText string, ts time.Time) error {
+func (w *CardWorker) transition(ctx context.Context, campaignID, cardID string, prev *redispkg.CardState, next redispkg.CardState, errText string, ts time.Time, por *pipeline.PoR) error {
 	next.CampaignID = campaignID
 	next.TransitionSeq = 1
 	if prev != nil {
@@ -970,6 +975,7 @@ func (w *CardWorker) transition(ctx context.Context, campaignID, cardID string, 
 		LastError:     errText,
 		Timestamp:     ts,
 		TransitionSeq: next.TransitionSeq,
+		PoR:           por,
 	}); err != nil {
 		return fmt.Errorf("write card state: %w", err)
 	}

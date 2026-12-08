@@ -20,6 +20,7 @@ DROP TABLE IF EXISTS card_leases;
 DROP INDEX IF EXISTS idx_ces_card_campaign_seq;
 DROP VIEW IF EXISTS campaign_stats;
 DROP VIEW IF EXISTS campaign_card_latest;
+ALTER TABLE card_execution_states DROP COLUMN IF EXISTS por;
 CREATE TABLE campaign_stats (
     campaign_id UUID PRIMARY KEY,
     total       BIGINT NOT NULL DEFAULT 0,

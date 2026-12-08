@@ -119,7 +119,7 @@ func (s *QueryStore) ListCampaignCards(ctx context.Context, filter store.Campaig
 	var rows []campaignCardRow
 	q := `
 		SELECT l.card_id, c.iccid, c.imsi, c.msisdn, l.status, l.current_step, l.retry_count,
-		       l.last_msg_id, COALESCE(l.last_error, '') AS last_error, l.updated_at, m.por
+		       l.last_msg_id, COALESCE(l.last_error, '') AS last_error, l.updated_at, COALESCE(l.por, m.por) AS por
 		FROM campaign_card_latest l
 		JOIN cards c ON c.id = l.card_id
 		LEFT JOIN LATERAL (
