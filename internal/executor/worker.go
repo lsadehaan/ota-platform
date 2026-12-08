@@ -1204,14 +1204,14 @@ func (w *CardWorker) loadCampaignParamsCached(ctx context.Context, campaignID st
 	}
 	// Cache miss — load from DB.
 	var campaign db.Campaign
-	if err := w.db.WithContext(ctx).Select("max_concat_override", "throttle_sms_per_sec", "max_retries").
+	if err := w.db.WithContext(ctx).Select("max_concat_override", "throttle_sms_per_sec", "max_attempts").
 		First(&campaign, "id = ?", campaignID).Error; err != nil {
 		return nil, fmt.Errorf("load campaign params from db: %w", err)
 	}
 	params = &redispkg.CampaignParams{
 		MaxConcatOverride: campaign.MaxConcatOverride,
 		ThrottleSMSPerSec: campaign.ThrottleSMSPerSec,
-		MaxRetries:        campaign.MaxRetries,
+		MaxRetries:        campaign.MaxAttempts,
 	}
 	_ = w.redis.CacheCampaignParams(ctx, campaignID, params)
 	return params, nil

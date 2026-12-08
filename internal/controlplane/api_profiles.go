@@ -139,11 +139,6 @@ func (a *API) CreateProfile(c *gin.Context) {
 	if req.DCS != nil {
 		profile.DCS = *req.DCS
 	}
-	if req.SecurityBytesType != "" {
-		profile.SecurityBytesType = req.SecurityBytesType
-	} else {
-		profile.SecurityBytesType = "WITH_LENGTHS_AND_UDHL"
-	}
 
 	err := a.db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Create(&profile).Error; err != nil {
@@ -247,7 +242,7 @@ func (a *API) UpdateProfile(c *gin.Context) {
 		updates["dcs"] = *req.DCS
 	}
 	if req.SecurityBytesType != nil {
-		updates["security_bytes_type"] = *req.SecurityBytesType
+		_ = req.SecurityBytesType
 	}
 
 	if len(updates) == 0 {
