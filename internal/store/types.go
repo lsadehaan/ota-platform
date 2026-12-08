@@ -1,68 +1,99 @@
 package store
 
 import (
+	"encoding/json"
 	"time"
 
 	"github.com/google/uuid"
 )
 
-// CampaignStats holds aggregate progress counters for a campaign.
+// CampaignStats holds the counts of the latest state of each card in a
+// campaign (the campaign_stats view).
 type CampaignStats struct {
 	Total      int64
 	Pending    int64
+	Queued     int64
 	InProgress int64
 	Completed  int64
 	Failed     int64
 	Skipped    int64
 }
 
-// CampaignCardView is a denormalized card view within a campaign.
+// CampaignCardFilter selects cards of one campaign by their persisted status.
+type CampaignCardFilter struct {
+	CampaignID uuid.UUID
+	Statuses   []string // persisted statuses; empty = all
+	Page       int
+	PageSize   int
+}
+
+// CampaignCardView is the latest state of one card in a campaign, joined with
+// the card's identity and the PoR of its last message.
 type CampaignCardView struct {
-	CardID      string
+	CardID      uuid.UUID
+	ICCID       string
+	IMSI        string
+	MSISDN      string
+	Status      string // persisted status
+	CurrentStep int    // command sequence
+	RetryCount  int
+	LastMsgID   *uuid.UUID
+	LastError   string
+	UpdatedAt   time.Time
+	PoR         json.RawMessage // message_history.por of LastMsgID, or nil
+}
+
+// CardStateView is the part of a card's latest state needed to reactivate it.
+type CardStateView struct {
+	CardID      uuid.UUID
 	Status      string
 	CurrentStep int
 	RetryCount  int
-	LastMsgID   string
-	LastError   string
-	UpdatedAt   time.Time
 }
 
-// CardStateRecord represents the full execution state of a card.
+// CardStateRecord represents the latest execution state of a card.
 type CardStateRecord struct {
 	CardID            uuid.UUID  `json:"card_id"`
-	CampaignID        *uuid.UUID `json:"campaign_id,omitempty"`
+	CampaignID        *uuid.UUID `json:"campaign_id"`
 	Status            string     `json:"status"`
 	CurrentStep       int        `json:"current_step"`
 	RetryCount        int        `json:"retry_count"`
-	LastMsgID         *uuid.UUID `json:"last_msg_id,omitempty"`
-	LastSMPPMessageID string     `json:"last_smpp_message_id,omitempty"`
-	LastErrorCode     string     `json:"last_error_code,omitempty"`
-	LastErrorText     string     `json:"last_error_text,omitempty"`
+	LastMsgID         *uuid.UUID `json:"last_msg_id"`
+	LastSMPPMessageID string     `json:"last_smpp_message_id"`
+	LastErrorText     string     `json:"last_error"`
 	UpdatedAt         time.Time  `json:"updated_at"`
 }
 
-// MessageRecord represents a complete message record.
+// MessageRecord is one row of message_history with the card's identity.
 type MessageRecord struct {
 	ID             uuid.UUID
 	CampaignID     *uuid.UUID
 	CardID         uuid.UUID
+	MSISDN         string // the message's MSISDN, else the card's
+	ICCID          string
 	Direction      string
 	Status         string
 	SMPPMessageID  *string
 	DLRStatus      *string
 	CounterHex     *string
-	PORStatusCode  *int16
 	RawPayload     []byte
 	SecuredPayload []byte
-	PORData        []byte
+	DeliverReport  []byte
+	ErrorCode      *string
+	MTID           *uuid.UUID
+	MOID           *uuid.UUID
+	Transport      *string
+	PoR            json.RawMessage
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
 }
 
-// MessageFilter defines query parameters for message listing.
+// MessageFilter defines query parameters for message listing. Zero values do
+// not filter.
 type MessageFilter struct {
 	CampaignID *uuid.UUID
 	CardID     *uuid.UUID
+	MSISDN     string
 	Direction  string
 	Status     string
 	From       time.Time
@@ -71,10 +102,25 @@ type MessageFilter struct {
 	PageSize   int
 }
 
-// ErrorCount is an aggregated error summary.
+// ErrorCount is an aggregated error summary entry.
 type ErrorCount struct {
-	Key   string
-	Count int64
+	Key   string `json:"key"`
+	Count int64  `json:"count"`
+}
+
+// CampaignErrorCount is the number of failed cards of one campaign.
+type CampaignErrorCount struct {
+	CampaignID   uuid.UUID `json:"campaign_id"`
+	CampaignName string    `json:"campaign_name"`
+	FailedCount  int64     `json:"failed_count"`
+}
+
+// ErrorSummary groups recent message errors and campaigns with failed cards.
+type ErrorSummary struct {
+	StatusErrors   []ErrorCount         `json:"status_errors"`
+	DLRErrors      []ErrorCount         `json:"dlr_errors"`
+	PoRErrors      []ErrorCount         `json:"por_errors"`
+	CampaignErrors []CampaignErrorCount `json:"campaign_errors"`
 }
 
 // ThroughputPoint is a time-series throughput metric.

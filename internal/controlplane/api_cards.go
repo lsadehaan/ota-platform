@@ -1,11 +1,16 @@
 package controlplane
 
 import (
+	"context"
 	"encoding/csv"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -14,912 +19,703 @@ import (
 
 	"ota-platform/internal/db"
 	"ota-platform/internal/store"
-	"ota-platform/pkg/hexutil"
 )
 
-// CreateCardRequest is the request body for POST /api/v1/cards.
-type CreateCardRequest struct {
-	ICCID     string `json:"iccid" binding:"required"`
-	IMSI      string `json:"imsi" binding:"required"`
-	MSISDN    string `json:"msisdn" binding:"required"`
-	ProfileID string `json:"profile_id" binding:"required"`
-	EncKey    string `json:"enc_key" binding:"required"`
-	AuthKey   string `json:"auth_key" binding:"required"`
-	KEK       string `json:"kek"`
-	Status    string `json:"status"`
+var (
+	reICCID  = regexp.MustCompile(`^[0-9]{17,19}[0-9F]$`)
+	reIMSI   = regexp.MustCompile(`^[0-9]{6,15}$`)
+	reMSISDN = regexp.MustCompile(`^[0-9]{1,15}$`)
+)
+
+var cardStatuses = []string{"active", "inactive", "blocked"}
+
+type cardView struct {
+	ID             uuid.UUID  `json:"id"`
+	ICCID          string     `json:"iccid" gorm:"column:iccid"`
+	IMSI           string     `json:"imsi" gorm:"column:imsi"`
+	MSISDN         string     `json:"msisdn" gorm:"column:msisdn"`
+	ProfileID      uuid.UUID  `json:"profile_id"`
+	ProfileName    string     `json:"profile_name"`
+	Status         string     `json:"status"`
+	CreatedAt      time.Time  `json:"created_at"`
+	BusyCampaignID *uuid.UUID `json:"busy_campaign_id"`
 }
 
-// UpdateCardRequest is the request body for PUT /api/v1/cards/:id.
-type UpdateCardRequest struct {
+const cardViewSelect = `
+	SELECT c.id, c.iccid, c.imsi, c.msisdn, c.profile_id, p.name AS profile_name, c.status,
+	       c.created_at, l.campaign_id AS busy_campaign_id
+	FROM cards c
+	JOIN profiles p ON p.id = c.profile_id
+	LEFT JOIN card_leases l ON l.card_id = c.id`
+
+func (a *API) cardViews(ctx context.Context, where string, args ...any) ([]cardView, error) {
+	out := []cardView{}
+	if err := a.db.WithContext(ctx).Raw(cardViewSelect+" "+where, args...).Scan(&out).Error; err != nil {
+		return nil, err
+	}
+	for i := range out {
+		out[i].CreatedAt = out[i].CreatedAt.UTC()
+	}
+	return out, nil
+}
+
+func (a *API) cardView(ctx context.Context, id uuid.UUID) (cardView, error) {
+	views, err := a.cardViews(ctx, "WHERE c.id = ?", id)
+	if err != nil {
+		return cardView{}, err
+	}
+	if len(views) == 0 {
+		return cardView{}, errNotFound("No card with this ID.")
+	}
+	return views[0], nil
+}
+
+// ---- validation ----
+
+func normalizeICCID(s string) (string, error) {
+	s = strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(s), " ", ""))
+	if !reICCID.MatchString(s) {
+		return "", errInvalid("ICCID must be 18–20 digits (a trailing F is allowed).")
+	}
+	return s, nil
+}
+
+func normalizeIMSI(s string) (string, error) {
+	s = strings.ReplaceAll(strings.TrimSpace(s), " ", "")
+	if !reIMSI.MatchString(s) {
+		return "", errInvalid("IMSI must be 6–15 digits.")
+	}
+	return s, nil
+}
+
+func normalizeMSISDN(s string) (string, error) {
+	s = strings.ReplaceAll(strings.TrimSpace(s), " ", "")
+	if !reMSISDN.MatchString(s) {
+		return "", errInvalid("MSISDN must be 1–15 digits, without +.")
+	}
+	return s, nil
+}
+
+// keyLengths are the valid key sizes in bytes per algorithm.
+var keyLengths = map[string][]int{"DES": {8, 16, 24}, "AES": {16, 24, 32}}
+
+// profileAlgos returns the KIc and KID algorithms the profile's applications use.
+func (a *API) profileAlgos(ctx context.Context, profileID uuid.UUID) (kic, kid []string, err error) {
+	var apps []db.Application
+	if err := a.db.WithContext(ctx).Select("kic_algo", "kid_algo").Where("profile_id = ?", profileID).Find(&apps).Error; err != nil {
+		return nil, nil, err
+	}
+	for _, app := range apps {
+		if !slices.Contains(kic, app.KIcAlgo) {
+			kic = append(kic, app.KIcAlgo)
+		}
+		if !slices.Contains(kid, app.KIdAlgo) {
+			kid = append(kid, app.KIdAlgo)
+		}
+	}
+	return kic, kid, nil
+}
+
+// checkKey validates a key's length for every algorithm in algos (any of
+// 8/16/24/32 bytes if the profile has no applications yet).
+func checkKey(name string, key []byte, algos []string) error {
+	if len(algos) == 0 {
+		if !slices.Contains([]int{8, 16, 24, 32}, len(key)) {
+			return errInvalid("%s must be 8, 16, 24 or 32 bytes (got %d).", name, len(key))
+		}
+		return nil
+	}
+	for _, algo := range algos {
+		if !slices.Contains(keyLengths[algo], len(key)) {
+			return errInvalid("%s is %d bytes; the profile's %s applications need %v bytes.", name, len(key), algo, keyLengths[algo])
+		}
+	}
+	return nil
+}
+
+func parseKey(name, s string) ([]byte, error) {
+	b, err := parseHex(s)
+	if err != nil || len(b) == 0 {
+		return nil, errInvalid("%s must be hex.", name)
+	}
+	return b, nil
+}
+
+// cardFields is the writable part of a card; nil = not given.
+type cardFields struct {
 	ICCID     *string `json:"iccid"`
 	IMSI      *string `json:"imsi"`
 	MSISDN    *string `json:"msisdn"`
 	ProfileID *string `json:"profile_id"`
-	EncKey    *string `json:"enc_key"`
-	AuthKey   *string `json:"auth_key"`
+	KIc       *string `json:"kic"`
+	KID       *string `json:"kid"`
 	KEK       *string `json:"kek"`
 	Status    *string `json:"status"`
 }
 
-// CardGroupRequest is the request body for card group operations.
-type CardGroupRequest struct {
-	Name        string  `json:"name" binding:"required"`
-	Description *string `json:"description"`
-}
-
-// CardGroupMembersRequest is the request body for adding/removing group members.
-type CardGroupMembersRequest struct {
-	CardIDs []string `json:"card_ids" binding:"required"`
-}
-
-// ListCards handles GET /api/v1/cards with pagination, search, and filters.
-func (a *API) ListCards(c *gin.Context) {
-	page, pageSize, offset := paginationParams(c)
-
-	query := a.db.Model(&db.Card{})
-
-	if search := c.Query("q"); search != "" {
-		escaped := escapeLike(search)
-		query = query.Where("iccid ILIKE ? ESCAPE '\\' OR imsi ILIKE ? ESCAPE '\\' OR msisdn ILIKE ? ESCAPE '\\'",
-			escaped+"%", escaped+"%", escaped+"%")
+// applyCard copies the given fields onto card and validates the result
+// (keys against the profile's algorithms). On create every field except kek
+// and status is required.
+func (a *API) applyCard(ctx context.Context, card *db.Card, f cardFields, create bool) error {
+	if create {
+		for _, r := range []struct {
+			name    string
+			missing bool
+		}{
+			{"iccid", f.ICCID == nil}, {"imsi", f.IMSI == nil}, {"msisdn", f.MSISDN == nil},
+			{"profile_id", f.ProfileID == nil}, {"kic", f.KIc == nil}, {"kid", f.KID == nil},
+		} {
+			if r.missing {
+				return errInvalid("%s is required.", r.name)
+			}
+		}
+		card.Status = "active"
 	}
-	if profileID := c.Query("profile_id"); profileID != "" {
-		query = query.Where("profile_id = ?", profileID)
+	var err error
+	if f.ICCID != nil {
+		if card.ICCID, err = normalizeICCID(*f.ICCID); err != nil {
+			return err
+		}
+	}
+	if f.IMSI != nil {
+		if card.IMSI, err = normalizeIMSI(*f.IMSI); err != nil {
+			return err
+		}
+	}
+	if f.MSISDN != nil {
+		if card.MSISDN, err = normalizeMSISDN(*f.MSISDN); err != nil {
+			return err
+		}
+	}
+	if f.ProfileID != nil {
+		pid, err := uuid.Parse(*f.ProfileID)
+		if err != nil {
+			return errInvalid("profile_id is not a valid ID.")
+		}
+		var n int64
+		if err := a.db.WithContext(ctx).Model(&db.Profile{}).Where("id = ?", pid).Count(&n).Error; err != nil {
+			return err
+		}
+		if n == 0 {
+			return errInvalid("No profile with ID %s.", pid)
+		}
+		card.ProfileID = pid
+	}
+	if f.KIc != nil {
+		if card.EncKey, err = parseKey("kic", *f.KIc); err != nil {
+			return err
+		}
+	}
+	if f.KID != nil {
+		if card.AuthKey, err = parseKey("kid", *f.KID); err != nil {
+			return err
+		}
+	}
+	if f.KEK != nil {
+		if strings.TrimSpace(*f.KEK) == "" {
+			card.KEK = nil
+		} else if card.KEK, err = parseKey("kek", *f.KEK); err != nil {
+			return err
+		}
+	}
+	if f.Status != nil {
+		s := strings.ToLower(strings.TrimSpace(*f.Status))
+		if !slices.Contains(cardStatuses, s) {
+			return errInvalid("status must be active, inactive or blocked.")
+		}
+		card.Status = s
+	}
+	kicAlgos, kidAlgos, err := a.profileAlgos(ctx, card.ProfileID)
+	if err != nil {
+		return err
+	}
+	if err := checkKey("kic", card.EncKey, kicAlgos); err != nil {
+		return err
+	}
+	return checkKey("kid", card.AuthKey, kidAlgos)
+}
+
+// cardWriteError maps the unique constraints of cards to 409s.
+func cardWriteError(err error, card db.Card) error {
+	switch {
+	case isUniqueViolation(err, "cards_iccid_key"):
+		return errConflict("A card with ICCID %s already exists.", card.ICCID)
+	case isUniqueViolation(err, "cards_msisdn_key"):
+		return errConflict("A card with MSISDN %s already exists.", card.MSISDN)
+	case isUniqueViolation(err, ""):
+		return errConflict("A card with this ICCID or MSISDN already exists.")
+	}
+	return err
+}
+
+// ---- handlers ----
+
+func (a *API) listCards(c *gin.Context) {
+	p, err := paging(c)
+	if err != nil {
+		a.fail(c, err)
+		return
+	}
+	conds := []string{"TRUE"}
+	var args []any
+	if q := strings.TrimSpace(c.Query("q")); q != "" {
+		like := "%" + escapeLike(q) + "%"
+		conds = append(conds, "(c.iccid ILIKE ? OR c.imsi ILIKE ? OR c.msisdn ILIKE ?)")
+		args = append(args, like, like, like)
+	}
+	profileID, err := queryUUID(c, "profile_id")
+	if err != nil {
+		a.fail(c, err)
+		return
+	}
+	if profileID != nil {
+		conds = append(conds, "c.profile_id = ?")
+		args = append(args, *profileID)
 	}
 	if status := c.Query("status"); status != "" {
-		query = query.Where("status = ?", status)
+		conds = append(conds, "c.status = ?")
+		args = append(args, status)
 	}
-	if groupID := c.Query("group_id"); groupID != "" {
-		query = query.Where("id IN (SELECT card_id FROM card_group_members WHERE card_group_id = ?)", groupID)
-	}
-
+	where := "WHERE " + strings.Join(conds, " AND ")
+	ctx := c.Request.Context()
 	var total int64
-	if err := query.Count(&total).Error; err != nil {
-		a.logger.Error("failed to count cards", zap.Error(err))
-		errorResponse(c, http.StatusInternalServerError, "failed to count cards")
+	if err := a.db.WithContext(ctx).Raw("SELECT count(*) FROM cards c "+where, args...).Scan(&total).Error; err != nil {
+		a.fail(c, err)
 		return
 	}
-
-	var cards []db.Card
-	if err := query.
-		Preload("Profile").
-		Order("created_at DESC").
-		Offset(offset).
-		Limit(pageSize).
-		Find(&cards).Error; err != nil {
-		a.logger.Error("failed to list cards", zap.Error(err))
-		errorResponse(c, http.StatusInternalServerError, "failed to list cards")
+	views, err := a.cardViews(ctx, where+" ORDER BY c.created_at DESC, c.iccid LIMIT ? OFFSET ?", append(args, p.Size, p.offset())...)
+	if err != nil {
+		a.fail(c, err)
 		return
 	}
-
-	paginatedResponse(c, http.StatusOK, cards, total, page, pageSize)
+	listResponse(c, views, total, p)
 }
 
-// CreateCard handles POST /api/v1/cards.
-func (a *API) CreateCard(c *gin.Context) {
-	var req CreateCardRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		errorResponse(c, http.StatusBadRequest, err.Error())
+func (a *API) createCard(c *gin.Context) {
+	var req cardFields
+	if err := bindJSON(c, &req); err != nil {
+		a.fail(c, err)
 		return
 	}
-
-	profileID, err := uuid.Parse(req.ProfileID)
+	ctx := c.Request.Context()
+	card := db.Card{ID: uuid.New()}
+	if err := a.applyCard(ctx, &card, req, true); err != nil {
+		a.fail(c, err)
+		return
+	}
+	if err := a.db.WithContext(ctx).Omit("Profile").Create(&card).Error; err != nil {
+		a.fail(c, cardWriteError(err, card))
+		return
+	}
+	if err := a.writeCardKeys(ctx, card); err != nil {
+		a.fail(c, err)
+		return
+	}
+	v, err := a.cardView(ctx, card.ID)
 	if err != nil {
-		errorResponse(c, http.StatusBadRequest, "invalid profile_id")
+		a.fail(c, err)
 		return
 	}
-
-	// Verify profile exists
-	var profile db.Profile
-	if err := a.db.First(&profile, "id = ?", profileID).Error; err != nil {
-		if err == gorm.ErrRecordNotFound {
-			errorResponse(c, http.StatusBadRequest, "profile not found")
-			return
-		}
-		a.logger.Error("failed to check profile", zap.Error(err))
-		errorResponse(c, http.StatusInternalServerError, "failed to check profile")
-		return
-	}
-
-	encKey, err := hexutil.Decode(req.EncKey)
-	if err != nil {
-		errorResponse(c, http.StatusBadRequest, "invalid enc_key hex")
-		return
-	}
-	authKey, err := hexutil.Decode(req.AuthKey)
-	if err != nil {
-		errorResponse(c, http.StatusBadRequest, "invalid auth_key hex")
-		return
-	}
-
-	card := db.Card{
-		ICCID:     req.ICCID,
-		IMSI:      req.IMSI,
-		MSISDN:    req.MSISDN,
-		ProfileID: profileID,
-		EncKey:    encKey,
-		AuthKey:   authKey,
-		Status:    "active",
-	}
-
-	if req.KEK != "" {
-		kek, err := hexutil.Decode(req.KEK)
-		if err != nil {
-			errorResponse(c, http.StatusBadRequest, "invalid kek hex")
-			return
-		}
-		card.KEK = kek
-	}
-	if req.Status != "" {
-		card.Status = req.Status
-	}
-
-	tx := a.db.Begin()
-	if err := tx.Create(&card).Error; err != nil {
-		tx.Rollback()
-		if isUniqueConstraintError(err) {
-			errorResponse(c, http.StatusConflict, "a card with this ICCID, IMSI, or MSISDN already exists")
-			return
-		}
-		a.logger.Error("failed to create card", zap.Error(err))
-		errorResponse(c, http.StatusInternalServerError, "failed to create card")
-		return
-	}
-
-	if a.cardKeys != nil {
-		if err := a.cardKeys.WriteCardKeys(c.Request.Context(), card.ID.String(), card.EncKey, card.AuthKey, card.KEK, card.ProfileID.String(), card.MSISDN); err != nil {
-			tx.Rollback()
-			a.logger.Error("ScyllaDB key sync failed, rolling back Postgres card creation", zap.String("card_id", card.ID.String()), zap.Error(err))
-			errorResponse(c, http.StatusInternalServerError, "card creation failed — key sync error")
-			return
-		}
-	}
-
-	if err := tx.Commit().Error; err != nil {
-		a.logger.Error("failed to commit card creation", zap.Error(err))
-		errorResponse(c, http.StatusInternalServerError, "failed to create card")
-		return
-	}
-
-	c.JSON(http.StatusCreated, gin.H{"data": card})
+	single(c, http.StatusCreated, v)
 }
 
-// GetCard handles GET /api/v1/cards/:id with profile, counters, and recent messages.
-func (a *API) GetCard(c *gin.Context) {
-	id, ok := parseUUID(c, "id")
-	if !ok {
+// writeCardKeys hands the stored card's keys to the key writer (which may keep
+// them elsewhere, e.g. an HSM-backed store). It runs after the card row is
+// committed: the Postgres writer updates that same row.
+func (a *API) writeCardKeys(ctx context.Context, card db.Card) error {
+	if a.cardKeys == nil {
+		return nil
+	}
+	if err := a.cardKeys.WriteCardKeys(ctx, card.ID.String(), card.EncKey, card.AuthKey, card.KEK, card.ProfileID.String(), card.MSISDN); err != nil {
+		return fmt.Errorf("write card keys: %w", err)
+	}
+	return nil
+}
+
+func (a *API) getCard(c *gin.Context) {
+	id, err := pathUUID(c, "id")
+	if err != nil {
+		a.fail(c, err)
 		return
 	}
+	v, err := a.cardView(c.Request.Context(), id)
+	if err != nil {
+		a.fail(c, err)
+		return
+	}
+	single(c, http.StatusOK, v)
+}
 
+func (a *API) loadCard(ctx context.Context, id uuid.UUID) (db.Card, error) {
 	var card db.Card
-	if err := a.db.Preload("Profile").First(&card, "id = ?", id).Error; err != nil {
-		if err == gorm.ErrRecordNotFound {
-			errorResponse(c, http.StatusNotFound, "card not found")
-			return
+	if err := a.db.WithContext(ctx).First(&card, "id = ?", id).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return card, errNotFound("No card with this ID.")
 		}
-		a.logger.Error("failed to get card", zap.Error(err))
-		errorResponse(c, http.StatusInternalServerError, "failed to get card")
+		return card, err
+	}
+	return card, nil
+}
+
+func (a *API) updateCard(c *gin.Context) {
+	id, err := pathUUID(c, "id")
+	if err != nil {
+		a.fail(c, err)
 		return
 	}
+	var req cardFields
+	if err := bindJSON(c, &req); err != nil {
+		a.fail(c, err)
+		return
+	}
+	ctx := c.Request.Context()
+	card, err := a.loadCard(ctx, id)
+	if err != nil {
+		a.fail(c, err)
+		return
+	}
+	if err := a.applyCard(ctx, &card, req, false); err != nil {
+		a.fail(c, err)
+		return
+	}
+	keysChanged := req.KIc != nil || req.KID != nil || req.KEK != nil || req.MSISDN != nil || req.ProfileID != nil
+	if err := a.db.WithContext(ctx).Model(&db.Card{}).Where("id = ?", id).Updates(map[string]any{
+		"iccid": card.ICCID, "imsi": card.IMSI, "msisdn": card.MSISDN, "profile_id": card.ProfileID,
+		"enc_key": card.EncKey, "auth_key": card.AuthKey, "kek": card.KEK, "status": card.Status,
+	}).Error; err != nil {
+		a.fail(c, cardWriteError(err, card))
+		return
+	}
+	if keysChanged {
+		if err := a.writeCardKeys(ctx, card); err != nil {
+			a.fail(c, err)
+			return
+		}
+	}
+	v, err := a.cardView(ctx, id)
+	if err != nil {
+		a.fail(c, err)
+		return
+	}
+	single(c, http.StatusOK, v)
+}
 
-	// Load counters from ScyllaDB.
-	var counters []store.CardCounterRecord
-	countersDegraded := false
+func (a *API) deleteCard(c *gin.Context) {
+	id, err := pathUUID(c, "id")
+	if err != nil {
+		a.fail(c, err)
+		return
+	}
+	ctx := c.Request.Context()
+	card, err := a.loadCard(ctx, id)
+	if err != nil {
+		a.fail(c, err)
+		return
+	}
+	var busy []string
+	if err := a.db.WithContext(ctx).Raw(`
+		SELECT cp.name FROM card_leases l JOIN campaigns cp ON cp.id = l.campaign_id WHERE l.card_id = ?
+		UNION
+		SELECT cp.name FROM campaign_targets t JOIN campaigns cp ON cp.id = t.campaign_id
+		WHERE t.card_id = ? AND cp.status IN ('running', 'paused', 'scheduled')`, id, id).Scan(&busy).Error; err != nil {
+		a.fail(c, err)
+		return
+	}
+	if len(busy) > 0 {
+		a.fail(c, errConflict("The card is in campaign %q, which is not finished. Abort it or wait until it ends.", busy[0]))
+		return
+	}
+	if err := a.db.WithContext(ctx).Delete(&db.Card{}, "id = ?", id).Error; err != nil {
+		a.fail(c, err)
+		return
+	}
+	if a.cardKeys != nil {
+		_ = a.cardKeys.DeleteCardKeys(ctx, id.String())
+		_ = a.cardKeys.DeleteMSISDNMapping(ctx, card.MSISDN)
+	}
+	single(c, http.StatusOK, gin.H{"id": id})
+}
+
+func (a *API) getCardCounters(c *gin.Context) {
+	id, err := pathUUID(c, "id")
+	if err != nil {
+		a.fail(c, err)
+		return
+	}
+	ctx := c.Request.Context()
+	card, err := a.loadCard(ctx, id)
+	if err != nil {
+		a.fail(c, err)
+		return
+	}
+	var apps []db.Application
+	if err := a.db.WithContext(ctx).Where("profile_id = ?", card.ProfileID).Order("tar").Find(&apps).Error; err != nil {
+		a.fail(c, err)
+		return
+	}
+	values := map[string]int64{}
 	if a.counterRead != nil {
-		var err error
-		counters, err = a.counterRead.GetCountersByCard(c.Request.Context(), id)
+		recs, err := a.counterRead.GetCountersByCard(ctx, id.String())
 		if err != nil {
-			countersDegraded = true
-			a.logger.Warn("failed to load card counters from ScyllaDB", zap.String("card_id", id), zap.Error(err))
+			a.fail(c, err)
+			return
+		}
+		for _, r := range recs {
+			values[r.ApplicationID] = r.CounterValue
 		}
 	}
+	type counterView struct {
+		ApplicationID   uuid.UUID `json:"application_id"`
+		ApplicationName string    `json:"application_name"`
+		TAR             string    `json:"tar"`
+		Counter         int64     `json:"counter"`
+	}
+	out := make([]counterView, 0, len(apps))
+	for _, app := range apps {
+		out = append(out, counterView{app.ID, app.Name, lowerHex(app.TAR), values[app.ID.String()]})
+	}
+	single(c, http.StatusOK, out)
+}
 
-	// Load recent messages (last 10)
-	recentMessages, err := a.query.ListCardMessages(c.Request.Context(), card.ID, 10)
+func (a *API) listCardMessages(c *gin.Context) {
+	id, err := pathUUID(c, "id")
 	if err != nil {
-		a.logger.Error("failed to get recent card messages", zap.Error(err))
-		errorResponse(c, http.StatusInternalServerError, "failed to get card messages")
+		a.fail(c, err)
 		return
 	}
-
-	resp := gin.H{
-		"data":            card,
-		"counters":        counters,
-		"recent_messages": recentMessages,
-	}
-	if countersDegraded {
-		resp["counters_degraded"] = true
-	}
-	c.JSON(http.StatusOK, resp)
-}
-
-// UpdateCard handles PUT /api/v1/cards/:id.
-func (a *API) UpdateCard(c *gin.Context) {
-	id, ok := parseUUID(c, "id")
-	if !ok {
-		return
-	}
-
-	var card db.Card
-	if err := a.db.First(&card, "id = ?", id).Error; err != nil {
-		if err == gorm.ErrRecordNotFound {
-			errorResponse(c, http.StatusNotFound, "card not found")
-			return
-		}
-		a.logger.Error("failed to find card", zap.Error(err))
-		errorResponse(c, http.StatusInternalServerError, "failed to find card")
-		return
-	}
-
-	var req UpdateCardRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		errorResponse(c, http.StatusBadRequest, err.Error())
-		return
-	}
-
-	updates := make(map[string]interface{})
-
-	if req.ICCID != nil {
-		updates["iccid"] = *req.ICCID
-	}
-	if req.IMSI != nil {
-		updates["imsi"] = *req.IMSI
-	}
-	if req.MSISDN != nil {
-		updates["msisdn"] = *req.MSISDN
-	}
-	if req.ProfileID != nil {
-		profileID, err := uuid.Parse(*req.ProfileID)
-		if err != nil {
-			errorResponse(c, http.StatusBadRequest, "invalid profile_id")
-			return
-		}
-		updates["profile_id"] = profileID
-	}
-	if req.EncKey != nil {
-		encKey, err := hexutil.Decode(*req.EncKey)
-		if err != nil {
-			errorResponse(c, http.StatusBadRequest, "invalid enc_key hex")
-			return
-		}
-		updates["enc_key"] = encKey
-	}
-	if req.AuthKey != nil {
-		authKey, err := hexutil.Decode(*req.AuthKey)
-		if err != nil {
-			errorResponse(c, http.StatusBadRequest, "invalid auth_key hex")
-			return
-		}
-		updates["auth_key"] = authKey
-	}
-	if req.KEK != nil {
-		kek, err := hexutil.Decode(*req.KEK)
-		if err != nil {
-			errorResponse(c, http.StatusBadRequest, "invalid kek hex")
-			return
-		}
-		updates["kek"] = kek
-	}
-	if req.Status != nil {
-		updates["status"] = *req.Status
-	}
-
-	if len(updates) == 0 {
-		errorResponse(c, http.StatusBadRequest, "no fields to update")
-		return
-	}
-
-	tx := a.db.Begin()
-	if err := tx.Model(&card).Updates(updates).Error; err != nil {
-		tx.Rollback()
-		a.logger.Error("failed to update card", zap.Error(err))
-		errorResponse(c, http.StatusInternalServerError, "failed to update card")
-		return
-	}
-
-	// Reload card within transaction to get updated fields.
-	if err := tx.First(&card, "id = ?", id).Error; err != nil {
-		tx.Rollback()
-		a.logger.Error("failed to reload card after update", zap.Error(err))
-		errorResponse(c, http.StatusInternalServerError, "failed to update card")
-		return
-	}
-
-	if err := tx.Commit().Error; err != nil {
-		a.logger.Error("failed to commit card update", zap.Error(err))
-		errorResponse(c, http.StatusInternalServerError, "failed to update card")
-		return
-	}
-
-	a.db.Preload("Profile").First(&card, "id = ?", id)
-
-	c.JSON(http.StatusOK, gin.H{"data": card})
-}
-
-// DeleteCard handles DELETE /api/v1/cards/:id.
-func (a *API) DeleteCard(c *gin.Context) {
-	id, ok := parseUUID(c, "id")
-	if !ok {
-		return
-	}
-
-	result := a.db.Delete(&db.Card{}, "id = ?", id)
-	if result.Error != nil {
-		a.logger.Error("failed to delete card", zap.Error(result.Error))
-		errorResponse(c, http.StatusInternalServerError, "failed to delete card")
-		return
-	}
-	if result.RowsAffected == 0 {
-		errorResponse(c, http.StatusNotFound, "card not found")
-		return
-	}
-
-	if a.cardKeys != nil {
-		_ = a.cardKeys.DeleteCardKeys(c.Request.Context(), id)
-	}
-
-	c.JSON(http.StatusOK, gin.H{"message": "card deleted"})
-}
-
-// GetCardCounters handles GET /api/v1/cards/:id/counters.
-func (a *API) GetCardCounters(c *gin.Context) {
-	id, ok := parseUUID(c, "id")
-	if !ok {
-		return
-	}
-
-	// Verify card exists
-	var card db.Card
-	if err := a.db.First(&card, "id = ?", id).Error; err != nil {
-		if err == gorm.ErrRecordNotFound {
-			errorResponse(c, http.StatusNotFound, "card not found")
-			return
-		}
-		a.logger.Error("failed to find card", zap.Error(err))
-		errorResponse(c, http.StatusInternalServerError, "failed to find card")
-		return
-	}
-
-	if a.counterRead == nil {
-		c.JSON(http.StatusOK, gin.H{"data": []interface{}{}})
-		return
-	}
-	scyllaCounters, err := a.counterRead.GetCountersByCard(c.Request.Context(), id)
+	p, err := paging(c)
 	if err != nil {
-		a.logger.Error("failed to get card counters", zap.Error(err))
-		errorResponse(c, http.StatusInternalServerError, "failed to get card counters")
+		a.fail(c, err)
 		return
 	}
-
-	type counterResponse struct {
-		CardID          string `json:"card_id"`
-		ApplicationID   string `json:"application_id"`
-		ApplicationName string `json:"application_name"`
-		CounterValue    int64  `json:"counter_value"`
+	if _, err := a.loadCard(c.Request.Context(), id); err != nil {
+		a.fail(c, err)
+		return
 	}
-
-	// Batch-load application names to avoid N+1 queries.
-	appIDs := make([]string, 0, len(scyllaCounters))
-	for _, ctr := range scyllaCounters {
-		appIDs = append(appIDs, ctr.ApplicationID)
-	}
-	appNames := make(map[string]string, len(appIDs))
-	if len(appIDs) > 0 {
-		var apps []db.Application
-		a.db.Select("id, name").Where("id IN ?", appIDs).Find(&apps)
-		for _, app := range apps {
-			appNames[app.ID.String()] = app.Name
-		}
-	}
-
-	result := make([]counterResponse, 0, len(scyllaCounters))
-	for _, ctr := range scyllaCounters {
-		result = append(result, counterResponse{
-			CardID:          ctr.CardID,
-			ApplicationID:   ctr.ApplicationID,
-			ApplicationName: appNames[ctr.ApplicationID],
-			CounterValue:    ctr.CounterValue,
-		})
-	}
-
-	c.JSON(http.StatusOK, gin.H{"data": result})
+	a.respondMessages(c, store.MessageFilter{CardID: &id}, p)
 }
 
-// ImportCards handles POST /api/v1/cards/import with CSV file upload.
-// Uses PostgreSQL COPY protocol for bulk inserts (5-10x faster than INSERT)
-// and pre-warms the Redis card key cache to avoid cold-start DB queries
-// when campaigns activate imported cards.
-func (a *API) ImportCards(c *gin.Context) {
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 100<<20) // 100MB
+// ---- import / export ----
+
+const maxImportErrors = 200
+
+func (a *API) importCards(c *gin.Context) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 100<<20)
 	file, _, err := c.Request.FormFile("file")
 	if err != nil {
-		errorResponse(c, http.StatusBadRequest, "file is required")
+		a.fail(c, errBadRequest("Send the CSV as the multipart field \"file\"."))
 		return
 	}
 	defer file.Close()
+	ctx := c.Request.Context()
 
 	reader := csv.NewReader(file)
-	reader.ReuseRecord = true
-
-	// Read and validate header
+	reader.FieldsPerRecord = -1
+	reader.TrimLeadingSpace = true
 	header, err := reader.Read()
 	if err != nil {
-		errorResponse(c, http.StatusBadRequest, "failed to read CSV header")
+		a.fail(c, errInvalid("The file has no CSV header."))
 		return
 	}
-
-	// Map header columns to indices
-	colMap := make(map[string]int)
-	for i, col := range header {
-		colMap[strings.TrimSpace(strings.ToLower(col))] = i
+	col := map[string]int{}
+	for i, name := range header {
+		col[strings.ToLower(strings.TrimSpace(strings.TrimPrefix(name, "\ufeff")))] = i
 	}
-
-	requiredCols := []string{"iccid", "imsi", "msisdn", "profile_name", "enc_key", "auth_key"}
-	for _, col := range requiredCols {
-		if _, exists := colMap[col]; !exists {
-			errorResponse(c, http.StatusBadRequest, "missing required CSV column: "+col)
+	for _, name := range []string{"iccid", "imsi", "msisdn", "profile_name", "kic", "kid"} {
+		if _, ok := col[name]; !ok {
+			a.fail(c, errInvalid("The CSV header needs the columns iccid,imsi,msisdn,profile_name,kic,kid (missing %s).", name))
 			return
 		}
 	}
 
-	// Get a dedicated SQL connection for COPY operations (temp table needs
-	// same connection for its entire lifetime).
+	type profileInfo struct {
+		id       uuid.UUID
+		kic, kid []string
+	}
+	profiles := map[string]*profileInfo{}
+	lookupProfile := func(name string) (*profileInfo, error) {
+		if p, ok := profiles[name]; ok {
+			return p, nil
+		}
+		var prof db.Profile
+		if err := a.db.WithContext(ctx).Where("name = ?", name).Limit(1).Find(&prof).Error; err != nil {
+			return nil, err
+		}
+		if prof.ID == uuid.Nil {
+			profiles[name] = nil
+			return nil, nil
+		}
+		kic, kid, err := a.profileAlgos(ctx, prof.ID)
+		if err != nil {
+			return nil, err
+		}
+		profiles[name] = &profileInfo{id: prof.ID, kic: kic, kid: kid}
+		return profiles[name], nil
+	}
+
+	var created, skipped, errCount int
+	details := []string{}
+	addDetail := func(line int, msg string) {
+		errCount++
+		if len(details) < maxImportErrors {
+			details = append(details, fmt.Sprintf("line %d: %s", line, msg))
+		}
+	}
+	field := func(rec []string, name string) string {
+		if i := col[name]; i < len(rec) {
+			return strings.TrimSpace(rec[i])
+		}
+		return ""
+	}
+
 	sqlDB, err := a.db.DB()
 	if err != nil {
-		a.logger.Error("failed to get sql.DB", zap.Error(err))
-		errorResponse(c, http.StatusInternalServerError, "database error")
+		a.fail(c, err)
 		return
 	}
-	conn, err := sqlDB.Conn(c.Request.Context())
+	conn, err := sqlDB.Conn(ctx)
 	if err != nil {
-		a.logger.Error("failed to get db connection", zap.Error(err))
-		errorResponse(c, http.StatusInternalServerError, "database error")
+		a.fail(c, err)
 		return
 	}
 	defer conn.Close()
 
-	// Cache profile name -> ID lookups
-	profileCache := make(map[string]uuid.UUID)
-
 	const batchSize = 5000
-
-	var created, skipped, errCount int
-	var errors []string
-	lineNum := 1
 	batch := make([]db.Card, 0, batchSize)
-
-	flushBatch := func() error {
+	flush := func() error {
 		if len(batch) == 0 {
 			return nil
 		}
-
-		result, err := db.BulkInsertCards(c.Request.Context(), conn, batch)
+		res, err := db.BulkInsertCards(ctx, conn, batch)
 		if err != nil {
 			return err
 		}
-		created += int(result.Inserted)
-		skipped += int(result.Skipped)
-
-		// Write card keys to ScyllaDB for inserted cards.
-		// Re-import is safe: Postgres uses ON CONFLICT DO NOTHING, ScyllaDB INSERT
-		// is idempotent (CQL upsert). card_by_msisdn reverse mappings are also safe
-		// because import creates new inventory — it does not mutate existing MSISDNs.
-		if a.cardKeys != nil && len(result.InsertedIDs) > 0 {
-			insertedSet := make(map[uuid.UUID]struct{}, len(result.InsertedIDs))
-			for _, id := range result.InsertedIDs {
-				insertedSet[id] = struct{}{}
+		created += int(res.Inserted)
+		skipped += int(res.Skipped)
+		if a.cardKeys != nil && len(res.InsertedIDs) > 0 {
+			inserted := make(map[uuid.UUID]bool, len(res.InsertedIDs))
+			for _, id := range res.InsertedIDs {
+				inserted[id] = true
 			}
-			var records []store.CardKeyRecord
-			for i := range batch {
-				if _, ok := insertedSet[batch[i].ID]; ok {
-					records = append(records, store.CardKeyRecord{
-						CardID:    batch[i].ID.String(),
-						EncKey:    batch[i].EncKey,
-						AuthKey:   batch[i].AuthKey,
-						KEK:       batch[i].KEK,
-						ProfileID: batch[i].ProfileID.String(),
-						MSISDN:    batch[i].MSISDN,
-					})
+			var recs []store.CardKeyRecord
+			for _, card := range batch {
+				if inserted[card.ID] {
+					recs = append(recs, store.CardKeyRecord{CardID: card.ID.String(), EncKey: card.EncKey, AuthKey: card.AuthKey,
+						KEK: card.KEK, ProfileID: card.ProfileID.String(), MSISDN: card.MSISDN})
 				}
 			}
-			if err := a.cardKeys.WriteCardKeysBatch(c.Request.Context(), records); err != nil {
-				a.logger.Error("card batch inserted in Postgres but ScyllaDB key sync failed — rerun import to sync keys (Postgres ON CONFLICT DO NOTHING + CQL upsert make re-import safe)",
-					zap.Int("count", len(records)), zap.Error(err))
-				if a.importKeySyncFailures != nil {
-					a.importKeySyncFailures.Add(c.Request.Context(), 1)
-				}
-				return fmt.Errorf("ScyllaDB key sync failed for %d cards — rerun import to repair: %w", len(records), err)
+			if err := a.cardKeys.WriteCardKeysBatch(ctx, recs); err != nil {
+				return fmt.Errorf("write card keys: %w", err)
 			}
 		}
-
 		batch = batch[:0]
 		return nil
 	}
 
+	line := 1
 	for {
-		record, err := reader.Read()
+		rec, err := reader.Read()
 		if err == io.EOF {
 			break
 		}
+		line++
 		if err != nil {
-			lineNum++
-			errCount++
-			errors = append(errors, fmt.Sprintf("line %d: %s", lineNum, err.Error()))
+			addDetail(line, err.Error())
 			continue
 		}
-		lineNum++
-
-		iccid := strings.TrimSpace(record[colMap["iccid"]])
-		imsi := strings.TrimSpace(record[colMap["imsi"]])
-		msisdn := strings.TrimSpace(record[colMap["msisdn"]])
-		profileName := strings.TrimSpace(record[colMap["profile_name"]])
-		encKeyHex := strings.TrimSpace(record[colMap["enc_key"]])
-		authKeyHex := strings.TrimSpace(record[colMap["auth_key"]])
-
-		if iccid == "" || imsi == "" || msisdn == "" || profileName == "" || encKeyHex == "" || authKeyHex == "" {
-			skipped++
-			errors = append(errors, fmt.Sprintf("line %d: missing required fields", lineNum))
+		if len(rec) == 1 && strings.TrimSpace(rec[0]) == "" {
 			continue
 		}
-
-		// Resolve profile
-		profileID, ok := profileCache[profileName]
-		if !ok {
-			var profile db.Profile
-			if err := a.db.Where("name = ?", profileName).First(&profile).Error; err != nil {
-				errCount++
-				errors = append(errors, fmt.Sprintf("line %d: profile not found: %s", lineNum, profileName))
+		iccid, err := normalizeICCID(field(rec, "iccid"))
+		if err != nil {
+			addDetail(line, err.Error())
+			continue
+		}
+		imsi, err := normalizeIMSI(field(rec, "imsi"))
+		if err != nil {
+			addDetail(line, err.Error())
+			continue
+		}
+		msisdn, err := normalizeMSISDN(field(rec, "msisdn"))
+		if err != nil {
+			addDetail(line, err.Error())
+			continue
+		}
+		prof, err := lookupProfile(field(rec, "profile_name"))
+		if err != nil {
+			a.fail(c, err)
+			return
+		}
+		if prof == nil {
+			addDetail(line, fmt.Sprintf("no profile named %q", field(rec, "profile_name")))
+			continue
+		}
+		kic, err := parseKey("kic", field(rec, "kic"))
+		if err == nil {
+			err = checkKey("kic", kic, prof.kic)
+		}
+		if err != nil {
+			addDetail(line, err.Error())
+			continue
+		}
+		kid, err := parseKey("kid", field(rec, "kid"))
+		if err == nil {
+			err = checkKey("kid", kid, prof.kid)
+		}
+		if err != nil {
+			addDetail(line, err.Error())
+			continue
+		}
+		card := db.Card{ID: uuid.New(), ICCID: iccid, IMSI: imsi, MSISDN: msisdn, ProfileID: prof.id, EncKey: kic, AuthKey: kid, Status: "active"}
+		if _, ok := col["kek"]; ok && field(rec, "kek") != "" {
+			if card.KEK, err = parseKey("kek", field(rec, "kek")); err != nil {
+				addDetail(line, err.Error())
 				continue
 			}
-			profileID = profile.ID
-			profileCache[profileName] = profileID
 		}
-
-		encKey, err := hexutil.Decode(encKeyHex)
-		if err != nil {
-			errCount++
-			errors = append(errors, fmt.Sprintf("line %d: invalid enc_key hex", lineNum))
-			continue
-		}
-		authKey, err := hexutil.Decode(authKeyHex)
-		if err != nil {
-			errCount++
-			errors = append(errors, fmt.Sprintf("line %d: invalid auth_key hex", lineNum))
-			continue
-		}
-
-		batch = append(batch, db.Card{
-			ICCID:     iccid,
-			IMSI:      imsi,
-			MSISDN:    msisdn,
-			ProfileID: profileID,
-			EncKey:    encKey,
-			AuthKey:   authKey,
-			Status:    "active",
-		})
-
+		batch = append(batch, card)
 		if len(batch) >= batchSize {
-			if err := flushBatch(); err != nil {
-				a.logger.Error("failed to import card batch", zap.Error(err))
-				errorResponse(c, http.StatusInternalServerError, "failed to import cards")
+			if err := flush(); err != nil {
+				a.fail(c, err)
 				return
 			}
-
-			if lineNum%50000 == 0 {
-				a.logger.Info("import progress", zap.Int("lines", lineNum), zap.Int("created", created), zap.Int("skipped", skipped))
-			}
 		}
 	}
-
-	if err := flushBatch(); err != nil {
-		a.logger.Error("failed to import final card batch", zap.Error(err))
-		errorResponse(c, http.StatusInternalServerError, "failed to import cards")
+	if err := flush(); err != nil {
+		a.fail(c, err)
 		return
 	}
-
-	a.logger.Info("card import complete",
-		zap.Int("created", created),
-		zap.Int("skipped", skipped),
-		zap.Int("errors", errCount),
-	)
-
-	c.JSON(http.StatusOK, gin.H{
-		"created": created,
-		"skipped": skipped,
-		"errors":  errCount,
-		"details": errors,
-	})
+	if skipped > 0 && len(details) < maxImportErrors {
+		details = append(details, fmt.Sprintf("%d card(s) skipped: the ICCID or MSISDN already exists", skipped))
+	}
+	single(c, http.StatusOK, gin.H{"created": created, "skipped": skipped, "errors": errCount, "details": details})
 }
 
-func isUniqueConstraintError(err error) bool {
-	if err == nil {
-		return false
-	}
-	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "duplicate key value") ||
-		strings.Contains(msg, "unique constraint failed") ||
-		strings.Contains(msg, "violates unique constraint")
-}
-
-// ExportCards handles GET /api/v1/cards/export as CSV download.
-func (a *API) ExportCards(c *gin.Context) {
-	query := a.db.Model(&db.Card{}).Preload("Profile")
-
-	if profileID := c.Query("profile_id"); profileID != "" {
-		query = query.Where("profile_id = ?", profileID)
-	}
-	if status := c.Query("status"); status != "" {
-		query = query.Where("status = ?", status)
-	}
-	if groupID := c.Query("group_id"); groupID != "" {
-		query = query.Where("id IN (SELECT card_id FROM card_group_members WHERE card_group_id = ?)", groupID)
-	}
-
-	c.Header("Content-Type", "text/csv")
-	c.Header("Content-Disposition", "attachment; filename=cards_export.csv")
-
-	writer := csv.NewWriter(c.Writer)
-	defer writer.Flush()
-
-	// Write header
-	if err := writer.Write([]string{"iccid", "imsi", "msisdn", "profile_name", "status", "created_at"}); err != nil {
-		a.logger.Error("failed to write CSV header", zap.Error(err))
+func (a *API) exportCards(c *gin.Context) {
+	ctx := c.Request.Context()
+	c.Header("Content-Type", "text/csv; charset=utf-8")
+	c.Header("Content-Disposition", "attachment; filename=cards.csv")
+	w := csv.NewWriter(c.Writer)
+	defer w.Flush()
+	if err := w.Write([]string{"iccid", "imsi", "msisdn", "profile_name", "status", "created_at"}); err != nil {
 		return
 	}
-
-	// Stream rows in batches to avoid loading all cards into memory
-	var batch []db.Card
-	query.Preload("Profile").Order("created_at DESC").FindInBatches(&batch, 500, func(tx *gorm.DB, batchNum int) error {
-		for _, card := range batch {
-			profileName := ""
-			if card.Profile.Name != "" {
-				profileName = card.Profile.Name
-			}
-			row := []string{
-				card.ICCID,
-				card.IMSI,
-				card.MSISDN,
-				profileName,
-				card.Status,
-				card.CreatedAt.Format("2006-01-02T15:04:05Z"),
-			}
-			if err := writer.Write(row); err != nil {
-				a.logger.Error("failed to write CSV row", zap.Error(err))
-				return err
-			}
-		}
-		writer.Flush()
-		return nil
-	})
-}
-
-// ListCardGroups handles GET /api/v1/card-groups.
-func (a *API) ListCardGroups(c *gin.Context) {
-	page, pageSize, offset := paginationParams(c)
-
-	type groupWithCount struct {
-		db.CardGroup
-		MemberCount int64 `json:"member_count"`
-	}
-	var groups []groupWithCount
-	if err := a.db.Model(&db.CardGroup{}).
-		Select("card_groups.*, COALESCE(m.cnt, 0) AS member_count").
-		Joins("LEFT JOIN (SELECT card_group_id, COUNT(*) AS cnt FROM card_group_members GROUP BY card_group_id) m ON m.card_group_id = card_groups.id").
-		Order("card_groups.created_at DESC").
-		Offset(offset).
-		Limit(pageSize).
-		Scan(&groups).Error; err != nil {
-		a.logger.Error("failed to list card groups", zap.Error(err))
-		errorResponse(c, http.StatusInternalServerError, "failed to list card groups")
-		return
-	}
-
-	var total int64
-	a.db.Model(&db.CardGroup{}).Count(&total)
-
-	paginatedResponse(c, http.StatusOK, groups, total, page, pageSize)
-}
-
-// CreateCardGroup handles POST /api/v1/card-groups.
-func (a *API) CreateCardGroup(c *gin.Context) {
-	var req CardGroupRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		errorResponse(c, http.StatusBadRequest, err.Error())
-		return
-	}
-
-	group := db.CardGroup{
-		Name:        req.Name,
-		Description: req.Description,
-	}
-
-	if err := a.db.Create(&group).Error; err != nil {
-		a.logger.Error("failed to create card group", zap.Error(err))
-		errorResponse(c, http.StatusInternalServerError, "failed to create card group")
-		return
-	}
-
-	c.JSON(http.StatusCreated, gin.H{"data": group})
-}
-
-// GetCardGroup handles GET /api/v1/card-groups/:id.
-func (a *API) GetCardGroup(c *gin.Context) {
-	id, ok := parseUUID(c, "id")
-	if !ok {
-		return
-	}
-
-	var group db.CardGroup
-	if err := a.db.First(&group, "id = ?", id).Error; err != nil {
-		if err == gorm.ErrRecordNotFound {
-			errorResponse(c, http.StatusNotFound, "card group not found")
-			return
-		}
-		a.logger.Error("failed to get card group", zap.Error(err))
-		errorResponse(c, http.StatusInternalServerError, "failed to get card group")
-		return
-	}
-
-	// Load members with card details
-	var members []db.CardGroupMember
-	a.db.Preload("Card").Preload("Card.Profile").Where("card_group_id = ?", id).Find(&members)
-
-	c.JSON(http.StatusOK, gin.H{
-		"data":         group,
-		"members":      members,
-		"member_count": len(members),
-	})
-}
-
-// UpdateCardGroup handles PUT /api/v1/card-groups/:id.
-func (a *API) UpdateCardGroup(c *gin.Context) {
-	id, ok := parseUUID(c, "id")
-	if !ok {
-		return
-	}
-
-	var group db.CardGroup
-	if err := a.db.First(&group, "id = ?", id).Error; err != nil {
-		if err == gorm.ErrRecordNotFound {
-			errorResponse(c, http.StatusNotFound, "card group not found")
-			return
-		}
-		a.logger.Error("failed to find card group", zap.Error(err))
-		errorResponse(c, http.StatusInternalServerError, "failed to find card group")
-		return
-	}
-
-	var req CardGroupRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		errorResponse(c, http.StatusBadRequest, err.Error())
-		return
-	}
-
-	group.Name = req.Name
-	group.Description = req.Description
-
-	if err := a.db.Save(&group).Error; err != nil {
-		a.logger.Error("failed to update card group", zap.Error(err))
-		errorResponse(c, http.StatusInternalServerError, "failed to update card group")
-		return
-	}
-
-	c.JSON(http.StatusOK, gin.H{"data": group})
-}
-
-// DeleteCardGroup handles DELETE /api/v1/card-groups/:id.
-func (a *API) DeleteCardGroup(c *gin.Context) {
-	id, ok := parseUUID(c, "id")
-	if !ok {
-		return
-	}
-
-	err := a.db.Transaction(func(tx *gorm.DB) error {
-		// Delete members first
-		if err := tx.Where("card_group_id = ?", id).Delete(&db.CardGroupMember{}).Error; err != nil {
-			return err
-		}
-		result := tx.Delete(&db.CardGroup{}, "id = ?", id)
-		if result.Error != nil {
-			return result.Error
-		}
-		if result.RowsAffected == 0 {
-			return gorm.ErrRecordNotFound
-		}
-		return nil
-	})
-
-	if err != nil {
-		if err == gorm.ErrRecordNotFound {
-			errorResponse(c, http.StatusNotFound, "card group not found")
-			return
-		}
-		a.logger.Error("failed to delete card group", zap.Error(err))
-		errorResponse(c, http.StatusInternalServerError, "failed to delete card group")
-		return
-	}
-
-	c.JSON(http.StatusOK, gin.H{"message": "card group deleted"})
-}
-
-// AddCardGroupMembers handles POST /api/v1/card-groups/:id/members.
-func (a *API) AddCardGroupMembers(c *gin.Context) {
-	id, ok := parseUUID(c, "id")
-	if !ok {
-		return
-	}
-
-	groupID, _ := uuid.Parse(id)
-
-	// Verify group exists
-	var group db.CardGroup
-	if err := a.db.First(&group, "id = ?", groupID).Error; err != nil {
-		if err == gorm.ErrRecordNotFound {
-			errorResponse(c, http.StatusNotFound, "card group not found")
-			return
-		}
-		a.logger.Error("failed to find card group", zap.Error(err))
-		errorResponse(c, http.StatusInternalServerError, "failed to find card group")
-		return
-	}
-
-	var req CardGroupMembersRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		errorResponse(c, http.StatusBadRequest, err.Error())
-		return
-	}
-
-	var added int
-	for _, cardIDStr := range req.CardIDs {
-		cardID, err := uuid.Parse(cardIDStr)
+	var last time.Time
+	var lastID uuid.UUID
+	for {
+		views, err := a.cardViews(ctx, "WHERE (c.created_at, c.id) > (?, ?) ORDER BY c.created_at, c.id LIMIT 1000", last, lastID)
 		if err != nil {
-			continue
+			a.logger.Error("export cards", zap.Error(err))
+			return
 		}
-		member := db.CardGroupMember{
-			CardGroupID: groupID,
-			CardID:      cardID,
+		for _, v := range views {
+			if err := w.Write([]string{v.ICCID, v.IMSI, v.MSISDN, v.ProfileName, v.Status, v.CreatedAt.Format(time.RFC3339)}); err != nil {
+				return
+			}
 		}
-		if err := a.db.Create(&member).Error; err != nil {
-			// Skip duplicates
-			continue
+		if len(views) < 1000 {
+			return
 		}
-		added++
+		last, lastID = views[len(views)-1].CreatedAt, views[len(views)-1].ID
 	}
-
-	c.JSON(http.StatusOK, gin.H{
-		"message": "members added",
-		"added":   added,
-	})
-}
-
-// RemoveCardGroupMembers handles DELETE /api/v1/card-groups/:id/members.
-func (a *API) RemoveCardGroupMembers(c *gin.Context) {
-	id, ok := parseUUID(c, "id")
-	if !ok {
-		return
-	}
-
-	groupID, _ := uuid.Parse(id)
-
-	var req CardGroupMembersRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		errorResponse(c, http.StatusBadRequest, err.Error())
-		return
-	}
-
-	var removed int64
-	for _, cardIDStr := range req.CardIDs {
-		cardID, err := uuid.Parse(cardIDStr)
-		if err != nil {
-			continue
-		}
-		result := a.db.Where("card_group_id = ? AND card_id = ?", groupID, cardID).
-			Delete(&db.CardGroupMember{})
-		removed += result.RowsAffected
-	}
-
-	c.JSON(http.StatusOK, gin.H{
-		"message": "members removed",
-		"removed": removed,
-	})
 }

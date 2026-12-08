@@ -2,10 +2,14 @@ package controlplane
 
 import (
 	"context"
-	"crypto/subtle"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/pprof"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -13,6 +17,7 @@ import (
 	"github.com/gin-contrib/cors"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	"go.opentelemetry.io/contrib/instrumentation/github.com/gin-gonic/gin/otelgin"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/metric"
@@ -20,13 +25,12 @@ import (
 	"gorm.io/gorm"
 
 	"ota-platform/internal/db"
-	redispkg "ota-platform/internal/redis"
 )
 
-// API owns the control-plane HTTP surface end-to-end.
+// API owns the control-plane HTTP surface (docs/api-v1.md) and serves the
+// web console.
 type API struct {
 	db          *gorm.DB
-	rdb         *redispkg.Client
 	campaign    *CampaignService
 	query       QueryStore
 	cardKeys    CardKeyWriter
@@ -34,32 +38,34 @@ type API struct {
 	wsHub       *WSHub
 	logger      *zap.Logger
 
-	importKeySyncFailures metric.Int64Counter
+	bootstrapKey string        // API_KEY: in-memory admin key "bootstrap"
+	webDir       string        // OTA_WEB_DIR: static console export
+	runtime      runtimeConfig // served as /config.json
 
-	kpiMu          sync.Mutex
-	kpiCached      dashboardKPI
-	kpiCachedUntil time.Time
-
-	// Campaign stats cache: avoids re-scanning 128 ScyllaDB buckets on every poll.
-	statsCacheMu sync.Mutex
-	statsCache   map[string]cachedCampaignStats
+	keyUseMu   sync.Mutex
+	keyUseSeen map[uuid.UUID]time.Time // last_used_at writes, at most once a minute per key
 
 	channelStats ChannelStats
 }
 
-func newAPI(database *gorm.DB, rdb *redispkg.Client, campaignSvc *CampaignService, queryStore QueryStore, cardKeys CardKeyWriter, counterRead CounterReader, wsHub *WSHub, logger *zap.Logger) *API {
-	api := &API{
-		db:          database,
-		rdb:         rdb,
-		campaign:    campaignSvc,
-		query:       queryStore,
-		cardKeys:    cardKeys,
-		counterRead: counterRead,
-		wsHub:       wsHub,
-		logger:      logger,
+// NewAPI creates the API. It reads API_KEY, OTA_WEB_DIR, OTA_PRODUCT_NAME,
+// OTA_SIM_VIEW_URL and OTA_LAB from the environment.
+func NewAPI(database *gorm.DB, campaignSvc *CampaignService, queryStore QueryStore, cardKeys CardKeyWriter, counterRead CounterReader, wsHub *WSHub, logger *zap.Logger) *API {
+	a := &API{
+		db:           database,
+		campaign:     campaignSvc,
+		query:        queryStore,
+		cardKeys:     cardKeys,
+		counterRead:  counterRead,
+		wsHub:        wsHub,
+		logger:       logger,
+		bootstrapKey: os.Getenv("API_KEY"),
+		webDir:       os.Getenv("OTA_WEB_DIR"),
+		runtime:      runtimeConfigFromEnv(),
+		keyUseSeen:   make(map[uuid.UUID]time.Time),
 	}
-	api.registerMetrics()
-	return api
+	a.registerMetrics()
+	return a
 }
 
 // SetChannelStats injects a ChannelStats provider (typically the pipeline Bus)
@@ -68,117 +74,109 @@ func (a *API) SetChannelStats(cs ChannelStats) {
 	a.channelStats = cs
 }
 
-func apiKeyAuth(logger *zap.Logger) gin.HandlerFunc {
-	apiKey := os.Getenv("API_KEY")
-	return func(c *gin.Context) {
-		if apiKey == "" {
-			c.Next()
-			return
-		}
-		auth := c.GetHeader("Authorization")
-		token := strings.TrimPrefix(auth, "Bearer ")
-		if !strings.HasPrefix(auth, "Bearer ") || subtle.ConstantTimeCompare([]byte(token), []byte(apiKey)) != 1 {
-			logger.Warn("unauthorized API request",
-				zap.String("remote_addr", c.ClientIP()),
-				zap.String("path", c.Request.URL.Path),
-			)
-			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
-			return
-		}
-		c.Next()
-	}
-}
-
+// SetupRouter returns the engine's HTTP handler: /api/v1, /ws, /healthz,
+// /config.json, /debug/pprof and the static console.
 func (a *API) SetupRouter() *gin.Engine {
-	r := gin.Default()
-	r.Use(otelgin.Middleware("ota-api"))
-
+	r := gin.New()
+	r.Use(gin.Recovery(), otelgin.Middleware("ota-api"))
 	r.MaxMultipartMemory = 10 << 20
+	r.RedirectTrailingSlash = false
+	r.RedirectFixedPath = false
 
-	allowedOrigins := strings.Split(os.Getenv("ALLOWED_ORIGINS"), ",")
-	if len(allowedOrigins) == 0 || allowedOrigins[0] == "" {
-		allowedOrigins = []string{"http://localhost:3000"}
+	// The console is served from the same origin; CORS only for extra origins.
+	if origins := allowedOrigins(); len(origins) > 0 {
+		r.Use(cors.New(cors.Config{
+			AllowOrigins: origins,
+			AllowMethods: []string{"GET", "POST", "PUT", "DELETE", "OPTIONS"},
+			AllowHeaders: []string{"Origin", "Content-Type", "Accept", "Authorization"},
+			MaxAge:       12 * time.Hour,
+		}))
 	}
 
-	r.Use(cors.New(cors.Config{
-		AllowOrigins:     allowedOrigins,
-		AllowMethods:     []string{"GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"},
-		AllowHeaders:     []string{"Origin", "Content-Type", "Accept", "Authorization"},
-		AllowCredentials: true,
-		MaxAge:           12 * time.Hour,
-	}))
+	r.GET("/healthz", func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"status": "ok"}) })
+	r.GET("/config.json", a.getRuntimeConfig)
 
-	v1 := r.Group("/api/v1")
-	v1.Use(apiKeyAuth(a.logger))
+	read, operate, admin := a.require(scopeRead), a.require(scopeOperate), a.require(scopeAdmin)
+
+	v1 := r.Group("/api/v1", a.authenticate)
 	{
-		v1.GET("/profiles", a.ListProfiles)
-		v1.POST("/profiles", a.CreateProfile)
-		v1.GET("/profiles/:id", a.GetProfile)
-		v1.PUT("/profiles/:id", a.UpdateProfile)
-		v1.DELETE("/profiles/:id", a.DeleteProfile)
-		v1.POST("/profiles/:id/applications", a.CreateApplication)
-		v1.PUT("/profiles/:id/applications/:appId", a.UpdateApplication)
-		v1.DELETE("/profiles/:id/applications/:appId", a.DeleteApplication)
+		v1.GET("/me", read, a.getMe)
+		v1.GET("/keys", admin, a.listKeys)
+		v1.POST("/keys", admin, a.createKey)
+		v1.DELETE("/keys/:id", admin, a.revokeKey)
 
-		v1.GET("/cards", a.ListCards)
-		v1.POST("/cards", a.CreateCard)
-		v1.GET("/cards/:id", a.GetCard)
-		v1.PUT("/cards/:id", a.UpdateCard)
-		v1.DELETE("/cards/:id", a.DeleteCard)
-		v1.GET("/cards/:id/counters", a.GetCardCounters)
-		v1.POST("/cards/import", a.ImportCards)
-		v1.GET("/cards/export", a.ExportCards)
+		v1.GET("/profiles", read, a.listProfiles)
+		v1.POST("/profiles", admin, a.createProfile)
+		v1.GET("/profiles/:id", read, a.getProfile)
+		v1.PUT("/profiles/:id", admin, a.updateProfile)
+		v1.DELETE("/profiles/:id", admin, a.deleteProfile)
+		v1.POST("/profiles/:id/applications", admin, a.createApplication)
+		v1.PUT("/profiles/:id/applications/:appId", admin, a.updateApplication)
+		v1.DELETE("/profiles/:id/applications/:appId", admin, a.deleteApplication)
+		v1.GET("/presets", read, a.listPresets)
 
-		v1.GET("/card-groups", a.ListCardGroups)
-		v1.POST("/card-groups", a.CreateCardGroup)
-		v1.GET("/card-groups/:id", a.GetCardGroup)
-		v1.PUT("/card-groups/:id", a.UpdateCardGroup)
-		v1.DELETE("/card-groups/:id", a.DeleteCardGroup)
-		v1.POST("/card-groups/:id/members", a.AddCardGroupMembers)
-		v1.DELETE("/card-groups/:id/members", a.RemoveCardGroupMembers)
+		v1.GET("/cards", read, a.listCards)
+		v1.POST("/cards", operate, a.createCard)
+		v1.POST("/cards/import", operate, a.importCards)
+		v1.GET("/cards/export", read, a.exportCards)
+		v1.GET("/cards/:id", read, a.getCard)
+		v1.PUT("/cards/:id", operate, a.updateCard)
+		v1.DELETE("/cards/:id", operate, a.deleteCard)
+		v1.GET("/cards/:id/counters", read, a.getCardCounters)
+		v1.GET("/cards/:id/messages", read, a.listCardMessages)
 
-		v1.GET("/campaigns", a.ListCampaigns)
-		v1.POST("/campaigns", a.CreateCampaign)
-		v1.GET("/campaigns/:id", a.GetCampaign)
-		v1.POST("/campaigns/:id/start", a.StartCampaign)
-		v1.POST("/campaigns/:id/pause", a.PauseCampaign)
-		v1.POST("/campaigns/:id/resume", a.ResumeCampaign)
-		v1.POST("/campaigns/:id/abort", a.AbortCampaign)
-		v1.POST("/campaigns/:id/retry-failed", a.RetryFailedCards)
+		v1.GET("/card-groups", read, a.listCardGroups)
+		v1.POST("/card-groups", operate, a.createCardGroup)
+		v1.GET("/card-groups/:id", read, a.getCardGroup)
+		v1.PUT("/card-groups/:id", operate, a.updateCardGroup)
+		v1.DELETE("/card-groups/:id", operate, a.deleteCardGroup)
+		v1.POST("/card-groups/:id/members", operate, a.addCardGroupMembers)
+		v1.DELETE("/card-groups/:id/members", operate, a.removeCardGroupMembers)
 
-		v1.GET("/caps", a.ListCAPFiles)
-		v1.POST("/caps/upload", a.UploadCAPFile)
-		v1.GET("/caps/:id", a.GetCAPFile)
-		v1.DELETE("/caps/:id", a.DeleteCAPFile)
-		v1.GET("/caps/:id/apdu-preview", a.PreviewCAPAPDUs)
+		v1.GET("/files", read, a.listFiles)
+		v1.GET("/templates", read, a.listTemplates)
+		v1.POST("/templates/:id/build", operate, a.buildTemplate)
 
-		v1.GET("/scripts", a.ListScripts)
-		v1.POST("/scripts", a.CreateScript)
-		v1.GET("/scripts/:id", a.GetScript)
-		v1.PUT("/scripts/:id", a.UpdateScript)
-		v1.DELETE("/scripts/:id", a.DeleteScript)
+		v1.GET("/campaigns", read, a.listCampaigns)
+		v1.POST("/campaigns", operate, a.createCampaign)
+		v1.GET("/campaigns/:id", read, a.getCampaign)
+		v1.GET("/campaigns/:id/cards", read, a.listCampaignCards)
+		v1.POST("/campaigns/:id/start", operate, a.campaignAction(a.campaign.StartCampaign))
+		v1.POST("/campaigns/:id/pause", operate, a.campaignAction(a.campaign.PauseCampaign))
+		v1.POST("/campaigns/:id/resume", operate, a.campaignAction(a.campaign.ResumeCampaign))
+		v1.POST("/campaigns/:id/abort", operate, a.campaignAction(a.campaign.AbortCampaign))
+		v1.POST("/campaigns/:id/retry-failed", operate, a.campaignAction(a.campaign.RetryFailed))
 
-		v1.GET("/dashboard/kpis", a.GetDashboardKPIs)
-		v1.GET("/dashboard/activity", a.GetRecentActivity)
-		v1.GET("/dashboard/sms-throughput", a.GetSMSThroughput)
+		v1.GET("/caps", read, a.listCAPFiles)
+		v1.POST("/caps/upload", operate, a.uploadCAPFile)
+		v1.GET("/caps/:id", read, a.getCAPFile)
+		v1.DELETE("/caps/:id", operate, a.deleteCAPFile)
+		v1.GET("/caps/:id/apdu-preview", read, a.previewCAPAPDUs)
 
-		v1.GET("/monitoring/health", a.GetSystemHealth)
-		v1.GET("/monitoring/messages", a.ListMessages)
-		v1.GET("/monitoring/messages/:id", a.GetMessage)
-		v1.GET("/monitoring/errors", a.GetErrorSummary)
+		v1.GET("/scripts", read, a.listScripts)
+		v1.POST("/scripts", operate, a.createScript)
+		v1.GET("/scripts/:id", read, a.getScript)
+		v1.PUT("/scripts/:id", operate, a.updateScript)
+		v1.DELETE("/scripts/:id", operate, a.deleteScript)
 
-		v1.GET("/debug/card/:id", a.GetDebugCard)
-		v1.GET("/debug/campaign/:id", a.GetDebugCampaign)
-		v1.GET("/debug/message/:id", a.GetDebugMessage)
-		v1.GET("/debug/queues", a.GetDebugQueues)
-		v1.GET("/debug/stuck", a.GetDebugStuck)
+		v1.GET("/dashboard/kpis", read, a.getDashboardKPIs)
+		v1.GET("/dashboard/activity", read, a.getRecentActivity)
+		v1.GET("/dashboard/sms-throughput", read, a.getSMSThroughput)
 
-		v1.GET("/settings", a.GetSettings)
-		v1.PUT("/settings", a.UpdateSettings)
+		v1.GET("/monitoring/health", read, a.getSystemHealth)
+		v1.GET("/monitoring/messages", read, a.listMessages)
+		v1.GET("/monitoring/messages/:id", read, a.getMessage)
+		v1.GET("/monitoring/errors", read, a.getErrorSummary)
+
+		v1.GET("/settings", read, a.getSettings)
+
+		v1.GET("/debug/card/:id", admin, a.getDebugCard)
+		v1.GET("/debug/campaign/:id", admin, a.getDebugCampaign)
+		v1.GET("/debug/queues", admin, a.getDebugQueues)
+		v1.GET("/debug/stuck", admin, a.getDebugStuck)
 	}
 
-	dbg := r.Group("/debug/pprof")
-	dbg.Use(apiKeyAuth(a.logger))
+	dbg := r.Group("/debug/pprof", a.authenticate, admin)
 	{
 		dbg.GET("/", gin.WrapF(pprof.Index))
 		dbg.GET("/cmdline", gin.WrapF(pprof.Cmdline))
@@ -186,110 +184,194 @@ func (a *API) SetupRouter() *gin.Engine {
 		dbg.POST("/symbol", gin.WrapF(pprof.Symbol))
 		dbg.GET("/symbol", gin.WrapF(pprof.Symbol))
 		dbg.GET("/trace", gin.WrapF(pprof.Trace))
-		dbg.GET("/allocs", gin.WrapH(pprof.Handler("allocs")))
-		dbg.GET("/block", gin.WrapH(pprof.Handler("block")))
-		dbg.GET("/goroutine", gin.WrapH(pprof.Handler("goroutine")))
-		dbg.GET("/heap", gin.WrapH(pprof.Handler("heap")))
-		dbg.GET("/mutex", gin.WrapH(pprof.Handler("mutex")))
-		dbg.GET("/threadcreate", gin.WrapH(pprof.Handler("threadcreate")))
+		dbg.GET("/:name", func(c *gin.Context) { pprof.Handler(c.Param("name")).ServeHTTP(c.Writer, c.Request) })
 	}
 
-	r.GET("/ws", func(c *gin.Context) {
-		apiKey := os.Getenv("API_KEY")
-		if apiKey != "" {
-			token := c.Query("token")
-			if subtle.ConstantTimeCompare([]byte(token), []byte(apiKey)) != 1 {
-				c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
-				return
-			}
-		}
+	r.GET("/ws", a.authenticate, read, func(c *gin.Context) {
 		a.wsHub.HandleWebSocket(c.Writer, c.Request)
 	})
 
+	r.NoRoute(a.serveConsole)
 	return r
 }
 
-func paginationParams(c *gin.Context) (page int, perPage int, offset int) {
-	page = 1
-	perPage = 20
-
-	if v := c.Query("page"); v != "" {
-		if p := parseInt(v); p > 0 {
-			page = p
+func allowedOrigins() []string {
+	var out []string
+	for _, o := range strings.Split(os.Getenv("ALLOWED_ORIGINS"), ",") {
+		if o = strings.TrimSpace(o); o != "" {
+			out = append(out, o)
 		}
 	}
-	if v := c.Query("page_size"); v != "" {
-		if p := parseInt(v); p > 0 && p <= 100 {
-			perPage = p
-		}
-	}
-	if v := c.Query("per_page"); v != "" {
-		if p := parseInt(v); p > 0 && p <= 100 {
-			perPage = p
-		}
-	}
-	offset = (page - 1) * perPage
-	return
+	return out
 }
 
-func parseInt(s string) int {
-	n := 0
-	for _, c := range s {
-		if c < '0' || c > '9' {
-			return 0
-		}
-		n = n*10 + int(c-'0')
-	}
-	return n
+// ---- errors ----
+
+// apiError is an error with the HTTP status and the text for a person.
+type apiError struct {
+	Status int
+	Msg    string
+}
+
+func (e *apiError) Error() string { return e.Msg }
+
+func newError(status int, format string, args ...any) error {
+	return &apiError{Status: status, Msg: fmt.Sprintf(format, args...)}
+}
+
+func errBadRequest(format string, args ...any) error {
+	return newError(http.StatusBadRequest, format, args...)
+}
+func errNotFound(format string, args ...any) error {
+	return newError(http.StatusNotFound, format, args...)
+}
+func errConflict(format string, args ...any) error {
+	return newError(http.StatusConflict, format, args...)
+}
+func errInvalid(format string, args ...any) error {
+	return newError(http.StatusUnprocessableEntity, format, args...)
 }
 
 func errorResponse(c *gin.Context, status int, message string) {
-	c.JSON(status, gin.H{"error": message})
+	c.AbortWithStatusJSON(status, gin.H{"error": message})
 }
 
-func paginatedResponse(c *gin.Context, status int, data interface{}, total int64, page, pageSize int) {
-	totalPages := int(total) / pageSize
-	if int(total)%pageSize != 0 {
-		totalPages++
+// fail writes err: an apiError with its status, anything else as a 500
+// (logged, with a generic text).
+func (a *API) fail(c *gin.Context, err error) {
+	var ae *apiError
+	if errors.As(err, &ae) {
+		errorResponse(c, ae.Status, ae.Msg)
+		return
 	}
-	c.JSON(status, gin.H{
+	a.logger.Error("request failed", zap.String("method", c.Request.Method), zap.String("path", c.FullPath()), zap.Error(err))
+	errorResponse(c, http.StatusInternalServerError, "The engine could not complete the request. See the engine log for details.")
+}
+
+// pgError returns the Postgres error inside err, or nil.
+func pgError(err error) *pgconn.PgError {
+	var pe *pgconn.PgError
+	if errors.As(err, &pe) {
+		return pe
+	}
+	return nil
+}
+
+func isUniqueViolation(err error, constraint string) bool {
+	pe := pgError(err)
+	return pe != nil && pe.Code == "23505" && (constraint == "" || pe.ConstraintName == constraint)
+}
+
+func isForeignKeyViolation(err error) bool {
+	pe := pgError(err)
+	return pe != nil && pe.Code == "23503"
+}
+
+// ---- responses ----
+
+func single(c *gin.Context, status int, data any) {
+	c.JSON(status, gin.H{"data": data})
+}
+
+type pageParams struct {
+	Page, Size int
+}
+
+func (p pageParams) offset() int { return (p.Page - 1) * p.Size }
+
+// paging reads page (≥ 1) and page_size (1–100, default 20).
+func paging(c *gin.Context) (pageParams, error) {
+	p := pageParams{Page: 1, Size: 20}
+	if v := c.Query("page"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 {
+			return p, errBadRequest("page must be a positive number.")
+		}
+		p.Page = n
+	}
+	if v := c.Query("page_size"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 || n > 100 {
+			return p, errBadRequest("page_size must be between 1 and 100.")
+		}
+		p.Size = n
+	}
+	return p, nil
+}
+
+func listResponse(c *gin.Context, data any, total int64, p pageParams) {
+	pages := int((total + int64(p.Size) - 1) / int64(p.Size))
+	if pages < 1 {
+		pages = 1
+	}
+	c.JSON(http.StatusOK, gin.H{
 		"data":        data,
 		"total":       total,
-		"page":        page,
-		"page_size":   pageSize,
-		"total_pages": totalPages,
+		"page":        p.Page,
+		"page_size":   p.Size,
+		"total_pages": pages,
 	})
 }
 
-func parseUUID(c *gin.Context, param string) (string, bool) {
-	id := c.Param(param)
-	if _, err := uuid.Parse(id); err != nil {
-		errorResponse(c, http.StatusBadRequest, "invalid UUID: "+param)
-		return "", false
+// ---- request helpers ----
+
+func pathUUID(c *gin.Context, name string) (uuid.UUID, error) {
+	id, err := uuid.Parse(c.Param(name))
+	if err != nil {
+		return uuid.Nil, errBadRequest("%s is not a valid ID.", name)
 	}
-	return id, true
+	return id, nil
 }
 
+func queryUUID(c *gin.Context, name string) (*uuid.UUID, error) {
+	v := c.Query(name)
+	if v == "" {
+		return nil, nil
+	}
+	id, err := uuid.Parse(v)
+	if err != nil {
+		return nil, errBadRequest("%s is not a valid ID.", name)
+	}
+	return &id, nil
+}
+
+// bindJSON decodes the body into dst; malformed JSON is a 400.
+func bindJSON(c *gin.Context, dst any) error {
+	dec := json.NewDecoder(c.Request.Body)
+	if err := dec.Decode(dst); err != nil {
+		return errBadRequest("The request body is not valid JSON for this call: %v", err)
+	}
+	return nil
+}
+
+// parseHex decodes hex in either case, ignoring spaces.
+func parseHex(s string) ([]byte, error) {
+	s = strings.Map(func(r rune) rune {
+		if r == ' ' || r == '\t' || r == '\n' || r == '\r' {
+			return -1
+		}
+		return r
+	}, s)
+	if len(s)%2 != 0 {
+		return nil, fmt.Errorf("odd number of hex digits")
+	}
+	return hex.DecodeString(s)
+}
+
+func lowerHex(b []byte) string { return hex.EncodeToString(b) }
+
 func escapeLike(s string) string {
-	replacer := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
-	return replacer.Replace(s)
+	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
 }
 
 func (a *API) registerMetrics() {
 	meter := otel.Meter("ota-api")
-	a.importKeySyncFailures, _ = meter.Int64Counter("ota.controlplane.card_import_key_sync_failures_total",
-		metric.WithDescription("Card import batches where ScyllaDB key sync failed after Postgres insert"),
-	)
 	_, err := meter.Int64ObservableGauge(
 		"ota.campaigns.active",
-		metric.WithDescription("Number of active campaigns"),
+		metric.WithDescription("Number of running campaigns"),
 		metric.WithInt64Callback(func(ctx context.Context, observer metric.Int64Observer) error {
 			var count int64
-			if err := a.db.WithContext(ctx).
-				Model(&db.Campaign{}).
-				Where("status = ?", "running").
-				Count(&count).Error; err != nil {
-				a.logger.Warn("observe active campaigns", zap.Error(err))
+			if err := a.db.WithContext(ctx).Model(&db.Campaign{}).Where("status = ?", "running").Count(&count).Error; err != nil {
 				return err
 			}
 			observer.Observe(count)
