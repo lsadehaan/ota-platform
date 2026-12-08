@@ -1,527 +1,190 @@
 "use client"
 
-import React, { useState, useCallback, useRef } from "react"
-import { useRouter } from "next/navigation"
-import { useMutation } from "@tanstack/react-query"
-import { cardsAPI } from "@/lib/api"
+import React, { useState } from "react"
+import Link from "next/link"
 import Papa from "papaparse"
+import { useMutation } from "@tanstack/react-query"
 import { Button } from "@/components/ui/button"
-import { Badge } from "@/components/ui/badge"
-import { Progress } from "@/components/ui/progress"
-import {
-  Card as CardUI,
-  CardContent,
-  CardHeader,
-  CardTitle,
-  CardDescription,
-} from "@/components/ui/card"
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table"
-import {
-  ArrowLeft,
-  Upload,
-  FileSpreadsheet,
-  CheckCircle2,
-  XCircle,
-  AlertTriangle,
-} from "lucide-react"
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { Label } from "@/components/ui/label"
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
+import { BackLink, DefinitionList, ErrorBox, Notice, PageHeader } from "@/components/common"
+import { RequireScope } from "@/components/require-scope"
+import { cardsAPI } from "@/lib/api"
+import { hexProblem, iccidProblem, imsiProblem, msisdnProblem } from "@/lib/format"
 
-const REQUIRED_COLUMNS = ["iccid", "imsi", "msisdn", "profile_name"]
-const OPTIONAL_COLUMNS = ["enc_key", "auth_key"]
-const ALL_COLUMNS = [...REQUIRED_COLUMNS, ...OPTIONAL_COLUMNS]
+const COLUMNS = ["iccid", "imsi", "msisdn", "profile_name", "kic", "kid"]
+const PREVIEW_ROWS = 20
 
-interface ParsedRow {
-  rowIndex: number
+interface Row {
+  line: number
   data: Record<string, string>
-  errors: string[]
+  problems: string[]
 }
 
-interface ImportResult {
-  imported: number
-  failed: number
-  errors: string[]
+function check(data: Record<string, string>): string[] {
+  const p: string[] = []
+  const add = (s: string | null) => s && p.push(s)
+  add(iccidProblem((data.iccid ?? "").trim()))
+  add(imsiProblem((data.imsi ?? "").trim()))
+  add(msisdnProblem((data.msisdn ?? "").trim()))
+  if (!(data.profile_name ?? "").trim()) p.push("The profile name is empty.")
+  add(hexProblem(data.kic ?? "", { exactBytes: [8, 16, 24, 32], label: "KIc" }))
+  add(hexProblem(data.kid ?? "", { exactBytes: [8, 16, 24, 32], label: "KID" }))
+  return p
 }
 
-function validateRows(rows: Record<string, string>[]): ParsedRow[] {
-  const seenIccids = new Set<string>()
-  const seenImsis = new Set<string>()
-
-  return rows.map((data, index) => {
-    const errors: string[] = []
-
-    for (const col of REQUIRED_COLUMNS) {
-      if (!data[col] || !data[col].trim()) {
-        errors.push(`Missing required field: ${col}`)
-      }
-    }
-
-    if (data.iccid) {
-      if (seenIccids.has(data.iccid)) {
-        errors.push("Duplicate ICCID in file")
-      }
-      seenIccids.add(data.iccid)
-    }
-
-    if (data.imsi) {
-      if (seenImsis.has(data.imsi)) {
-        errors.push("Duplicate IMSI in file")
-      }
-      seenImsis.add(data.imsi)
-    }
-
-    if (data.iccid && !/^\d{18,22}$/.test(data.iccid)) {
-      errors.push("ICCID should be 18-22 digits")
-    }
-
-    if (data.imsi && !/^\d{14,15}$/.test(data.imsi)) {
-      errors.push("IMSI should be 14-15 digits")
-    }
-
-    return { rowIndex: index + 1, data, errors }
-  })
-}
-
-export default function ImportCardsPage() {
-  const router = useRouter()
-  const fileInputRef = useRef<HTMLInputElement>(null)
+function ImportCards() {
   const [file, setFile] = useState<File | null>(null)
-  const [parsedRows, setParsedRows] = useState<ParsedRow[]>([])
-  const [allRows, setAllRows] = useState<Record<string, string>[]>([])
+  const [rows, setRows] = useState<Row[]>([])
+  const [missing, setMissing] = useState<string[]>([])
   const [parseError, setParseError] = useState<string | null>(null)
-  const [detectedColumns, setDetectedColumns] = useState<string[]>([])
-  const [importResult, setImportResult] = useState<ImportResult | null>(null)
-  const [isDragging, setIsDragging] = useState(false)
 
-  const importMutation = useMutation({
-    mutationFn: (formData: FormData) => cardsAPI.import(formData),
-    onSuccess: (data: any) => {
-      setImportResult({
-        imported: data.imported ?? data.success_count ?? 0,
-        failed: data.failed ?? data.error_count ?? 0,
-        errors: data.errors ?? [],
-      })
-    },
-    onError: (error: Error) => {
-      setImportResult({
-        imported: 0,
-        failed: allRows.length,
-        errors: [error.message],
-      })
-    },
-  })
+  const upload = useMutation({ mutationFn: (f: File) => cardsAPI.import(f) })
 
-  const handleFile = useCallback((selectedFile: File) => {
-    setFile(selectedFile)
+  function onFile(f: File | null) {
+    setFile(f)
+    setRows([])
+    setMissing([])
     setParseError(null)
-    setImportResult(null)
-
-    Papa.parse(selectedFile, {
+    upload.reset()
+    if (!f) return
+    Papa.parse<Record<string, string>>(f, {
       header: true,
       skipEmptyLines: true,
-      transformHeader: (header: string) => header.trim().toLowerCase(),
-      complete: (results) => {
-        const headers = results.meta.fields ?? []
-        setDetectedColumns(headers)
-
-        const missingRequired = REQUIRED_COLUMNS.filter(
-          (col) => !headers.includes(col)
-        )
-        if (missingRequired.length > 0) {
-          setParseError(
-            `Missing required columns: ${missingRequired.join(", ")}`
-          )
-          setParsedRows([])
-          setAllRows([])
-          return
-        }
-
-        const rows = results.data as Record<string, string>[]
-        setAllRows(rows)
-        const validated = validateRows(rows)
-        setParsedRows(validated)
+      transformHeader: (h) => h.trim().toLowerCase(),
+      complete: (res) => {
+        const fields = res.meta.fields ?? []
+        setMissing(COLUMNS.filter((c) => !fields.includes(c)))
+        setRows(res.data.map((d, i) => ({ line: i + 2, data: d, problems: check(d) })))
       },
-      error: (error) => {
-        setParseError(`Failed to parse CSV: ${error.message}`)
-        setParsedRows([])
-        setAllRows([])
-      },
+      error: (err) => setParseError(err.message),
     })
-  }, [])
+  }
 
-  const handleDrop = useCallback(
-    (e: React.DragEvent) => {
-      e.preventDefault()
-      setIsDragging(false)
-      const droppedFile = e.dataTransfer.files[0]
-      if (droppedFile && droppedFile.name.endsWith(".csv")) {
-        handleFile(droppedFile)
-      } else {
-        setParseError("Please upload a .csv file")
-      }
-    },
-    [handleFile]
-  )
-
-  const handleFileInput = useCallback(
-    (e: React.ChangeEvent<HTMLInputElement>) => {
-      const selectedFile = e.target.files?.[0]
-      if (selectedFile) {
-        handleFile(selectedFile)
-      }
-    },
-    [handleFile]
-  )
-
-  const handleImport = useCallback(() => {
-    if (!file) return
-    const formData = new FormData()
-    formData.append("file", file)
-    importMutation.mutate(formData)
-  }, [file, importMutation])
-
-  const previewRows = parsedRows.slice(0, 10)
-  const errorCount = parsedRows.filter((r) => r.errors.length > 0).length
-  const hasErrors = errorCount > 0
+  const bad = rows.filter((r) => r.problems.length > 0)
 
   return (
-    <div className="space-y-6">
-      <div className="flex items-center gap-4">
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={() => router.push("/cards")}
-        >
-          <ArrowLeft className="mr-2 h-4 w-4" />
-          Cards
-        </Button>
-      </div>
-
-      <div>
-        <h1 className="text-3xl font-bold tracking-tight">Import Cards</h1>
-        <p className="text-muted-foreground mt-1">
-          Upload a CSV file to bulk import SIM cards
-        </p>
-      </div>
-
-      {!importResult && (
-        <>
-          <CardUI>
-            <CardHeader>
-              <CardTitle className="text-base">Upload CSV File</CardTitle>
-              <CardDescription>
-                Required columns: <code>iccid</code>, <code>imsi</code>,{" "}
-                <code>msisdn</code>, <code>profile_name</code>. Optional:{" "}
-                <code>enc_key</code>, <code>auth_key</code>.
-              </CardDescription>
-            </CardHeader>
-            <CardContent>
-              <div
-                className={`border-2 border-dashed rounded-lg p-12 text-center transition-colors ${
-                  isDragging
-                    ? "border-primary bg-primary/5"
-                    : "border-muted-foreground/25 hover:border-muted-foreground/50"
-                }`}
-                onDragOver={(e) => {
-                  e.preventDefault()
-                  setIsDragging(true)
-                }}
-                onDragLeave={() => setIsDragging(false)}
-                onDrop={handleDrop}
-                onClick={() => fileInputRef.current?.click()}
-                role="button"
-                tabIndex={0}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" || e.key === " ") {
-                    fileInputRef.current?.click()
-                  }
-                }}
-              >
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept=".csv"
-                  className="hidden"
-                  onChange={handleFileInput}
-                />
-                <div className="flex flex-col items-center gap-3">
-                  {file ? (
-                    <>
-                      <FileSpreadsheet className="h-10 w-10 text-primary" />
-                      <div>
-                        <p className="font-medium">{file.name}</p>
-                        <p className="text-sm text-muted-foreground">
-                          {(file.size / 1024).toFixed(1)} KB -{" "}
-                          {allRows.length} rows detected
-                        </p>
-                      </div>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          setFile(null)
-                          setParsedRows([])
-                          setAllRows([])
-                          setDetectedColumns([])
-                          setParseError(null)
-                          if (fileInputRef.current) {
-                            fileInputRef.current.value = ""
-                          }
-                        }}
-                      >
-                        Choose Different File
-                      </Button>
-                    </>
-                  ) : (
-                    <>
-                      <Upload className="h-10 w-10 text-muted-foreground" />
-                      <div>
-                        <p className="font-medium">
-                          Drop your CSV file here or click to browse
-                        </p>
-                        <p className="text-sm text-muted-foreground">
-                          Accepts .csv files
-                        </p>
-                      </div>
-                    </>
-                  )}
-                </div>
-              </div>
-            </CardContent>
-          </CardUI>
-
-          {parseError && (
-            <CardUI className="border-destructive">
-              <CardContent className="pt-6">
-                <div className="flex items-center gap-2 text-destructive">
-                  <XCircle className="h-5 w-5" />
-                  <span className="font-medium">{parseError}</span>
-                </div>
-              </CardContent>
-            </CardUI>
-          )}
-
-          {parsedRows.length > 0 && (
-            <>
-              <CardUI>
-                <CardHeader>
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <CardTitle className="text-base">
-                        Preview ({previewRows.length} of {parsedRows.length} rows)
-                      </CardTitle>
-                      <CardDescription>
-                        Detected columns:{" "}
-                        {detectedColumns.map((col) => (
-                          <Badge
-                            key={col}
-                            variant={
-                              ALL_COLUMNS.includes(col) ? "secondary" : "outline"
-                            }
-                            className="mr-1 text-xs"
-                          >
-                            {col}
-                          </Badge>
-                        ))}
-                      </CardDescription>
-                    </div>
-                    {hasErrors && (
-                      <div className="flex items-center gap-2 text-destructive">
-                        <AlertTriangle className="h-4 w-4" />
-                        <span className="text-sm font-medium">
-                          {errorCount} row{errorCount > 1 ? "s" : ""} with
-                          errors
-                        </span>
-                      </div>
-                    )}
-                  </div>
-                </CardHeader>
-                <CardContent>
-                  <div className="overflow-x-auto">
-                    <Table>
-                      <TableHeader>
-                        <TableRow>
-                          <TableHead className="w-12">#</TableHead>
-                          {ALL_COLUMNS.filter((col) =>
-                            detectedColumns.includes(col)
-                          ).map((col) => (
-                            <TableHead key={col}>{col}</TableHead>
-                          ))}
-                          <TableHead>Validation</TableHead>
-                        </TableRow>
-                      </TableHeader>
-                      <TableBody>
-                        {previewRows.map((row) => (
-                          <TableRow
-                            key={row.rowIndex}
-                            className={
-                              row.errors.length > 0
-                                ? "bg-destructive/5"
-                                : undefined
-                            }
-                          >
-                            <TableCell className="text-muted-foreground text-xs">
-                              {row.rowIndex}
-                            </TableCell>
-                            {ALL_COLUMNS.filter((col) =>
-                              detectedColumns.includes(col)
-                            ).map((col) => (
-                              <TableCell
-                                key={col}
-                                className="font-mono text-xs"
-                              >
-                                {row.data[col] || (
-                                  <span className="text-destructive">
-                                    missing
-                                  </span>
-                                )}
-                              </TableCell>
-                            ))}
-                            <TableCell>
-                              {row.errors.length === 0 ? (
-                                <CheckCircle2 className="h-4 w-4 text-green-600" />
-                              ) : (
-                                <div className="flex flex-col gap-0.5">
-                                  {row.errors.map((err, i) => (
-                                    <span
-                                      key={i}
-                                      className="text-xs text-destructive"
-                                    >
-                                      {err}
-                                    </span>
-                                  ))}
-                                </div>
-                              )}
-                            </TableCell>
-                          </TableRow>
-                        ))}
-                      </TableBody>
-                    </Table>
-                  </div>
-                </CardContent>
-              </CardUI>
-
-              <div className="flex items-center justify-between">
-                <div className="text-sm text-muted-foreground">
-                  {allRows.length} total rows, {errorCount} with validation
-                  errors
-                </div>
-                <Button
-                  onClick={handleImport}
-                  disabled={importMutation.isPending}
-                  size="lg"
-                >
-                  {importMutation.isPending ? (
-                    <>Importing...</>
-                  ) : (
-                    <>
-                      <Upload className="mr-2 h-4 w-4" />
-                      Import {allRows.length} Cards
-                    </>
-                  )}
-                </Button>
-              </div>
-
-              {importMutation.isPending && (
-                <CardUI>
-                  <CardContent className="pt-6">
-                    <div className="space-y-2">
-                      <div className="flex items-center justify-between text-sm">
-                        <span>Importing cards...</span>
-                        <span className="text-muted-foreground">
-                          Please wait
-                        </span>
-                      </div>
-                      <Progress className="h-2" />
-                    </div>
-                  </CardContent>
-                </CardUI>
-              )}
-            </>
-          )}
-        </>
-      )}
-
-      {importResult && (
-        <CardUI
-          className={
-            importResult.failed === 0 ? "border-green-600" : "border-yellow-500"
-          }
-        >
-          <CardHeader>
-            <CardTitle className="text-base flex items-center gap-2">
-              {importResult.failed === 0 ? (
-                <>
-                  <CheckCircle2 className="h-5 w-5 text-green-600" />
-                  Import Successful
-                </>
+    <div className="max-w-5xl space-y-6">
+      <PageHeader back={<BackLink href="/cards/">Cards</BackLink>} title="Import cards" description="Register many cards at once from a CSV file." />
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">CSV file</CardTitle>
+          <CardDescription>
+            A header line with the columns <code className="font-mono">{COLUMNS.join(",")}</code>. The profile is named, not its id. Keys are hex.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="space-y-1.5">
+            <Label htmlFor="csv">File</Label>
+            <input
+              id="csv"
+              type="file"
+              accept=".csv,text/csv"
+              className="block text-sm file:mr-3 file:rounded-md file:border file:bg-background file:px-3 file:py-1.5 file:text-sm"
+              onChange={(e) => onFile(e.target.files?.[0] ?? null)}
+            />
+          </div>
+          <ErrorBox error={parseError} />
+          {missing.length > 0 && <ErrorBox error={`The file lacks the column${missing.length > 1 ? "s" : ""}: ${missing.join(", ")}.`} />}
+          {rows.length > 0 && (
+            <p className="text-sm">
+              {rows.length} row{rows.length === 1 ? "" : "s"} read.{" "}
+              {bad.length > 0 ? (
+                <span className="text-destructive">
+                  {bad.length} with problems; the engine will skip or reject them.
+                </span>
               ) : (
-                <>
-                  <AlertTriangle className="h-5 w-5 text-yellow-500" />
-                  Import Completed with Errors
-                </>
+                "No problems found."
               )}
-            </CardTitle>
+            </p>
+          )}
+        </CardContent>
+      </Card>
+
+      {rows.length > 0 && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">Preview</CardTitle>
+            <CardDescription>
+              {bad.length > 0 ? `Rows with problems first, up to ${PREVIEW_ROWS}.` : `First ${Math.min(PREVIEW_ROWS, rows.length)} rows.`}
+            </CardDescription>
           </CardHeader>
-          <CardContent className="space-y-4">
-            <div className="grid grid-cols-2 gap-4">
-              <div className="rounded-lg border p-4 text-center">
-                <p className="text-2xl font-bold text-green-600">
-                  {importResult.imported}
-                </p>
-                <p className="text-sm text-muted-foreground">
-                  Successfully Imported
-                </p>
-              </div>
-              <div className="rounded-lg border p-4 text-center">
-                <p className="text-2xl font-bold text-destructive">
-                  {importResult.failed}
-                </p>
-                <p className="text-sm text-muted-foreground">Failed</p>
-              </div>
-            </div>
-            {importResult.errors.length > 0 && (
-              <div className="space-y-1">
-                <p className="text-sm font-medium">Errors:</p>
-                <div className="max-h-48 overflow-y-auto rounded border p-3 bg-muted/50">
-                  {importResult.errors.map((err, i) => (
-                    <p key={i} className="text-xs text-destructive font-mono">
-                      {err}
-                    </p>
+          <CardContent>
+            <div className="overflow-x-auto rounded-md border">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Line</TableHead>
+                    <TableHead>ICCID</TableHead>
+                    <TableHead>IMSI</TableHead>
+                    <TableHead>MSISDN</TableHead>
+                    <TableHead>Profile</TableHead>
+                    <TableHead>Problems</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {[...bad, ...rows.filter((r) => r.problems.length === 0)].slice(0, PREVIEW_ROWS).map((r) => (
+                    <TableRow key={r.line}>
+                      <TableCell className="tabular-nums">{r.line}</TableCell>
+                      <TableCell className="font-mono text-xs">{r.data.iccid}</TableCell>
+                      <TableCell className="font-mono text-xs">{r.data.imsi}</TableCell>
+                      <TableCell className="font-mono text-xs">{r.data.msisdn}</TableCell>
+                      <TableCell className="text-sm">{r.data.profile_name}</TableCell>
+                      <TableCell className="text-xs text-destructive">{r.problems.join(" ")}</TableCell>
+                    </TableRow>
                   ))}
-                </div>
-              </div>
-            )}
-            <div className="flex items-center gap-2">
-              <Button onClick={() => router.push("/cards")}>
-                View Card Inventory
-              </Button>
-              <Button
-                variant="outline"
-                onClick={() => {
-                  setFile(null)
-                  setParsedRows([])
-                  setAllRows([])
-                  setDetectedColumns([])
-                  setParseError(null)
-                  setImportResult(null)
-                  if (fileInputRef.current) {
-                    fileInputRef.current.value = ""
-                  }
-                }}
-              >
-                Import Another File
-              </Button>
+                </TableBody>
+              </Table>
             </div>
           </CardContent>
-        </CardUI>
+        </Card>
+      )}
+
+      <ErrorBox error={upload.error} />
+      {upload.data && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">Result</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <DefinitionList
+              items={[
+                ["Registered", upload.data.created],
+                ["Skipped (already known)", upload.data.skipped],
+                ["Rejected", upload.data.errors],
+              ]}
+            />
+            {(upload.data.details?.length ?? 0) > 0 && (
+              <ul className="max-h-60 list-disc overflow-auto pl-5 text-sm text-destructive">
+                {upload.data.details!.map((d, i) => (
+                  <li key={i}>{d}</li>
+                ))}
+              </ul>
+            )}
+            <Link href="/cards/" className="text-sm text-primary hover:underline">
+              Back to the cards
+            </Link>
+          </CardContent>
+        </Card>
+      )}
+
+      {file && !upload.data && (
+        <div className="flex items-center gap-3">
+          <Button onClick={() => upload.mutate(file)} disabled={upload.isPending || missing.length > 0 || rows.length === 0}>
+            {upload.isPending ? "Importing" : `Import ${rows.length} card${rows.length === 1 ? "" : "s"}`}
+          </Button>
+          {missing.length > 0 && <Notice className="py-2">Fix the columns first.</Notice>}
+        </div>
       )}
     </div>
+  )
+}
+
+export default function ImportPage() {
+  return (
+    <RequireScope scope="operate">
+      <ImportCards />
+    </RequireScope>
   )
 }
