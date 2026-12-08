@@ -179,10 +179,8 @@ func testFiles(t testing.TB) map[string]string {
 	return files
 }
 
-func TestWriteTestdata(t *testing.T) {
-	if !*update {
-		t.Skip("run with -update to rewrite testdata/")
-	}
+// writeTestdata rewrites testdata/ (go test -update).
+func writeTestdata(t *testing.T) {
 	for name, content := range testFiles(t) {
 		if err := os.WriteFile(filepath.Join("testdata", name), []byte(content), 0o644); err != nil {
 			t.Fatal(err)
@@ -191,7 +189,12 @@ func TestWriteTestdata(t *testing.T) {
 }
 
 // TestTestdataCurrent keeps the checked-in files in step with the generator.
+// TestTestdataCurrent checks that testdata/ is what testFiles generates;
+// with -update it rewrites it first.
 func TestTestdataCurrent(t *testing.T) {
+	if *update {
+		writeTestdata(t)
+	}
 	for name, want := range testFiles(t) {
 		got, err := os.ReadFile(filepath.Join("testdata", name))
 		if err != nil {
