@@ -1,175 +1,211 @@
 package gsm0348
 
 import (
-	"crypto/cipher"
-	"crypto/des"
+	"bytes"
+	"context"
+	"errors"
 	"fmt"
 )
 
-// ParseResponsePacket parses a raw GSM 03.48 response packet and returns the
-// decoded fields. If PoRCiphered is set in the security profile, the data
-// portion is decrypted using the provided cipherKey.
-//
-// Response packet structure:
-//
-//	RPL(2) + RHL(1) + TAR(3) + CNTR(5) + PCNTR(1) + StatusCode(1) + Signature(variable) + Data(variable)
-func (sp *SecurityProfile) ParseResponsePacket(raw []byte, cipherKey, signKey []byte) (*ResponsePacket, error) {
-	if len(raw) < 2 {
-		return nil, fmt.Errorf("gsm0348: response packet too short for RPL")
+// IEI values of the SMS user data header (TS 23.040 9.2.3.24).
+const (
+	IEICommandPacket  = 0x70 // CPI, command packet
+	IEIResponsePacket = 0x71 // RPI, response packet
+)
+
+// SplitResponseUD separates a PoR's SMS user data into its user data header
+// and the response packet. If ud does not start with a UDH containing the
+// response packet identifier (IEI 0x71), udh is nil and packet is ud (a
+// response packet whose UDH was already removed upstream).
+func SplitResponseUD(ud []byte) (udh, packet []byte) {
+	if len(ud) < 3 {
+		return nil, ud
 	}
-
-	// RPL: 2 bytes, total length of everything after RPL.
-	rpl := int(raw[0])<<8 | int(raw[1])
-	if len(raw) < 2+rpl {
-		return nil, fmt.Errorf("gsm0348: response packet truncated: RPL=%d but only %d bytes remain", rpl, len(raw)-2)
+	udhl := int(ud[0])
+	if udhl < 2 || 1+udhl > len(ud) {
+		return nil, ud
 	}
-
-	pos := 2
-
-	// RHL: 1 byte, response header length (excludes RHL byte itself).
-	if pos >= len(raw) {
-		return nil, fmt.Errorf("gsm0348: response packet too short for RHL")
-	}
-	rhl := int(raw[pos])
-	pos++
-
-	headerStart := pos
-
-	// TAR: 3 bytes.
-	if pos+3 > len(raw) {
-		return nil, fmt.Errorf("gsm0348: response packet too short for TAR")
-	}
-	var tar [3]byte
-	copy(tar[:], raw[pos:pos+3])
-	pos += 3
-
-	// CNTR: 5 bytes.
-	if pos+5 > len(raw) {
-		return nil, fmt.Errorf("gsm0348: response packet too short for CNTR")
-	}
-	var counter [5]byte
-	copy(counter[:], raw[pos:pos+5])
-	pos += 5
-
-	// PCNTR: 1 byte.
-	if pos >= len(raw) {
-		return nil, fmt.Errorf("gsm0348: response packet too short for PCNTR")
-	}
-	pcntr := raw[pos]
-	pos++
-
-	// StatusCode: 1 byte.
-	if pos >= len(raw) {
-		return nil, fmt.Errorf("gsm0348: response packet too short for StatusCode")
-	}
-	statusCode := raw[pos]
-	pos++
-
-	// Signature: variable length, determined from RHL.
-	// RHL covers: TAR(3) + CNTR(5) + PCNTR(1) + StatusCode(1) + Signature(sigLen)
-	// So sigLen = RHL - 10
-	sigLen := rhl - 10
-	if sigLen < 0 {
-		sigLen = 0
-	}
-
-	var signature []byte
-	if sigLen > 0 {
-		if pos+sigLen > len(raw) {
-			return nil, fmt.Errorf("gsm0348: response packet too short for signature")
+	for i := 1; i+1 < 1+udhl; {
+		iei, l := ud[i], int(ud[i+1])
+		if i+2+l > 1+udhl {
+			return nil, ud
 		}
-		signature = make([]byte, sigLen)
-		copy(signature, raw[pos:pos+sigLen])
-		pos += sigLen
-	}
-
-	_ = headerStart // consumed for clarity
-
-	// Data: everything remaining after the header.
-	dataEnd := 2 + rpl
-	var data []byte
-	if pos < dataEnd {
-		data = make([]byte, dataEnd-pos)
-		copy(data, raw[pos:dataEnd])
-	}
-
-	// Decrypt if PoRCiphered is set.
-	if sp.PoRCiphered && len(data) > 0 {
-		decrypted, err := decryptData(sp.KIcMode, cipherKey, data)
-		if err != nil {
-			return nil, fmt.Errorf("gsm0348: decrypt response data: %w", err)
+		if iei == IEIResponsePacket {
+			return ud[:1+udhl], ud[1+udhl:]
 		}
-		data = decrypted
+		i += 2 + l
 	}
-
-	// Remove PCNTR padding bytes from end of data.
-	if int(pcntr) > 0 && len(data) >= int(pcntr) {
-		data = data[:len(data)-int(pcntr)]
-	}
-
-	return &ResponsePacket{
-		TAR:        tar,
-		Counter:    counter,
-		PCNTR:      pcntr,
-		StatusCode: statusCode,
-		Signature:  signature,
-		Data:       data,
-	}, nil
+	return nil, ud
 }
 
-// ParseResponsePacketWithProvider parses a response packet when using a CryptoProvider.
-// If PoRCiphered is set, returns an error since HSM-based response decryption is not yet supported.
-// For non-ciphered responses (the common case), this works identically to ParseResponsePacket.
-func (sp *SecurityProfile) ParseResponsePacketWithProvider(raw []byte, cardID string, provider CryptoProvider) (*ResponsePacket, error) {
+// ParseResponsePacket parses a response packet (TS 102 225 5.2, TS 31.115
+// 4.4). ud is the SMS user data, with or without its UDH:
+//
+//	[UDH 02 71 00] RPL(2) RHL(1) TAR(3) | CNTR(5) PCNTR(1) RSC(1) RC/CC/DS data padding
+//
+// When PoRCiphered is set everything after TAR is deciphered with cipherKey.
+// When PoRCertMode is RC or CC it is verified; the RC/CC covers UDHL, IEIa,
+// IEIDLa, RPL, RHL, TAR, CNTR, PCNTR, RSC, the data and the padding.
+//
+// Some cards cannot secure the PoR of a command they rejected. If the secured
+// parse fails but the packet parses as an unsecured PoR with an error status,
+// that is returned with Authenticated=false.
+func (sp *SecurityProfile) ParseResponsePacket(ud []byte, cipherKey, signKey []byte) (*ResponsePacket, error) {
+	return sp.parseResponse(ud, func(data []byte) ([]byte, error) {
+		return cbcDecrypt(sp.KIcAlgo, sp.KIcMode, cipherKey, data)
+	}, func(data []byte) ([]byte, error) {
+		return computeMAC(sp.KIDAlgo, sp.KIDMode, signKey, data)
+	})
+}
+
+// ParseResponsePacketWithProvider parses a response packet using a
+// CryptoProvider for CC verification. Deciphering a ciphered PoR needs a
+// decrypt operation the provider interface does not offer yet.
+func (sp *SecurityProfile) ParseResponsePacketWithProvider(ud []byte, cardID string, provider CryptoProvider) (*ResponsePacket, error) {
+	decrypt := func([]byte) ([]byte, error) {
+		return nil, errors.New("gsm0348: ciphered PoR needs a decrypting CryptoProvider")
+	}
+	mac := func(data []byte) ([]byte, error) {
+		return provider.ComputeMAC(context.Background(), cardID,
+			algoName(sp.KIDAlgo, sp.KIDMode), macModeName(sp.KIDAlgo, sp.KIDMode), data)
+	}
+	return sp.parseResponse(ud, decrypt, mac)
+}
+
+func (sp *SecurityProfile) parseResponse(ud []byte, decrypt, mac func([]byte) ([]byte, error)) (*ResponsePacket, error) {
+	udh, pkt := SplitResponseUD(ud)
+	if len(pkt) < 6 {
+		return nil, fmt.Errorf("gsm0348: response packet too short (%d)", len(pkt))
+	}
+	rpl := int(pkt[0])<<8 | int(pkt[1])
+	if len(pkt) < 2+rpl {
+		return nil, fmt.Errorf("gsm0348: response packet truncated: RPL=%d but %d bytes follow", rpl, len(pkt)-2)
+	}
+	pkt = pkt[:2+rpl]
+	rhl := int(pkt[2])
+	if rhl < 10 {
+		return nil, fmt.Errorf("gsm0348: RHL %d shorter than the fixed header", rhl)
+	}
+
+	resp, err := sp.parseSecured(udh, pkt, rhl, decrypt, mac)
+	if err == nil {
+		return resp, nil
+	}
+	if sp.PoRCiphered || sp.PoRCertMode != CertNone {
+		if plain, perr := parsePlain(pkt, rhl); perr == nil && plain.StatusCode != RespOK && plain.StatusCode <= RespMoreTimeNeeded {
+			return plain, nil
+		}
+	}
+	return nil, err
+}
+
+func (sp *SecurityProfile) parseSecured(udh, pkt []byte, rhl int, decrypt, mac func([]byte) ([]byte, error)) (*ResponsePacket, error) {
+	clear := pkt[:6] // RPL RHL TAR
+	rest := pkt[6:]
 	if sp.PoRCiphered {
-		return nil, fmt.Errorf("gsm0348: response decryption with CryptoProvider not yet supported; use ParseResponsePacket with raw keys")
+		var err error
+		rest, err = decrypt(rest)
+		if err != nil {
+			return nil, fmt.Errorf("gsm0348: decipher PoR: %w", err)
+		}
 	}
-	// When PoR is not ciphered, no keys are needed for parsing.
-	return sp.ParseResponsePacket(raw, nil, nil)
-}
-
-// decryptData decrypts data using the specified cipher mode with an all-zero IV.
-// For 3DES-2-key, the 16-byte key is expanded to 24 bytes (K1|K2|K1).
-func decryptData(mode CipherMode, key []byte, data []byte) ([]byte, error) {
-	var block cipher.Block
-	var err error
-
-	switch mode {
-	case CipherDES_CBC:
-		if len(key) < 8 {
-			return nil, fmt.Errorf("gsm0348: DES key must be at least 8 bytes")
-		}
-		block, err = des.NewCipher(key[:8])
-	case Cipher3DES_CBC_2Keys:
-		if len(key) < 16 {
-			return nil, fmt.Errorf("gsm0348: 3DES-2-key requires 16-byte key, got %d", len(key))
-		}
-		expandedKey := make([]byte, 24)
-		copy(expandedKey[:16], key[:16])
-		copy(expandedKey[16:], key[:8])
-		block, err = des.NewTripleDESCipher(expandedKey)
-	case Cipher3DES_CBC_3Keys:
-		if len(key) < 24 {
-			return nil, fmt.Errorf("gsm0348: 3DES-3-key requires 24-byte key, got %d", len(key))
-		}
-		block, err = des.NewTripleDESCipher(key[:24])
-	default:
-		return nil, fmt.Errorf("gsm0348: unsupported decryption cipher mode: %d", mode)
-	}
-
+	resp, err := splitResponse(clear, rest, rhl)
 	if err != nil {
 		return nil, err
 	}
 
-	blockSize := block.BlockSize()
-	if len(data)%blockSize != 0 {
-		return nil, fmt.Errorf("gsm0348: encrypted data length %d is not a multiple of block size %d", len(data), blockSize)
+	sigLen := rhl - 10
+	switch sp.PoRCertMode {
+	case CertNone:
+		if sigLen != 0 {
+			return nil, fmt.Errorf("gsm0348: PoR carries a %d-byte RC/CC/DS but none was requested", sigLen)
+		}
+	case CertRC, CertCC:
+		in := make([]byte, 0, 3+len(clear)+len(rest))
+		if len(udh) == 3 {
+			in = append(in, udh...)
+		} else {
+			in = append(in, 0x02, IEIResponsePacket, 0x00)
+		}
+		in = append(in, clear...)
+		in = append(in, rest[:7]...)        // CNTR PCNTR RSC
+		in = append(in, rest[7+sigLen:]...) // data + padding
+		var want []byte
+		if sp.PoRCertMode == CertRC {
+			want = computeRC(in)
+		} else {
+			full, err := mac(in)
+			if err != nil {
+				return nil, fmt.Errorf("gsm0348: compute PoR CC: %w", err)
+			}
+			want = full
+		}
+		if sigLen == 0 || sigLen > len(want) || !bytes.Equal(resp.Signature, want[:sigLen]) {
+			return nil, fmt.Errorf("gsm0348: PoR RC/CC mismatch")
+		}
+	default:
+		return nil, fmt.Errorf("gsm0348: PoR DS is not implemented")
 	}
+	resp.Authenticated = true
+	return resp, nil
+}
 
-	iv := make([]byte, blockSize)
-	cbc := cipher.NewCBCDecrypter(block, iv)
+func parsePlain(pkt []byte, rhl int) (*ResponsePacket, error) {
+	return splitResponse(pkt[:6], pkt[6:], rhl)
+}
 
-	decrypted := make([]byte, len(data))
-	cbc.CryptBlocks(decrypted, data)
-	return decrypted, nil
+// splitResponse decodes CNTR PCNTR RSC RC/CC/DS data from rest (after TAR).
+func splitResponse(clear, rest []byte, rhl int) (*ResponsePacket, error) {
+	sigLen := rhl - 10
+	if len(rest) < 7+sigLen {
+		return nil, fmt.Errorf("gsm0348: response header truncated")
+	}
+	r := &ResponsePacket{PCNTR: rest[5], StatusCode: rest[6]}
+	copy(r.TAR[:], clear[3:6])
+	copy(r.Counter[:], rest[:5])
+	r.Signature = append([]byte(nil), rest[7:7+sigLen]...)
+	data := rest[7+sigLen:]
+	if int(r.PCNTR) > len(data) {
+		return nil, fmt.Errorf("gsm0348: PCNTR %d exceeds the %d data bytes", r.PCNTR, len(data))
+	}
+	data = data[:len(data)-int(r.PCNTR)]
+	if len(data) > 0 {
+		r.Data = append([]byte(nil), data...)
+	}
+	if r.StatusCode == RespOK && len(r.Data) > 0 {
+		if c, err := ParseCompactResponse(r.Data); err == nil {
+			r.Remote = c
+		}
+	}
+	return r, nil
+}
+
+// CompactResponse is a TS 102 226 5.1.2 compact remote response: the number
+// of executed commands, the last command's status word and response data.
+type CompactResponse struct {
+	Executed int
+	LastSW   uint16
+	LastData []byte
+}
+
+// ParseCompactResponse decodes "number of commands, SW1 SW2, data".
+func ParseCompactResponse(data []byte) (*CompactResponse, error) {
+	if len(data) < 3 {
+		return nil, fmt.Errorf("gsm0348: compact response too short (%d)", len(data))
+	}
+	c := &CompactResponse{
+		Executed: int(data[0]),
+		LastSW:   uint16(data[1])<<8 | uint16(data[2]),
+	}
+	if len(data) > 3 {
+		c.LastData = append([]byte(nil), data[3:]...)
+	}
+	return c, nil
+}
+
+// Success reports whether the last executed command completed normally
+// (SW 90 00, or 91 xx: normal ending with a pending proactive command).
+func (c *CompactResponse) Success() bool {
+	sw1 := byte(c.LastSW >> 8)
+	return sw1 == 0x90 || sw1 == 0x91
 }
