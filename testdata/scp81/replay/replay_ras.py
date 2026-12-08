@@ -21,7 +21,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--listen", default="127.0.10.62:8443", help="host:port to listen on")
     ap.add_argument("--scenario", help="group:name, e.g. g4:amdB_a1_nominal")
-    ap.add_argument("--psk", action="append", default=[], help="identity=hexkey (repeatable; identity may be @file)")
+    ap.add_argument("--psk", action="append", default=[], help="identity=hexkey (repeatable). identity: text, hex:<octets> for opaque identities, or @file")
     ap.add_argument("--lab", action="store_true", help="add the lab identity/PSK from g1_trigger.json")
     ap.add_argument("--hint", default=None, help="PSK identity hint to send (default: none)")
     ap.add_argument("--suites", default=R.SUITES)
@@ -45,16 +45,20 @@ def main():
     table = R.parse_psk_args(a.psk)
     if a.lab:
         i, k = R.lab_psk(a.vectors)
-        table[i] = k
+        table[i.encode("utf-8")] = k
     if not table:
         ap.error("give --psk identity=hex or --lab")
-    ctx = R.server_context(table, a.hint, a.suites, T)
+    for ident in table:
+        try:
+            R.python_ssl_identity(ident)
+        except ValueError as e:
+            T.log("warn", "identity %s... unreachable: %s" % (ident[:8].hex().upper(), e))
     host, port = R.hostport(a.listen)
     ls = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     ls.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     ls.bind((host, port))
     ls.listen(4)
-    T.log("info", "listening", addr="%s:%d" % (host, port), scenario=a.scenario, identities=sorted(table))
+    T.log("info", "listening", addr="%s:%d" % (host, port), scenario=a.scenario, identities=[i.hex().upper() for i in sorted(table)])
     shape = a.body == "shape" or (a.body == "auto" and sc.get("card_dependent_body"))
     tests_ras_only = sc.get("tests") == "ras"
     conn = None
@@ -64,6 +68,8 @@ def main():
         ls.settimeout(a.accept_timeout)
         s, addr = ls.accept()
         T.log("tcp", "accepted", peer="%s:%d" % addr)
+        # a fresh context per connection: no session cache, so no TLS session resumption (SGP.02 2.4.4.1)
+        ctx = R.server_context(table, a.hint, a.suites, T)
         try:
             c = ctx.wrap_socket(s, server_side=True)
         except (ssl.SSLError, OSError) as e:
@@ -147,7 +153,7 @@ def main():
                 else:
                     T.fail("step %d: card did not close the session (sent %s)" % (n, peer.buf.hex().upper()))
                 if conn is not None:
-                    conn.close()
+                    R.tls_close(conn)
                 conn = peer = None
             elif who == "card" and kind == "either":
                 closed = peer.wait_close(a.timeout)
@@ -167,6 +173,8 @@ def main():
     except (EOFError, OSError, ssl.SSLError, ValueError) as e:
         T.fail("aborted: %s" % e)
     finally:
+        if conn is not None:
+            R.tls_close(conn)
         ls.close()
     return finish(T)
 

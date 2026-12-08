@@ -40,14 +40,34 @@ def list_scenarios(vectors_dir):
     return out
 
 
+def identity_bytes(spec):
+    """An identity argument -> the octets sent in ClientKeyExchange.
+    'hex:<hex>' = opaque octets; '@file' = the file's bytes (trailing newline stripped); else the text in UTF-8."""
+    if spec.startswith("hex:"):
+        return bytes.fromhex(spec[4:])
+    if spec.startswith("@"):
+        return open(spec[1:], "rb").read().rstrip(b"\r\n")
+    return spec.encode("utf-8")
+
+
+def python_ssl_identity(ident):
+    """CPython's ssl module passes PSK identities as str: it decodes them as strict UTF-8 and cannot
+    carry octet 00 (OpenSSL C string).  Returns the str form, or raises ValueError for octets it cannot carry."""
+    if b"\x00" in ident:
+        raise ValueError("identity contains octet 00: not possible with OpenSSL-based TLS stacks")
+    try:
+        return ident.decode("utf-8")
+    except UnicodeDecodeError:
+        raise ValueError("identity is not valid UTF-8: Python's ssl module cannot send or receive it "
+                         "(use gnutls-serv --pskpasswd with a '#hex' user name, or openssl s_client)")
+
+
 def parse_psk_args(items):
-    """['identity=hex', ...] -> {identity: bytes}.  Identity may also be given as @file."""
+    """['identity=hex', 'hex:<identity hex>=hex', '@file=hex', ...] -> {identity octets: key}."""
     table = {}
     for it in items or []:
         ident, _, key = it.rpartition("=")
-        if ident.startswith("@"):
-            ident = open(ident[1:]).read().strip()
-        table[ident] = bytes.fromhex(key)
+        table[identity_bytes(ident)] = bytes.fromhex(key)
     return table
 
 
@@ -60,15 +80,19 @@ def server_context(psk_table, hint=None, suites=SUITES, transcript=None):
     ctx.options |= ssl.OP_NO_TICKET
 
     def cb(identity):
-        key = psk_table.get(identity)
+        raw = (identity or "").encode("utf-8")
+        key = psk_table.get(raw)
         if transcript:
-            transcript.log("tls", "psk_identity", identity=identity, known=key is not None)
+            transcript.log("tls", "psk_identity", identity_hex=raw.hex().upper(), length=len(raw), known=key is not None)
         return key if key is not None else b""      # empty -> handshake fails (unknown identity)
     ctx.set_psk_server_callback(cb, identity_hint=hint)
     return ctx
 
 
 def client_context(identity, psk, suites=SUITES, transcript=None):
+    """identity: octets (or str); must be UTF-8 without 00 for Python's ssl module."""
+    if isinstance(identity, bytes):
+        identity = python_ssl_identity(identity)
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE
@@ -316,6 +340,19 @@ def lab_psk(vectors_dir):
     with open(os.path.join(vectors_dir, "g1_trigger.json")) as f:
         lab = json.load(f)["lab"]
     return lab["psk_identity"], bytes.fromhex(lab["scp81_keyset"]["psk"])
+
+
+def tls_close(conn):
+    """Orderly end: send close_notify (answering the peer's), then close the socket."""
+    try:
+        conn.settimeout(1.0)
+        conn.unwrap()
+    except (OSError, ssl.SSLError, ValueError):
+        pass
+    try:
+        conn.close()
+    except OSError:
+        pass
 
 
 def hard_close(sock):

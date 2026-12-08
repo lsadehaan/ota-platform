@@ -415,6 +415,13 @@ def g8():
         {"name": "tls_session_resumption_offer", "source": "SGP.11 Annex H (ClientHello session id length 00) / RFC 5246 7.4.1.2",
          "expect": "the card's ClientHello carries an empty session_id and no session_ticket; if a client offers a session the RAS performs a full handshake",
          "pcap": "pcap/g8_resumption_attempt.pcapng"},
+        {"name": "tls_unknown_opaque_identity_binary", "source": "RFC 4279 2 (identity is opaque<0..2^16-1>)",
+         "expect": "server holding a 74-octet binary identity rejects the same identity with its last octet changed; "
+                   "GnuTLS answers bad_record_mac (20) rather than unknown_psk_identity (it hides which identities exist)",
+         "pcap": "pcap/g8_opaque74_binary_unknown_gnutls.pcapng"},
+        {"name": "tls_unknown_opaque_identity_length", "source": "RFC 4279 2",
+         "expect": "server holding a 128-octet identity rejects a 74-octet one (no prefix matching): alert unknown_psk_identity (115)",
+         "pcap": "pcap/g8_opaque128_text_unknown_py313.pcapng"},
     ]
     return doc("G8", "Negative cases", [
         "GP Amendment B v1.1.1 3.4.2, 3.5", "ETSI TS 102 226 V17.0.0 5.2", "SGP.11 v4.2.2 Annex H",
