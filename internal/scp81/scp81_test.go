@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest"
 	"gorm.io/gorm"
 
 	"ota-platform/internal/keystore"
@@ -97,6 +98,13 @@ var cardSeq int
 
 func newEnv(t *testing.T, plan *Plan) *env {
 	t.Helper()
+	return newEnvEID(t, plan, fmt.Sprintf("8999901000000000000%013d", time.Now().UnixNano()%1e13))
+}
+
+// newEnvEID: a card with SGP.02 identity for eid, key set 40, a running
+// campaign with plan, and the manager serving its sockets.
+func newEnvEID(t *testing.T, plan *Plan, eid string) *env {
+	t.Helper()
 	db := testdb.DB(t)
 	dir, err := os.MkdirTemp("", "scp81")
 	if err != nil {
@@ -116,10 +124,9 @@ func newEnv(t *testing.T, plan *Plan) *env {
 	cfg := &Config{SocketDir: dir, SidecarUID: -1, AdminPath: "/scp81/admin", BearerType: 3, BufferSize: 1400,
 		SessionTimeout: 30 * time.Second, ResumeWindow: time.Second, MaxSessions: 8, SendAgentID: true}
 	ks := keystore.NewStore(db, testWrapper(t), nil)
-	m := NewManager(cfg, db, ks, keystore.NewSoftwarePSKStore(keystore.Config{}, ks, zap.NewNop()), ev, zap.NewNop())
+	m := NewManager(cfg, db, ks, keystore.NewSoftwarePSKStore(keystore.Config{}, ks, zap.NewNop()), ev, testLogger(t))
 	st := m.Store()
 	ctx := context.Background()
-	eid := fmt.Sprintf("8999901000000000000%013d", time.Now().UnixNano()%1e13)
 	must(t, st.PutCardSettings(ctx, cardID, CardSettings{SDAID: labISD, EID: eid, IdentityFormat: "sgp02", KVN: 0x40, PSKKID: 1}))
 	must(t, st.PutKeyset(ctx, cardID, 0x40, "active", labKeyset(labPSK40, labDEK40)))
 	runCtx, cancel := context.WithCancel(context.Background())
@@ -488,6 +495,22 @@ func TestProtocolHeaderRequired(t *testing.T) {
 	}
 }
 
+// A URI outside the admin path is a 400 (and the connection closes), with or
+// without a waiting session.
+func TestUnknownURIRejected(t *testing.T) {
+	e := newEnv(t, twoStepPlan(t))
+	for _, armed := range []bool{false, true} {
+		if armed {
+			e.trigger("00000000-0000-0000-0000-0000000000a1")
+		}
+		tk, _ := e.handshake(e.identity(0x40))
+		r := e.connect(tk).mustPost("/unexpected", nil, nil)
+		if r.status != 400 || !r.close {
+			t.Fatalf("armed %v: %d close %v", armed, r.status, r.close)
+		}
+	}
+}
+
 func TestNoPendingSessionEnds(t *testing.T) {
 	e := newEnv(t, twoStepPlan(t))
 	tk, _ := e.handshake(e.identity(0x40))
@@ -681,4 +704,12 @@ func testWrapper(t *testing.T) *keystore.SoftwareWrapper {
 	w, err := keystore.NewSoftwareWrapper(k)
 	must(t, err)
 	return w
+}
+
+// testLogger logs to the test with SCP81_TEST_LOG=1, else nowhere.
+func testLogger(t *testing.T) *zap.Logger {
+	if os.Getenv("SCP81_TEST_LOG") == "" {
+		return zap.NewNop()
+	}
+	return zaptest.NewLogger(t)
 }
