@@ -21,7 +21,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--connect", default="127.0.10.62:8443", help="RAS host:port")
     ap.add_argument("--scenario", help="group:name")
-    ap.add_argument("--identity", help="PSK identity (string sent in ClientKeyExchange)")
+    ap.add_argument("--identity", help="PSK identity sent in ClientKeyExchange: text, hex:<octets> (opaque) or @file")
     ap.add_argument("--psk", help="PSK in hex")
     ap.add_argument("--lab", action="store_true", help="use the lab identity/PSK from g1_trigger.json")
     ap.add_argument("--suites", default=R.SUITES)
@@ -42,9 +42,14 @@ def main():
         ap.error("give --identity and --psk, or --lab")
     sc = R.load_scenario(a.vectors, a.scenario)
     T = R.Transcript(a.transcript, a.quiet)
-    ctx = R.client_context(a.identity, bytes.fromhex(a.psk), a.suites, T)
+    try:
+        ident = R.identity_bytes(a.identity)
+        R.python_ssl_identity(ident)
+    except ValueError as e:
+        ap.error(str(e))
+    ctx = R.client_context(ident, bytes.fromhex(a.psk), a.suites, T)
     host, port = R.hostport(a.connect)
-    T.log("info", "start", ras="%s:%d" % (host, port), scenario=a.scenario, identity=a.identity)
+    T.log("info", "start", ras="%s:%d" % (host, port), scenario=a.scenario, identity_hex=ident.hex().upper())
     conn = peer = None
     first = [True]
 

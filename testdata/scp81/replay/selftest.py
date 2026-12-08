@@ -49,6 +49,25 @@ def main():
         if not ok:
             sys.stdout.write(ras.stderr.read().decode()[-2000:] if ras.stderr else "")
             sys.stdout.write(cl.stderr.decode()[-2000:])
+    # opaque operator-style identities (synthetic printable octets, 74 and 128 long) given as hex:
+    if not a.only:
+        for i, n in enumerate((74, 128)):
+            oid = "hex:" + bytes(0x21 + (k * 37 + n) % 94 for k in range(n)).hex()
+            addr = "127.0.0.1:%d" % (a.port + 70 + i)
+            ras = subprocess.Popen([py, os.path.join(HERE, "replay_ras.py"), "--listen", addr, "--scenario", "g4:amdB_a1_nominal",
+                                    "--psk", "%s=%s" % (oid, key.hex()), "--quiet", "--timeout", "5",
+                                    "--vectors", a.vectors], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            cl = subprocess.run([py, os.path.join(HERE, "replay_client.py"), "--connect", addr, "--scenario", "g4:amdB_a1_nominal",
+                                 "--identity", oid, "--psk", key.hex(), "--quiet", "--timeout", "5", "--exact",
+                                 "--vectors", a.vectors], capture_output=True)
+            try:
+                ras.wait(30)
+            except subprocess.TimeoutExpired:
+                ras.kill()
+            ok = ras.returncode == 0 and cl.returncode == 0
+            results.append(("opaque %d-octet identity" % n, (ras.returncode, cl.returncode), ok))
+            print("%-55s ras=%s client=%s %s" % ("opaque %d-octet identity (g4:amdB_a1_nominal)" % n, ras.returncode,
+                                                 cl.returncode, "PASS" if ok else "FAIL"))
     # negative controls: the tools must detect a mismatching peer
     neg = [("wrong scenario on the card side", "g4:amdB_a1_nominal", "g4:intermediate_204_next_uri", ident, key.hex()),
            ("unknown PSK identity", "g4:amdB_a1_nominal", "g4:amdB_a1_nominal", "unknown-identity", key.hex()),
