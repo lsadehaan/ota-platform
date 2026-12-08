@@ -342,14 +342,14 @@ func (a *API) CreateCampaign(c *gin.Context) {
 		Name:         req.Name,
 		CampaignType: req.CampaignType,
 		Status:       "pending",
-		MaxRetries:   3,
+		MaxAttempts:  3,
 	}
 	if req.MaxRetries != nil {
 		if *req.MaxRetries < 0 {
 			errorResponse(c, http.StatusBadRequest, "max_retries must be >= 0")
 			return
 		}
-		campaign.MaxRetries = *req.MaxRetries
+		campaign.MaxAttempts = *req.MaxRetries
 	}
 
 	if req.ThrottleSMSPerSec > 0 {
@@ -725,7 +725,7 @@ func (a *API) GetCampaign(c *gin.Context) {
 		"cap_file_id":       campaign.CAPFileID,
 		"script_id":         campaign.ScriptID,
 		"scheduled_at":      campaign.ScheduledAt,
-		"max_retries":       campaign.MaxRetries,
+		"max_retries":       campaign.MaxAttempts,
 		"started_at":        campaign.StartedAt,
 		"completed_at":      campaign.CompletedAt,
 		"created_at":        campaign.CreatedAt,
