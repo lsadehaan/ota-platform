@@ -231,7 +231,7 @@ func (p *BatchPreloader) preloadCounters(ctx context.Context, cardIDs []string, 
 		values[key] = r.StartValue
 	}
 	if len(values) > 0 {
-		p.counterStore.PreloadCounters(values)
+		p.counterStore.PreloadCounters(values, int64(stepsPerCard))
 	}
 
 	p.logger.Debug("preloaded counters",
