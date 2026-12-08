@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"gorm.io/gorm"
 )
@@ -14,6 +16,35 @@ import (
 // reserved values are start+1 .. start+n.
 type CounterAllocator func(ctx context.Context, cardID, applicationID string, n int64) (start int64, err error)
 
+// counterFloorUnix makes every allocated counter at least the current unix
+// time (ENGINE_COUNTER_FLOOR=unix_time). For cards that other tools also send
+// to with time-based counters (e.g. lab test tools): the card accepts a
+// command only when its counter is higher than the last one it processed,
+// whoever sent that one.
+var counterFloorUnix atomic.Bool
+
+// SetCounterFloor selects the lower bound for new counter values: "" or
+// "none" (counters only move up from the stored value) or "unix_time".
+func SetCounterFloor(mode string) error {
+	switch mode {
+	case "", "none":
+		counterFloorUnix.Store(false)
+	case "unix_time":
+		counterFloorUnix.Store(true)
+	default:
+		return fmt.Errorf("counter floor %q: want none or unix_time", mode)
+	}
+	return nil
+}
+
+// counterFloor is the value new counters must exceed.
+func counterFloor() int64 {
+	if counterFloorUnix.Load() {
+		return time.Now().Unix()
+	}
+	return 0
+}
+
 // NewDBCounterAllocator allocates counter ranges from the card_counters table.
 // The UPDATE is atomic, so ranges never overlap across campaigns, workers or
 // engine restarts.
@@ -22,11 +53,11 @@ func NewDBCounterAllocator(db *gorm.DB) CounterAllocator {
 		var start int64
 		err := db.WithContext(ctx).Raw(
 			`INSERT INTO card_counters (card_id, application_id, counter_value)
-			 VALUES ($1::uuid, $2::uuid, $3)
+			 VALUES ($1::uuid, $2::uuid, $4::bigint + $3)
 			 ON CONFLICT (card_id, application_id)
-			 DO UPDATE SET counter_value = card_counters.counter_value + EXCLUDED.counter_value
+			 DO UPDATE SET counter_value = GREATEST(card_counters.counter_value, $4::bigint) + $3
 			 RETURNING counter_value - $3`,
-			cardID, applicationID, n,
+			cardID, applicationID, n, counterFloor(),
 		).Scan(&start).Error
 		if err != nil {
 			return 0, fmt.Errorf("allocate counter for card %s app %s: %w", cardID, applicationID, err)

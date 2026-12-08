@@ -76,9 +76,21 @@ type CardEvent struct {
 	DLRStatus     string `json:"dlr_status,omitempty"`
 	ErrorCode     string `json:"error_code,omitempty"`
 
+	// DeliverReportHex is the SMS-DELIVER-REPORT TPDU the SMSC returned in
+	// the receipt (SMPP TLV 0x1400), if any. HasPoR is set when its user data
+	// holds a response packet; the PoR then arrives as a card.mo_received
+	// event with Transport "deliver_report" and decides the outcome.
+	DeliverReportHex string `json:"deliver_report_hex,omitempty"`
+	HasPoR           bool   `json:"has_por,omitempty"`
+
 	// For card.mo_received:
 	SourceMSISDN string `json:"source_msisdn,omitempty"`
 	PayloadHex   string `json:"payload_hex,omitempty"`
+	// Transport of the response packet: "mo_sms" (an SMS-SUBMIT from the
+	// card) or "deliver_report" (user data of the SMS-DELIVER-REPORT).
+	Transport string `json:"transport,omitempty"`
+
+	// For card.response_timeout: MsgID is the MT that got no answer.
 
 	Timestamp time.Time `json:"timestamp"`
 }
@@ -96,8 +108,23 @@ type CardStateChange struct {
 	LastErrCode   string    `json:"last_error_code,omitempty"`
 	Timestamp     time.Time `json:"timestamp"`
 	TransitionSeq int64     `json:"transition_seq,omitempty"`
-	StatsFrom     string    `json:"stats_from,omitempty"`
-	StatsTo       string    `json:"stats_to,omitempty"`
+	// PoR that decided this state (written with it), or nil.
+	PoR *PoR `json:"por,omitempty"`
+}
+
+// PoR is a decoded proof of receipt (ETSI TS 102 225 response packet), as
+// stored in message_history.por and returned by the API.
+type PoR struct {
+	StatusCode       int    `json:"status_code"`
+	StatusText       string `json:"status_text"`
+	OK               bool   `json:"ok"` // status 00 and the last command ended normally
+	Authenticated    bool   `json:"authenticated"`
+	TAR              string `json:"tar"`
+	Counter          string `json:"counter"`
+	CommandsExecuted *int   `json:"commands_executed"` // TS 102 226 response; nil if none
+	LastSW           string `json:"last_sw"`
+	ResponseDataHex  string `json:"response_data_hex"`
+	Transport        string `json:"transport"` // deliver_report | mo_sms
 }
 
 // MessageLogAction represents the type of message log operation.
@@ -122,4 +149,10 @@ type MessageLogEntry struct {
 	CounterHex     string    `json:"counter_hex,omitempty"`
 	Status         string    `json:"status"`
 	SMPPMessageID  string    `json:"smpp_message_id,omitempty"`
+	MSISDN         string    `json:"msisdn,omitempty"`
+	MTID           string    `json:"mt_id,omitempty"`     // MO: the MT it answers
+	Transport      string    `json:"transport,omitempty"` // MO: deliver_report | mo_sms
+	DeliverReport  []byte    `json:"deliver_report,omitempty"`
+	PoR            *PoR      `json:"por,omitempty"`
+	ErrorCode      string    `json:"error_code,omitempty"`
 }

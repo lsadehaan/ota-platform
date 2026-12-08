@@ -1,14 +1,17 @@
 // Package main provides the OTA Engine single-binary entry point that wires
 // together the control plane API, campaign planner, card executor workers,
-// and an in-process SMPP gateway connected via Go channels instead of Kafka.
+// and an in-process SMPP gateway connected via Go channels.
 package main
 
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
+	"sync"
 	"time"
 
 	"go.uber.org/zap"
@@ -51,55 +54,69 @@ func run(ctx context.Context, logger *zap.Logger) error {
 		}
 	}()
 
-	// 2. Postgres (GORM) — sole authoritative data store
+	// Shutdown runs in stages, each with its own context: the planner and
+	// the gateway stop first, then the workers finish the event in hand,
+	// then the writers drain their channels into Postgres.
+	runCtx, stopRun := context.WithCancel(context.Background())
+	defer stopRun()
+	workersCtx, stopWorkers := context.WithCancel(context.Background())
+	defer stopWorkers()
+	writersCtx, stopWriters := context.WithCancel(context.Background())
+	defer stopWriters()
+
+	if err := pgstore.SetCounterFloor(os.Getenv("ENGINE_COUNTER_FLOOR")); err != nil {
+		return err
+	}
+
+	// 2. Postgres (GORM): the only authoritative store.
 	database := bootstrap.MustGormDB(logger)
 
-	// 3. Pipeline Bus (Go channels replace Kafka)
+	// 3. Pipeline bus (Go channels).
 	bus := pipeline.NewBus()
 	bus.RegisterMetrics()
 
-	// 4. Stores (Postgres-backed via pgstore, except counterStore which is process-local)
+	// 4. Stores.
 	queryStore := pgstore.NewQueryStore(database)
 	cardKeyStore := pgstore.NewCardKeyStore(database, logger.Named("card-keys"))
-	counterStore := pgstore.NewCounterStore(pgstore.NewDBCounterAllocator(database)) // reserved ranges preloaded by the planner; DB allocation beyond them
+	counterStore := pgstore.NewCounterStore(pgstore.NewDBCounterAllocator(database))
 	coordination := pgstore.NewCoordinationStore(database)
-	gwCoordination := pgstore.NewGatewayCoordinationStore(database, coordination)
+	leases := pgstore.NewLeaseStore(database)
+	gwCoordination := pgstore.NewGatewayCoordinationStore(database)
 	msisdnResolver := pgstore.NewMSISDNResolver(database)
 
-	// 5. Channel producers (satisfy executor interfaces)
+	// 5. Channel producers.
 	smsProducer := pipeline.NewSMSProducer(bus.SendSMSCh)
 	logProducer := pipeline.NewLogProducer(bus.MessageLogCh)
 	eventProducer := pipeline.NewEventProducer(bus.ActivateCh)
 	stateWriter := pipeline.NewChannelCardStateWriter(bus.CardStateCh)
-
-	// Register log producer drop metric
 	logProducer.RegisterDropMetric()
 
-	// 6. WebSocket hub
+	// 6. WebSocket hub.
 	wsHub := controlplane.NewWSHub(logger.Named("ws"))
-	go wsHub.Run(ctx)
+	go wsHub.Run(runCtx)
 
-	// 7. Executor (CardWorker)
-	wsAdapter := &wsHubAdapter{hub: wsHub}
+	// 7. Executor.
+	responseTimeout := time.Duration(envInt("ENGINE_RESPONSE_TIMEOUT_SEC", 120)) * time.Second
 	cardWorker := executor.NewService(
 		database,
-		nil, // executionStore — card state written via batched channel writer
 		coordination,
-		cardKeyStore, // keystore.KeyStore (reads keys from Postgres cards table)
-		nil,          // cryptoProvider — nil uses software crypto
+		leases,
+		responseTimeout,
+		cardKeyStore,
+		nil, // software crypto
 		smsProducer, logProducer, eventProducer, stateWriter,
 		counterStore,
-		wsAdapter,
+		&wsHubAdapter{hub: wsHub},
 		logger.Named("executor"),
 	)
-	cardWorker.StartCacheSweeper(ctx)
+	cardWorker.StartCacheSweeper(runCtx)
+	go cardWorker.RunSweeper(runCtx, time.Duration(envInt("ENGINE_SWEEP_INTERVAL_SEC", 3))*time.Second)
 
-	// 8. Planner (with batch preloader to eliminate per-card Postgres queries)
-	preloader := pgstore.NewBatchPreloader(database, counterStore, cardWorker, msisdnResolver, logger.Named("preloader"))
-	plannerPub := pipeline.NewPlannerPublisher(bus.ActivateCh)
-	plannerSvc := planner.NewService(database, plannerPub, preloader, logger.Named("planner"))
+	// 8. Planner.
+	preloader := pgstore.NewBatchPreloader(database, counterStore, cardWorker, logger.Named("preloader"))
+	plannerSvc := planner.NewService(database, pipeline.NewPlannerPublisher(bus.ActivateCh), preloader, logger.Named("planner"))
 
-	// 9. In-process Gateway (SMPP pool → mock-smsc / real SMSC)
+	// 9. In-process SMPP gateway.
 	smppCfg := smpp.Config{
 		Host:           config.GetEnv("SMPP_HOST", "localhost"),
 		Port:           config.GetEnvInt("SMPP_PORT", 2775),
@@ -117,140 +134,144 @@ func run(ctx context.Context, logger *zap.Logger) error {
 		DeliverQueueSize: config.GetEnvInt("SMPP_DELIVER_QUEUE_SIZE", 25000),
 		SubmitTimeout:    time.Duration(config.GetEnvInt("SMPP_SUBMIT_TIMEOUT_SEC", 60)) * time.Second,
 	}
+	gateway := transport.NewInProcessGateway(smppCfg, poolCfg, bus, gwCoordination, msisdnResolver, logger.Named("gateway"))
 
-	gateway := transport.NewInProcessGateway(
-		smppCfg, poolCfg,
-		bus,
-		gwCoordination, // transport.CoordinationStore (process-local)
-		msisdnResolver, // transport.MSISDNResolver (Postgres)
-		logger.Named("gateway"),
-	)
-
-	// 10. Campaign service + API
+	// 10. Campaign service + API.
 	campaignSvc := controlplane.NewCampaignService(database, coordination, queryStore, wsHub, logger.Named("campaign"))
-	api := controlplane.NewAPI(database, nil, campaignSvc, queryStore, cardKeyStore, cardKeyStore, wsHub, logger.Named("api"))
-
+	api := controlplane.NewAPI(database, campaignSvc, queryStore, cardKeyStore, cardKeyStore, wsHub, logger.Named("api"))
 	api.SetChannelStats(bus)
 
-	// 11. Start worker pools
-	activateWorkers := envInt("ENGINE_ACTIVATE_WORKERS", 64)
-	gatewayWorkers := envInt("ENGINE_GATEWAY_WORKERS", 32)
-	dlrWorkers := envInt("ENGINE_DLR_WORKERS", 128)
-	moWorkers := envInt("ENGINE_MO_WORKERS", 64)
-
-	startWorkerPool(ctx, bus.ActivateCh, cardWorker, activateWorkers, logger.Named("activate-pool"))
-	startWorkerPool(ctx, bus.DLRCh, cardWorker, dlrWorkers, logger.Named("dlr-pool"))
-	startWorkerPool(ctx, bus.MOCh, cardWorker, moWorkers, logger.Named("mo-pool"))
-
-	// Gateway workers consume from SendSMSCh
-	for i := 0; i < gatewayWorkers; i++ {
+	// 11. Workers.
+	var workers sync.WaitGroup
+	startWorkerPool(workersCtx, &workers, bus.ActivateCh, cardWorker, envInt("ENGINE_ACTIVATE_WORKERS", 64), logger.Named("activate-pool"))
+	startWorkerPool(workersCtx, &workers, bus.DLRCh, cardWorker, envInt("ENGINE_DLR_WORKERS", 128), logger.Named("dlr-pool"))
+	startWorkerPool(workersCtx, &workers, bus.MOCh, cardWorker, envInt("ENGINE_MO_WORKERS", 64), logger.Named("mo-pool"))
+	for i := 0; i < envInt("ENGINE_GATEWAY_WORKERS", 32); i++ {
+		workers.Add(1)
 		go func() {
+			defer workers.Done()
 			for {
 				select {
-				case msg, ok := <-bus.SendSMSCh:
-					if !ok {
-						return
-					}
-					if err := gateway.HandleSendSMS(ctx, msg); err != nil {
+				case msg := <-bus.SendSMSCh:
+					if err := gateway.HandleSendSMS(context.WithoutCancel(workersCtx), msg); err != nil {
 						logger.Warn("gateway send error", zap.Error(err))
 					}
-				case <-ctx.Done():
+				case <-workersCtx.Done():
 					return
 				}
 			}
 		}()
 	}
 
-	// 12. Start batched writers (consume from CardStateCh and MessageLogCh)
-	// Append-only INSERTs have no row contention, so multiple writers are safe.
+	// 12. Batched writers.
+	var writers sync.WaitGroup
 	stateWriterCfg := pgstore.DefaultCardStateWriterConfig()
-	stateWriterWorkers := envInt("ENGINE_STATE_WRITER_WORKERS", 4)
-	for i := 0; i < stateWriterWorkers; i++ {
-		go pgstore.RunCardStateWriter(ctx, bus.CardStateCh, database, stateWriterCfg, logger.Named("card-state-writer"))
+	for i := 0; i < envInt("ENGINE_STATE_WRITER_WORKERS", 4); i++ {
+		writers.Add(1)
+		go func() {
+			defer writers.Done()
+			pgstore.RunCardStateWriter(writersCtx, bus.CardStateCh, database, stateWriterCfg, logger.Named("card-state-writer"))
+		}()
 	}
-
 	msgWriterCfg := pgstore.DefaultMessageWriterConfig()
-	msgWriterWorkers := envInt("ENGINE_MSG_WRITER_WORKERS", 4)
-	for i := 0; i < msgWriterWorkers; i++ {
-		go pgstore.RunMessageWriter(ctx, bus.MessageLogCh, database, msgWriterCfg, logger.Named("message-writer"))
+	for i := 0; i < envInt("ENGINE_MSG_WRITER_WORKERS", 4); i++ {
+		writers.Add(1)
+		go func() {
+			defer writers.Done()
+			pgstore.RunMessageWriter(writersCtx, bus.MessageLogCh, database, msgWriterCfg, logger.Named("message-writer"))
+		}()
 	}
 
-	// 13. Start campaign completion checker
-	go runCompletionChecker(ctx, database, wsHub, logger.Named("completion-checker"))
+	// 13. Campaign completion and scheduled starts.
+	go runCompletionChecker(runCtx, database, wsHub, logger.Named("completion-checker"))
+	go campaignSvc.RunScheduler(runCtx)
 
-	// 13b. Crash recovery: re-create planner shards for campaigns that were running
-	shardSize := envInt("PLANNER_CLAIM_BATCH_SIZE", 5000)
-	if err := pgstore.RecoverRunningCampaigns(ctx, database, shardSize, logger.Named("recovery")); err != nil {
+	// 13b. Restart: put the cards of running campaigns that were not sent yet
+	// back in front of the planner. Cards waiting for an answer keep waiting.
+	if err := pgstore.RecoverRunningCampaigns(runCtx, database, envInt("PLANNER_CLAIM_BATCH_SIZE", 5000), logger.Named("recovery")); err != nil {
 		logger.Error("campaign recovery failed", zap.Error(err))
-		// Non-fatal — continue startup
 	}
 
-	// 14. Start planner
+	// 14. Planner.
 	plannerDone := make(chan struct{})
 	go func() {
-		plannerSvc.Run(ctx)
+		plannerSvc.Run(runCtx)
 		close(plannerDone)
 	}()
 
-	// 15. Connect SMPP gateway
-	if err := gateway.Start(ctx); err != nil {
+	// 15. SMPP.
+	if err := gateway.Start(runCtx); err != nil {
 		return fmt.Errorf("gateway start: %w", err)
 	}
-	defer gateway.Close()
 
-	// 16. Start HTTP server
-	router := api.SetupRouter()
-	// OTA_API_ADDR (host:port) restricts the listener to one address, e.g.
-	// a loopback address in a closed lab; otherwise all interfaces on OTA_API_PORT.
-	addr := config.GetEnv("OTA_API_ADDR", ":"+config.GetEnv("OTA_API_PORT", "8080"))
+	// 16. HTTP: one listener per address in OTA_API_ADDR (comma separated,
+	// e.g. a loopback lab address and a private overlay address).
+	addrs := strings.Split(config.GetEnv("OTA_API_ADDR", ":"+config.GetEnv("OTA_API_PORT", "8080")), ",")
 	srv := &http.Server{
-		Addr:         addr,
-		Handler:      router,
+		Handler:      api.SetupRouter(),
 		ReadTimeout:  30 * time.Second,
 		WriteTimeout: 5 * time.Minute,
 		IdleTimeout:  120 * time.Second,
 	}
-
-	errCh := make(chan error, 1)
-	go func() {
-		logger.Info("OTA Engine starting", zap.String("addr", addr))
-		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			errCh <- err
+	errCh := make(chan error, len(addrs))
+	for _, addr := range addrs {
+		addr = strings.TrimSpace(addr)
+		ln, err := listen(addr)
+		if err != nil {
+			return fmt.Errorf("listen %s: %w", addr, err)
 		}
-		close(errCh)
-	}()
+		logger.Info("OTA Engine listening", zap.String("addr", addr))
+		go func() {
+			if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
+				errCh <- err
+			}
+		}()
+	}
 
+	var runErr error
 	select {
 	case <-ctx.Done():
-		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer shutdownCancel()
-		if srvErr := srv.Shutdown(shutdownCtx); srvErr != nil {
-			logger.Error("HTTP server shutdown error", zap.Error(srvErr))
-		}
-		<-plannerDone
-		cardWorker.DrainRetries()
-		logger.Info("OTA Engine shutdown complete")
-		return nil
-	case err, ok := <-errCh:
-		if !ok {
-			return nil
-		}
-		return err
+	case runErr = <-errCh:
 	}
+
+	// Shutdown, in order.
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := srv.Shutdown(shutdownCtx); err != nil {
+		logger.Error("HTTP server shutdown error", zap.Error(err))
+	}
+	stopRun() // planner, sweepers, scheduler, completion checker
+	<-plannerDone
+	_ = gateway.Close() // no more receipts
+	time.Sleep(500 * time.Millisecond)
+	stopWorkers() // each worker finishes the event in hand
+	workers.Wait()
+	cardWorker.DrainRetries()
+	stopWriters() // drain the channels into Postgres
+	writers.Wait()
+	logger.Info("OTA Engine shutdown complete")
+	return runErr
 }
 
-// startWorkerPool launches n goroutines that consume CardEvents from ch and
-// dispatch them to the card worker's HandleCardEvent method.
-func startWorkerPool(ctx context.Context, ch <-chan pipeline.CardEvent, worker *executor.Service, n int, logger *zap.Logger) {
+// listen opens a TCP listener; on Linux with IP_FREEBIND, so that an address
+// of an overlay interface (e.g. Nebula) can be bound before it is up.
+func listen(addr string) (net.Listener, error) {
+	lc := net.ListenConfig{Control: freebind}
+	return lc.Listen(context.Background(), "tcp", addr)
+}
+
+// startWorkerPool launches n goroutines that hand CardEvents from ch to the
+// card worker. They stop when ctx ends; the event in hand is finished with a
+// context that is not cancelled.
+func startWorkerPool(ctx context.Context, wg *sync.WaitGroup, ch <-chan pipeline.CardEvent, worker *executor.Service, n int, logger *zap.Logger) {
 	for i := 0; i < n; i++ {
+		wg.Add(1)
 		go func() {
+			defer wg.Done()
 			for {
 				select {
-				case event, ok := <-ch:
-					if !ok {
-						return
-					}
-					if err := worker.HandleCardEvent(ctx, &event); err != nil {
+				case event := <-ch:
+					if err := worker.HandleCardEvent(context.WithoutCancel(ctx), &event); err != nil {
 						logger.Warn("worker error",
 							zap.String("card_id", event.CardID),
 							zap.String("type", event.Type),
@@ -266,81 +287,67 @@ func startWorkerPool(ctx context.Context, ch <-chan pipeline.CardEvent, worker *
 }
 
 // wsHubAdapter converts between executor.WSEvent and controlplane.WSEvent.
-// Both types are structurally identical but in different packages.
 type wsHubAdapter struct {
 	hub *controlplane.WSHub
 }
 
 func (a *wsHubAdapter) Broadcast(event *executor.WSEvent) {
-	a.hub.Broadcast(&controlplane.WSEvent{
-		Type:       event.Type,
-		CampaignID: event.CampaignID,
-		CardID:     event.CardID,
-		Data:       event.Data,
-	})
+	a.hub.Broadcast(&controlplane.WSEvent{Type: event.Type, CampaignID: event.CampaignID, CardID: event.CardID, Data: event.Data})
 }
 
 func (a *wsHubAdapter) BroadcastToCampaign(campaignID string, event *executor.WSEvent) {
-	a.hub.BroadcastToCampaign(campaignID, &controlplane.WSEvent{
-		Type:       event.Type,
-		CampaignID: event.CampaignID,
-		CardID:     event.CardID,
-		Data:       event.Data,
-	})
+	a.hub.BroadcastToCampaign(campaignID, &controlplane.WSEvent{Type: event.Type, CampaignID: event.CampaignID, CardID: event.CardID, Data: event.Data})
 }
 
-// runCompletionChecker periodically checks running campaigns for completion.
-// A campaign is complete when campaign_stats shows pending=0 and in_progress=0.
+// runCompletionChecker closes running campaigns whose cards are all final:
+// completed (none failed), failed (none completed) or completed_with_errors.
 func runCompletionChecker(ctx context.Context, database *gorm.DB, wsHub *controlplane.WSHub, logger *zap.Logger) {
-	ticker := time.NewTicker(5 * time.Second)
+	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-ticker.C:
-			var campaigns []db.Campaign
-			if err := database.WithContext(ctx).Where("status = ?", "running").Find(&campaigns).Error; err != nil {
-				logger.Warn("completion check: query campaigns", zap.Error(err))
-				continue
-			}
-			for _, c := range campaigns {
-				var stats db.CampaignStatsRow
-				if err := database.WithContext(ctx).Where("campaign_id = ?", c.ID).First(&stats).Error; err != nil {
-					continue
-				}
-				if stats.Pending > 0 || stats.InProgress > 0 {
-					continue
-				}
-				now := time.Now()
-				finalStatus := "completed"
-				if stats.Completed == 0 && stats.Failed > 0 {
-					finalStatus = "failed"
-				}
-				result := database.WithContext(ctx).
-					Model(&db.Campaign{}).
-					Where("id = ? AND status = ?", c.ID, "running").
-					Updates(map[string]interface{}{"status": finalStatus, "completed_at": now})
-				if result.Error != nil {
-					logger.Warn("completion check: update campaign", zap.String("campaign_id", c.ID.String()), zap.Error(result.Error))
-					continue
-				}
-				if result.RowsAffected > 0 {
-					logger.Info("campaign completed",
-						zap.String("campaign_id", c.ID.String()),
-						zap.String("status", finalStatus),
-						zap.Int64("completed", stats.Completed),
-						zap.Int64("failed", stats.Failed),
-					)
-					if wsHub != nil {
-						wsHub.Broadcast(&controlplane.WSEvent{
-							Type:       "campaign_completed",
-							CampaignID: c.ID.String(),
-							Data:       map[string]interface{}{"status": finalStatus},
-						})
-					}
-				}
-			}
 		case <-ctx.Done():
 			return
+		}
+		var rows []db.CampaignStatsRow
+		if err := database.WithContext(ctx).Raw(`
+			SELECT s.* FROM campaign_stats s JOIN campaigns c ON c.id = s.campaign_id
+			WHERE c.status = 'running'`).Scan(&rows).Error; err != nil {
+			logger.Warn("completion check", zap.Error(err))
+			continue
+		}
+		for _, st := range rows {
+			if st.Total == 0 || st.Pending+st.Queued+st.InProgress > 0 {
+				continue
+			}
+			final := "completed_with_errors"
+			switch {
+			case st.Failed == 0 && st.Skipped == 0:
+				final = "completed"
+			case st.Completed == 0 && st.Failed > 0:
+				final = "failed"
+			}
+			res := database.WithContext(ctx).Model(&db.Campaign{}).
+				Where("id = ? AND status = ?", st.CampaignID, "running").
+				Updates(map[string]interface{}{"status": final, "completed_at": time.Now()})
+			if res.Error != nil {
+				logger.Warn("completion check: update campaign", zap.String("campaign_id", st.CampaignID.String()), zap.Error(res.Error))
+				continue
+			}
+			if res.RowsAffected > 0 {
+				logger.Info("campaign finished",
+					zap.String("campaign_id", st.CampaignID.String()),
+					zap.String("status", final),
+					zap.Int64("completed", st.Completed),
+					zap.Int64("failed", st.Failed),
+				)
+				wsHub.Broadcast(&controlplane.WSEvent{
+					Type:       "campaign_completed",
+					CampaignID: st.CampaignID.String(),
+					Data:       map[string]interface{}{"status": final},
+				})
+			}
 		}
 	}
 }

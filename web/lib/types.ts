@@ -1,41 +1,106 @@
-// Security configuration for OTA profiles
-export interface Profile {
+// Types for the OTA Platform REST API v1 (docs/api-v1.md).
+
+export type Scope = "read" | "operate" | "admin"
+
+export interface Page<T> {
+  data: T[]
+  total: number
+  page: number
+  page_size: number
+  total_pages: number
+}
+
+export interface Me {
+  id: string
+  name: string
+  scope: Scope
+}
+
+export interface ApiKey {
+  id: string
+  name: string
+  scope: Scope
+  prefix: string
+  created_at: string
+  last_used_at: string | null
+  revoked_at: string | null
+}
+
+export interface CreatedApiKey extends ApiKey {
+  key: string
+}
+
+export interface RuntimeConfig {
+  product_name: string
+  sim_view_url: string
+  lab: boolean
+}
+
+// Profiles and applications
+
+export const ALGOS = ["DES", "AES"] as const
+export const KIC_MODES = ["DES_CBC", "TRIPLE_DES_CBC_2_KEYS", "TRIPLE_DES_CBC_3_KEYS", "AES_CBC"] as const
+export const KID_MODES = ["DES_CBC", "TRIPLE_DES_CBC_2_KEYS", "TRIPLE_DES_CBC_3_KEYS", "AES_CMAC"] as const
+export const CERT_MODES = ["NO_SECURITY", "RC", "CC"] as const
+export const COUNTER_MODES = [
+  "NO_COUNTER",
+  "COUNTER_NO_REPLAY",
+  "COUNTER_MUST_BE_HIGHER",
+  "COUNTER_MUST_BE_ONE_HIGHER",
+] as const
+export const POR_MODES = ["NO_REPLY", "REPLY_ALWAYS", "REPLY_ON_ERROR"] as const
+export const POR_PROTOCOLS = ["SMS_DELIVER_REPORT", "SMS_SUBMIT"] as const
+
+export type Algo = (typeof ALGOS)[number]
+
+export interface ApplicationFields {
+  name: string
+  tar: string
+  kic_algo: Algo
+  kic_mode: (typeof KIC_MODES)[number]
+  kic_keyset_id: number
+  kid_algo: Algo
+  kid_mode: (typeof KID_MODES)[number]
+  kid_keyset_id: number
+  certification_mode: (typeof CERT_MODES)[number]
+  ciphered: boolean
+  counter_mode: (typeof COUNTER_MODES)[number]
+  por_mode: (typeof POR_MODES)[number]
+  por_protocol: (typeof POR_PROTOCOLS)[number]
+  por_ciphered: boolean
+  por_cert_mode: (typeof CERT_MODES)[number]
+}
+
+export interface Application extends ApplicationFields {
+  id: string
+  profile_id: string
+}
+
+export interface ProfileFields {
+  name: string
+  pid: number
+  dcs: number
+  buffer_size: number
+  max_concat_sms: number
+}
+
+export interface Profile extends ProfileFields {
+  id: string
+  created_at: string
+  card_count: number
+  applications: Application[]
+}
+
+export interface Preset {
   id: string
   name: string
   description: string
-  card_profile_type: string
-  kic_key_id: number
-  kid_key_id: number
-  kic_algorithm: string
-  kid_algorithm: string
-  spi1: string
-  spi2: string
-  tar: string
-  counter_management: string
-  security_domain_aid: string
-  applications: Application[]
-  created_at: string
-  updated_at: string
+  profile: ProfileFields
+  application: ApplicationFields
 }
 
-export interface Application {
-  id: string
-  profile_id: string
-  name: string
-  aid: string
-  package_aid: string
-  instance_aid: string
-  security_domain_aid: string
-  privileges: string
-  install_params: string
-  cap_file_id: string
-  cap_file_name: string
-  load_order: number
-  created_at: string
-  updated_at: string
-}
+// Cards
 
-// SIM card representation
 export interface Card {
   id: string
   iccid: string
@@ -43,232 +108,316 @@ export interface Card {
   msisdn: string
   profile_id: string
   profile_name: string
-  kic: string
-  kid: string
   status: string
-  tags: string[]
-  metadata: Record<string, string>
   created_at: string
-  updated_at: string
+  busy_campaign_id: string | null
 }
 
 export interface CardCounter {
-  id: string
-  card_id: string
+  application_id: string
+  application_name: string
   tar: string
-  counter_value: number
-  last_response_counter: number
-  updated_at: string
+  counter: number
 }
 
-// Campaign management
-export interface Campaign {
-  id: string
-  name: string
-  description: string
-  status: CampaignStatus
-  type: CampaignType
-  profile_id: string
-  profile_name: string
-  card_group_id: string
-  card_group_name: string
-  commands: CampaignCommand[]
-  total_cards: number
-  pending_cards: number
-  in_progress_cards: number
-  success_cards: number
-  failed_cards: number
-  progress_percent: number
-  max_concurrent: number
-  retry_count: number
-  retry_delay_seconds: number
-  scheduled_at: string
-  started_at: string
-  completed_at: string
-  created_at: string
-  updated_at: string
-}
-
-export type CampaignStatus = 'draft' | 'scheduled' | 'running' | 'paused' | 'completed' | 'aborted' | 'failed'
-
-export type CampaignType = 'install_applet' | 'delete_applet' | 'update_applet' | 'send_script' | 'custom_apdu'
-
-export interface CampaignCommand {
-  id: string
-  campaign_id: string
-  sequence: number
-  type: string
-  apdu: string
-  description: string
-  expect_response: boolean
-  timeout_seconds: number
-}
-
-export interface CampaignCard {
-  id: string
-  campaign_id: string
-  card_id: string
-  iccid: string
-  msisdn: string
-  status: string
-  current_command: number
-  total_commands: number
-  error_message: string
-  attempts: number
-  started_at: string
-  completed_at: string
-  updated_at: string
-}
-
-// Message logging / monitoring
-export interface MessageLog {
-  id: string
-  campaign_id: string
-  campaign_card_id: string
-  card_id: string
-  msisdn: string
-  direction: 'outbound' | 'inbound'
-  message_type: string
-  raw_payload: string
-  decoded_payload: string
-  status: string
-  status_code: number
-  error_message: string
-  dlr_status: string
-  dlr_timestamp: string
-  response_payload: string
-  response_status_word: string
-  transport: string
-  sent_at: string
-  delivered_at: string
-  responded_at: string
-  created_at: string
-}
-
-// CAP file management
-export interface CAPFile {
-  id: string
-  name: string
-  filename: string
-  package_aid: string
-  applet_aid: string
-  version: string
-  size: number
-  sha256: string
-  component_count: number
-  components: CAPComponent[]
-  uploaded_at: string
-  created_at: string
-}
-
-export interface CAPComponent {
-  name: string
-  size: number
-  tag: string
-}
-
-// Script management
-export interface Script {
-  id: string
-  name: string
-  description: string
-  language: string
-  content: string
-  parameters: ScriptParameter[]
-  created_at: string
-  updated_at: string
-}
-
-export interface ScriptParameter {
-  name: string
-  type: string
-  required: boolean
-  default_value: string
-  description: string
-}
-
-// Card groups
 export interface CardGroup {
   id: string
   name: string
+  description?: string | null
+  created_at: string
+  member_count?: number
+  members?: Card[]
+}
+
+export interface CardImportResult {
+  created: number
+  skipped: number
+  errors: number
+  details?: string[]
+}
+
+// Files and templates
+
+export interface EFInfo {
+  fid: string
+  name: string
+  df: string
+  structure: string
+  size: number
+  description?: string
+}
+
+export type TemplateParamType = "plmn_list" | "string" | "hex" | "fid" | "int"
+
+export interface TemplateParam {
+  name: string
+  label: string
+  type: TemplateParamType
+  required?: boolean
+  help?: string
+  default?: unknown
+}
+
+export interface Template {
+  id: string
+  name: string
+  category: "rfm" | "ram" | string
+  available: boolean
   description: string
-  query: string
-  is_dynamic: boolean
-  card_count: number
+  params?: TemplateParam[]
+}
+
+export interface TemplateBuild {
+  template_id: string
+  summary: string
+  script_hex: string
+  apdus: { apdu_hex: string; description: string }[]
+}
+
+// Campaigns
+
+export type CampaignStatus =
+  | "draft"
+  | "scheduled"
+  | "running"
+  | "paused"
+  | "completed"
+  | "completed_with_errors"
+  | "failed"
+  | "aborted"
+
+export interface CampaignStats {
+  total: number
+  pending: number
+  queued: number
+  in_progress: number
+  completed: number
+  failed: number
+  skipped: number
+  progress_percent: number
+}
+
+export interface CampaignCommand {
+  sequence: number
+  application_id: string
+  application_name: string
+  tar: string
+  script_hex: string
+  expect_response: boolean
+}
+
+export interface Campaign {
+  id: string
+  name: string
+  status: CampaignStatus
+  campaign_type: "rfm" | "script" | string
+  template_id: string | null
+  template_params: Record<string, unknown> | null
+  summary: string
+  max_attempts: number
+  throttle_sms_per_sec: number | null
+  scheduled_at: string | null
+  started_at: string | null
+  completed_at: string | null
+  created_at: string
+  updated_at: string
+  created_by: string | null
+  stats: CampaignStats
+  commands?: CampaignCommand[]
+}
+
+export interface CreateCampaignBody {
+  name: string
+  template?: { id: string; params: Record<string, unknown> }
+  application_id?: string
+  commands?: { application_id: string; script_hex: string; expect_response: boolean }[]
+  card_ids?: string[]
+  card_group_id?: string
+  profile_ids?: string[]
+  max_attempts?: number
+  throttle_sms_per_sec?: number
+  scheduled_at?: string | null
+  start: boolean
+}
+
+export type CampaignCardStatus =
+  | "pending"
+  | "queued"
+  | "awaiting_dlr"
+  | "awaiting_por"
+  | "completed"
+  | "failed"
+  | "skipped"
+
+export interface PoR {
+  status_code: number
+  status_text: string
+  ok: boolean
+  authenticated: boolean
+  tar: string
+  counter: string | number
+  commands_executed: number
+  last_sw: string
+  response_data_hex: string
+  transport: "deliver_report" | "mo_sms" | string
+}
+
+export interface CampaignCard {
+  card_id: string
+  iccid: string
+  imsi: string
+  msisdn: string
+  status: CampaignCardStatus
+  step: number
+  total_steps: number
+  attempts: number
+  last_error: string
+  updated_at: string
+  last_mt_id: string | null
+  por: PoR | null
+  response_data_hex: string
+}
+
+// Messages
+
+export interface Message {
+  id: string
+  campaign_id: string | null
+  card_id: string
+  msisdn: string
+  direction: "MT" | "MO" | string
+  status: string
+  created_at: string
+  updated_at: string
+  counter: string | number | null
+  smpp_message_id: string | null
+  dlr_status: string | null
+  script_hex: string
+  secured_hex: string
+  mt_id: string | null
+  mo_id: string | null
+  deliver_report_hex: string
+  error: string
+  por: PoR | null
+}
+
+// Scripts and CAP files
+
+export interface Script {
+  id: string
+  name: string
+  description?: string | null
+  target_tar: string
+  commands: string
+  command_count: number
   created_at: string
   updated_at: string
 }
 
-// Dashboard
+export interface CAPFile {
+  id: string
+  filename: string
+  aid: string
+  file_size: number
+  sha256_hash: string
+  load_file_hex?: string
+  sections: Record<string, number>
+  uploaded_by?: string | null
+  created_at: string
+}
+
+export interface CAPPreview {
+  cap_file_id: string
+  aid: string
+  max_block_size: number
+  total_apdus: number
+  apdus: { type: string; apdu: string }[]
+}
+
+// Dashboard and monitoring
+
 export interface DashboardKPIs {
   total_cards: number
   active_campaigns: number
+  total_campaigns: number
   messages_today: number
+  mt_messages: number
+  mo_messages: number
+  delivered_messages: number
   success_rate: number
-  cards_by_status: Record<string, number>
-  campaigns_by_status: Record<string, number>
 }
 
-export interface SMSThroughputPoint {
+export interface ThroughputPoint {
   timestamp: string
-  sent: number   // avg TPS for the minute bucket
+  sent: number
   delivered: number
   failed: number
 }
 
-export interface ActivityEvent {
+export interface ActivityEntry {
   id: string
-  type: string
-  description: string
-  entity_type: string
-  entity_id: string
-  user: string
+  campaign_id?: string | null
+  card_id: string
+  msisdn: string
+  iccid: string
+  direction: string
+  status: string
+  dlr_status?: string | null
+  por_status_code?: number | null
+  created_at: string
+  updated_at: string
+}
+
+export interface Health {
+  status: string
   timestamp: string
-  metadata: Record<string, any>
+  components: { name: string; status: string; details?: string; latency_ms: number }[]
 }
 
-// System health / monitoring
-export interface SystemHealth {
-  status: string
-  uptime_seconds: number
-  version: string
-  components: HealthComponent[]
-}
-
-export interface HealthComponent {
-  name: string
-  status: string
-  details: Record<string, any>
-  latency_ms: number
-}
-
-export interface ErrorSummary {
-  total_errors_24h: number
-  errors_by_type: Record<string, number>
-  errors_by_hour: ErrorsByHour[]
-  recent_errors: RecentError[]
-}
-
-export interface ErrorsByHour {
-  hour: string
+export interface ErrorCount {
+  key: string
   count: number
 }
 
-export interface RecentError {
-  id: string
-  type: string
-  message: string
-  card_id: string
-  campaign_id: string
-  timestamp: string
-  stack_trace: string
+export interface ErrorSummary {
+  status_errors: ErrorCount[]
+  dlr_errors: ErrorCount[]
+  por_errors: ErrorCount[]
+  campaign_errors: { campaign_id: string; campaign_name: string; failed_count: number }[]
 }
 
-// Paginated response wrapper
-export interface PaginatedResponse<T> {
-  data: T[]
-  total: number
-  page: number
-  page_size: number
-  total_pages: number
+// SIM view (separate read-only lab service)
+
+export interface SimCardSummary {
+  id: string
+  label: string
+  description: string
+  route: string
+  iccid: string
+  imsi: string
+  msisdn: string
+}
+
+// A file of the card as the SIM view reads it. Secret files are listed with
+// hidden: true and a reason only; files with keys inside come with hex: null
+// and a note on what was removed (redacted).
+export interface SimFile {
+  path: string
+  fid: string
+  name: string
+  df: string
+  hidden?: boolean
+  reason?: string
+  redacted?: string
+  structure?: "transparent" | "linear_fixed" | "cyclic" | string
+  size?: number
+  record_len?: number | null
+  hex?: string | null
+  decoded?: { summary?: string; fields?: Record<string, unknown> } | null
+  mtime?: string
+}
+
+export interface SimCardDetail extends SimCardSummary {
+  updated_at: string
+  files: SimFile[]
 }

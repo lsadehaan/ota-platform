@@ -4,8 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"os"
-	"strings"
+	"net/url"
+	"slices"
 	"sync"
 	"time"
 
@@ -22,7 +22,7 @@ const (
 
 // WSEvent represents an event broadcast to WebSocket clients.
 type WSEvent struct {
-	Type       string      `json:"type"` // "campaign_progress", "dlr_update", "card_status", "system_event"
+	Type       string      `json:"type"` // "card_status", "campaign_status", "campaign_completed"
 	CampaignID string      `json:"campaign_id,omitempty"`
 	CardID     string      `json:"card_id,omitempty"`
 	Data       interface{} `json:"data"`
@@ -49,21 +49,16 @@ type WSClient struct {
 var upgrader = websocket.Upgrader{
 	ReadBufferSize:  1024,
 	WriteBufferSize: 1024,
+	// Same-origin (the console served by the engine) or one of ALLOWED_ORIGINS.
 	CheckOrigin: func(r *http.Request) bool {
 		origin := r.Header.Get("Origin")
 		if origin == "" {
 			return true
 		}
-		allowed := os.Getenv("ALLOWED_ORIGINS")
-		if allowed == "" {
-			allowed = "http://localhost:3001"
+		if u, err := url.Parse(origin); err == nil && u.Host == r.Host {
+			return true
 		}
-		for _, o := range strings.Split(allowed, ",") {
-			if strings.TrimSpace(o) == origin {
-				return true
-			}
-		}
-		return false
+		return slices.Contains(allowedOrigins(), origin)
 	},
 }
 

@@ -1,14 +1,9 @@
 /** @type {import('next').NextConfig} */
+// Static export: the engine serves out/ at / on the same origin as /api/v1.
 const nextConfig = {
-  output: 'standalone',
-  async rewrites() {
-    const internalAPIBase = (process.env.INTERNAL_API_URL || 'http://ota-api:8080').replace(/\/$/, '')
-    return [
-      {
-        source: '/api/:path*',
-        destination: `${internalAPIBase}/api/:path*`,
-      },
-    ]
-  },
+  output: 'export',
+  trailingSlash: true,
+  images: { unoptimized: true },
+  poweredByHeader: false,
 }
 module.exports = nextConfig

@@ -2,141 +2,56 @@ package pgstore
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"sync"
 
 	"gorm.io/gorm"
 
-	"ota-platform/internal/db"
 	redispkg "ota-platform/internal/redis"
 )
 
-// CardStateReader provides read access to card execution state.
-// The executor's CoordinationStore implements this interface, allowing
-// the gateway to share the same process-local cache instead of querying Postgres.
-type CardStateReader interface {
-	GetCardState(ctx context.Context, cardID string) (*redispkg.CardState, error)
-}
-
-// GatewayCoordinationStore implements transport.CoordinationStore backed by
-// process-local state (single-instance constraint) and Postgres.
+// GatewayCoordinationStore answers the gateway's two durable lookups: which
+// MT an SMSC message id belongs to, and which campaign currently holds a card.
 type GatewayCoordinationStore struct {
 	db *gorm.DB
-
-	// Shared card state cache from the executor's CoordinationStore.
-	// When non-nil, GetCardState reads from this cache instead of Postgres.
-	cardStateCache CardStateReader
-
-	// SMPP correlation: process-local one-shot map
-	correlations sync.Map // smppMsgID -> *redispkg.SMPPMapping
-
-	// Multipart DLR tracking: process-local
-	multipartMu sync.Mutex
-	multiparts  map[string]*multipartState // msgID -> state
 }
 
-type multipartState struct {
-	mu        sync.Mutex
-	total     int
-	delivered int
-	failed    int
+// NewGatewayCoordinationStore creates a GatewayCoordinationStore.
+func NewGatewayCoordinationStore(database *gorm.DB) *GatewayCoordinationStore {
+	return &GatewayCoordinationStore{db: database}
 }
 
-// NewGatewayCoordinationStore creates a new transport CoordinationStore.
-// The optional cardStateCache lets the gateway share the executor's process-local
-// card state cache, avoiding redundant Postgres queries for MO/DLR handling.
-func NewGatewayCoordinationStore(database *gorm.DB, cardStateCache CardStateReader) *GatewayCoordinationStore {
-	return &GatewayCoordinationStore{
-		db:             database,
-		cardStateCache: cardStateCache,
-		multiparts:     make(map[string]*multipartState),
+// FindMT returns the MT that was submitted with this SMSC message id, or nil.
+func (s *GatewayCoordinationStore) FindMT(ctx context.Context, smppMsgID string) (*redispkg.SMPPMapping, error) {
+	var rows []struct {
+		ID         string `gorm:"column:id"`
+		CampaignID string `gorm:"column:campaign_id"`
+		CardID     string `gorm:"column:card_id"`
+		MSISDN     string `gorm:"column:msisdn"`
 	}
-}
-
-// StoreSMPPCorrelation stores an SMPP message ID to internal mapping in process memory.
-func (s *GatewayCoordinationStore) StoreSMPPCorrelation(_ context.Context, smppMsgID string, mapping *redispkg.SMPPMapping) error {
-	s.correlations.Store(smppMsgID, mapping)
-	return nil
-}
-
-// LoadSMPPCorrelation retrieves and deletes the SMPP correlation mapping (one-shot).
-// Returns (nil, nil) on cache miss.
-func (s *GatewayCoordinationStore) LoadSMPPCorrelation(_ context.Context, smppMsgID string) (*redispkg.SMPPMapping, error) {
-	v, ok := s.correlations.LoadAndDelete(smppMsgID)
-	if !ok {
+	err := s.db.WithContext(ctx).Raw(`
+		SELECT id::text, COALESCE(campaign_id::text, '') AS campaign_id, card_id::text, COALESCE(msisdn, '') AS msisdn
+		FROM message_history
+		WHERE smpp_message_id = ? AND direction = 'MT'
+		ORDER BY created_at DESC LIMIT 1`, smppMsgID).Scan(&rows).Error
+	if err != nil {
+		return nil, fmt.Errorf("find MT by SMSC id: %w", err)
+	}
+	if len(rows) == 0 {
 		return nil, nil
 	}
-	return v.(*redispkg.SMPPMapping), nil
+	r := rows[0]
+	return &redispkg.SMPPMapping{MsgID: r.ID, CampaignID: r.CampaignID, CardID: r.CardID, MSISDN: r.MSISDN}, nil
 }
 
-// GetCardState returns card state from the shared executor cache (if available)
-// or falls back to querying Postgres. Returns (nil, nil) if not found.
-func (s *GatewayCoordinationStore) GetCardState(ctx context.Context, cardID string) (*redispkg.CardState, error) {
-	if s.cardStateCache != nil {
-		return s.cardStateCache.GetCardState(ctx, cardID)
+// ActiveCampaign returns the campaign holding the card's lease, or "".
+func (s *GatewayCoordinationStore) ActiveCampaign(ctx context.Context, cardID string) (string, error) {
+	var ids []string
+	if err := s.db.WithContext(ctx).Raw(
+		`SELECT campaign_id::text FROM card_leases WHERE card_id = ?`, cardID).Scan(&ids).Error; err != nil {
+		return "", fmt.Errorf("card lease: %w", err)
 	}
-
-	var row db.CardExecutionState
-	err := s.db.WithContext(ctx).Where("card_id = ?", cardID).Order("transition_seq DESC").First(&row).Error
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("get card state: %w", err)
+	if len(ids) == 0 {
+		return "", nil
 	}
-
-	var lastMsgID string
-	if row.LastMsgID != nil {
-		lastMsgID = row.LastMsgID.String()
-	}
-	return &redispkg.CardState{
-		CampaignID:    row.CampaignID.String(),
-		CurrentStep:   row.CurrentStep,
-		Status:        row.Status,
-		RetryCount:    row.RetryCount,
-		LastMsgID:     lastMsgID,
-		TransitionSeq: row.TransitionSeq,
-	}, nil
-}
-
-// InitMultipartTracking initializes tracking for a multipart SMS message.
-func (s *GatewayCoordinationStore) InitMultipartTracking(_ context.Context, msgID string, totalParts int) error {
-	s.multipartMu.Lock()
-	s.multiparts[msgID] = &multipartState{total: totalParts}
-	s.multipartMu.Unlock()
-	return nil
-}
-
-// RecordPartDLR atomically records a DLR for one part of a multipart SMS.
-// Returns ErrNoMultipartTracking if no tracking was initialized for this message.
-func (s *GatewayCoordinationStore) RecordPartDLR(_ context.Context, msgID string, delivered bool) (allResolved bool, anyFailed bool, err error) {
-	s.multipartMu.Lock()
-	state, ok := s.multiparts[msgID]
-	s.multipartMu.Unlock()
-
-	if !ok {
-		return false, false, redispkg.ErrNoMultipartTracking
-	}
-
-	state.mu.Lock()
-	defer state.mu.Unlock()
-
-	if delivered {
-		state.delivered++
-	} else {
-		state.failed++
-	}
-
-	resolved := (state.delivered + state.failed) >= state.total
-	hasFailed := state.failed > 0
-
-	if resolved {
-		// Clean up tracking state once fully resolved.
-		s.multipartMu.Lock()
-		delete(s.multiparts, msgID)
-		s.multipartMu.Unlock()
-	}
-
-	return resolved, hasFailed, nil
+	return ids[0], nil
 }

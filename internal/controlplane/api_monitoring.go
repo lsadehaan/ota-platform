@@ -3,323 +3,198 @@ package controlplane
 import (
 	"net/http"
 	"sort"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
-	"go.uber.org/zap"
-	"gorm.io/gorm"
 
-	"ota-platform/internal/db"
+	"ota-platform/internal/pipeline"
 	"ota-platform/internal/store"
-	"ota-platform/pkg/hexutil"
 )
 
-// GetSystemHealth handles GET /api/v1/monitoring/health.
-func (a *API) GetSystemHealth(c *gin.Context) {
-	// Check database connectivity
-	dbStatus := "up"
-	sqlDB, err := a.db.DB()
+type messageView struct {
+	ID               uuid.UUID     `json:"id"`
+	CampaignID       *uuid.UUID    `json:"campaign_id"`
+	CardID           uuid.UUID     `json:"card_id"`
+	MSISDN           string        `json:"msisdn"`
+	Direction        string        `json:"direction"`
+	Status           string        `json:"status"`
+	CreatedAt        time.Time     `json:"created_at"`
+	UpdatedAt        time.Time     `json:"updated_at"`
+	Counter          *string       `json:"counter"`
+	SMPPMessageID    *string       `json:"smpp_message_id"`
+	DLRStatus        *string       `json:"dlr_status"`
+	ScriptHex        string        `json:"script_hex"`
+	PayloadHex       string        `json:"payload_hex"`
+	SecuredHex       string        `json:"secured_hex"`
+	MTID             *uuid.UUID    `json:"mt_id"`
+	MOID             *uuid.UUID    `json:"mo_id"`
+	DeliverReportHex string        `json:"deliver_report_hex"`
+	Error            string        `json:"error"`
+	PoR              *pipeline.PoR `json:"por"`
+}
+
+func newMessageView(m store.MessageRecord) messageView {
+	v := messageView{
+		ID: m.ID, CampaignID: m.CampaignID, CardID: m.CardID, MSISDN: m.MSISDN, Direction: m.Direction,
+		Status: m.Status, CreatedAt: m.CreatedAt.UTC(), UpdatedAt: m.UpdatedAt.UTC(),
+		SMPPMessageID: m.SMPPMessageID, DLRStatus: m.DLRStatus,
+		SecuredHex: lowerHex(m.SecuredPayload), MTID: m.MTID, MOID: m.MOID,
+		DeliverReportHex: lowerHex(m.DeliverReport), PoR: normalizePoR(m.PoR),
+	}
+	if m.Direction == "MO" {
+		v.PayloadHex = lowerHex(m.RawPayload)
+	} else {
+		v.ScriptHex = lowerHex(m.RawPayload)
+	}
+	if m.CounterHex != nil && *m.CounterHex != "" {
+		ctr := strings.ToLower(*m.CounterHex)
+		v.Counter = &ctr
+	}
+	if m.ErrorCode != nil {
+		v.Error = *m.ErrorCode
+	}
+	return v
+}
+
+func (a *API) respondMessages(c *gin.Context, filter store.MessageFilter, p pageParams) {
+	filter.Page, filter.PageSize = p.Page, p.Size
+	msgs, total, err := a.query.ListMessages(c.Request.Context(), filter)
 	if err != nil {
-		dbStatus = "down"
-	} else if err := sqlDB.Ping(); err != nil {
-		dbStatus = "down"
+		a.fail(c, err)
+		return
 	}
-
-	status := "healthy"
-	httpStatus := http.StatusOK
-	if dbStatus != "up" {
-		status = "degraded"
-		httpStatus = http.StatusServiceUnavailable
+	out := make([]messageView, 0, len(msgs))
+	for _, m := range msgs {
+		out = append(out, newMessageView(m))
 	}
+	listResponse(c, out, total, p)
+}
 
-	type healthComponent struct {
+func queryTime(c *gin.Context, name string) (time.Time, error) {
+	v := c.Query(name)
+	if v == "" {
+		return time.Time{}, nil
+	}
+	t, err := time.Parse(time.RFC3339, v)
+	if err != nil {
+		return t, errBadRequest("%s must be an RFC 3339 time.", name)
+	}
+	return t.UTC(), nil
+}
+
+func (a *API) listMessages(c *gin.Context) {
+	p, err := paging(c)
+	if err != nil {
+		a.fail(c, err)
+		return
+	}
+	var f store.MessageFilter
+	if f.CampaignID, err = queryUUID(c, "campaign_id"); err != nil {
+		a.fail(c, err)
+		return
+	}
+	if f.CardID, err = queryUUID(c, "card_id"); err != nil {
+		a.fail(c, err)
+		return
+	}
+	f.MSISDN = strings.TrimPrefix(strings.TrimSpace(c.Query("msisdn")), "+")
+	if d := strings.ToUpper(strings.TrimSpace(c.Query("direction"))); d != "" {
+		if d != "MT" && d != "MO" {
+			a.fail(c, errBadRequest("direction must be MT or MO."))
+			return
+		}
+		f.Direction = d
+	}
+	f.Status = strings.TrimSpace(c.Query("status"))
+	if f.From, err = queryTime(c, "from"); err != nil {
+		a.fail(c, err)
+		return
+	}
+	if f.To, err = queryTime(c, "to"); err != nil {
+		a.fail(c, err)
+		return
+	}
+	a.respondMessages(c, f, p)
+}
+
+func (a *API) getMessage(c *gin.Context) {
+	id, err := pathUUID(c, "id")
+	if err != nil {
+		a.fail(c, err)
+		return
+	}
+	m, err := a.query.GetMessage(c.Request.Context(), id)
+	if err != nil {
+		a.fail(c, err)
+		return
+	}
+	if m == nil {
+		a.fail(c, errNotFound("No message with this ID."))
+		return
+	}
+	single(c, http.StatusOK, newMessageView(*m))
+}
+
+// getSystemHealth always answers 200; status "degraded" says a component is down.
+func (a *API) getSystemHealth(c *gin.Context) {
+	type component struct {
 		Name      string  `json:"name"`
 		Status    string  `json:"status"`
 		Details   string  `json:"details,omitempty"`
 		LatencyMs float64 `json:"latency_ms"`
 	}
-
-	// Measure database latency
-	var dbLatencyMs float64
-	if dbStatus == "up" {
-		start := time.Now()
-		_ = sqlDB.Ping()
-		dbLatencyMs = float64(time.Since(start).Microseconds()) / 1000.0
+	dbc := component{Name: "database", Status: "up"}
+	start := time.Now()
+	sqlDB, err := a.db.DB()
+	if err == nil {
+		err = sqlDB.PingContext(c.Request.Context())
 	}
-
-	components := []healthComponent{
-		{
-			Name:      "database",
-			Status:    dbStatus,
-			LatencyMs: dbLatencyMs,
-		},
-	}
-
-	c.JSON(httpStatus, gin.H{
-		"status":     status,
-		"timestamp":  time.Now().UTC(),
-		"components": components,
-	})
-}
-
-// ListMessages handles GET /api/v1/monitoring/messages with filters and pagination.
-func (a *API) ListMessages(c *gin.Context) {
-	page, pageSize, offset := paginationParams(c)
-	filter := scyllaMessageFilterFromRequest(c, page, pageSize)
-	if msisdn := c.Query("msisdn"); msisdn != "" {
-		var card db.Card
-		if err := a.db.Select("id").First(&card, "msisdn = ?", msisdn).Error; err == nil {
-			filter.CardID = &card.ID
-		} else if err == gorm.ErrRecordNotFound {
-			paginatedResponse(c, http.StatusOK, []interface{}{}, 0, page, pageSize)
-			return
-		} else {
-			a.logger.Error("failed to resolve message msisdn filter", zap.Error(err))
-			errorResponse(c, http.StatusInternalServerError, "failed to resolve msisdn")
-			return
-		}
-	}
-	if campaignID := c.Query("campaign_id"); campaignID != "" {
-		id, err := uuid.Parse(campaignID)
-		if err != nil {
-			errorResponse(c, http.StatusBadRequest, "invalid campaign_id")
-			return
-		}
-		filter.CampaignID = &id
-	}
-	// Accept both "from" and "date_from" as aliases
-	fromParam := c.Query("from")
-	if fromParam == "" {
-		fromParam = c.Query("date_from")
-	}
-	if fromParam != "" {
-		t, err := time.Parse(time.RFC3339, fromParam)
-		if err == nil {
-			filter.From = t.UTC()
-		}
-	}
-	// Accept both "to" and "date_to" as aliases
-	toParam := c.Query("to")
-	if toParam == "" {
-		toParam = c.Query("date_to")
-	}
-	if toParam != "" {
-		t, err := time.Parse(time.RFC3339, toParam)
-		if err == nil {
-			filter.To = t.UTC()
-		}
-	}
-	filter.Page = page
-	filter.PageSize = pageSize
-
-	messages, total, err := a.query.ListMessages(c.Request.Context(), filter)
+	dbc.LatencyMs = float64(time.Since(start).Microseconds()) / 1000
 	if err != nil {
-		a.logger.Error("failed to list messages", zap.Error(err))
-		errorResponse(c, http.StatusInternalServerError, "failed to list messages")
-		return
+		dbc.Status, dbc.Details = "down", err.Error()
 	}
-	_ = offset
-
-	paginatedResponse(c, http.StatusOK, messages, total, page, pageSize)
+	components := []component{dbc}
+	if a.channelStats != nil {
+		depths := a.channelStats.ChannelDepths()
+		parts := make([]string, 0, len(depths))
+		for name, n := range depths {
+			parts = append(parts, name+"="+strconv.Itoa(n))
+		}
+		sort.Strings(parts)
+		components = append(components, component{Name: "pipeline", Status: "up", Details: strings.Join(parts, " ")})
+	}
+	status := "healthy"
+	for _, comp := range components {
+		if comp.Status != "up" {
+			status = "degraded"
+		}
+	}
+	single(c, http.StatusOK, gin.H{"status": status, "timestamp": time.Now().UTC(), "components": components})
 }
 
-// GetMessage handles GET /api/v1/monitoring/messages/:id with hex payloads.
-func (a *API) GetMessage(c *gin.Context) {
-	id, ok := parseUUID(c, "id")
-	if !ok {
-		return
-	}
-
-	msgID := uuid.MustParse(id)
-	msg, err := a.query.GetMessage(c.Request.Context(), msgID)
+func (a *API) getErrorSummary(c *gin.Context) {
+	campaignID, err := queryUUID(c, "campaign_id")
 	if err != nil {
-		a.logger.Error("failed to get message", zap.Error(err))
-		errorResponse(c, http.StatusInternalServerError, "failed to get message")
+		a.fail(c, err)
 		return
 	}
-	if msg == nil {
-		errorResponse(c, http.StatusNotFound, "message not found")
-		return
-	}
-
-	var card db.Card
-	if err := a.db.First(&card, "id = ?", msg.CardID).Error; err != nil {
-		a.logger.Error("failed to get message card", zap.Error(err))
-		errorResponse(c, http.StatusInternalServerError, "failed to get message card")
-		return
-	}
-	var campaign *db.Campaign
-	if msg.CampaignID != nil {
-		var loaded db.Campaign
-		if err := a.db.First(&loaded, "id = ?", *msg.CampaignID).Error; err == nil {
-			campaign = &loaded
-		}
-	}
-
-	// Build detailed response with hex payloads
-	response := gin.H{
-		"id":              msg.ID,
-		"campaign_id":     msg.CampaignID,
-		"card_id":         msg.CardID,
-		"direction":       msg.Direction,
-		"status":          msg.Status,
-		"smpp_message_id": msg.SMPPMessageID,
-		"dlr_status":      msg.DLRStatus,
-		"por_status_code": msg.PORStatusCode,
-		"created_at":      msg.CreatedAt,
-		"updated_at":      msg.UpdatedAt,
-		"card":            card,
-		"campaign":        campaign,
-	}
-
-	if len(msg.RawPayload) > 0 {
-		response["raw_payload_hex"] = hexutil.Encode(msg.RawPayload)
-	}
-	if len(msg.SecuredPayload) > 0 {
-		response["secured_payload_hex"] = hexutil.Encode(msg.SecuredPayload)
-	}
-	if len(msg.PORData) > 0 {
-		response["por_data_hex"] = hexutil.Encode(msg.PORData)
-	}
-
-	c.JSON(http.StatusOK, gin.H{"data": response})
-}
-
-// GetErrorSummary handles GET /api/v1/monitoring/errors.
-// Aggregates recent transport and PoR errors from the Scylla read model.
-func (a *API) GetErrorSummary(c *gin.Context) {
-	since := time.Now().UTC().Add(-24 * time.Hour)
-	var (
-		statusCounts []store.ErrorCount
-		dlrCounts    []store.ErrorCount
-		porCounts    []store.ErrorCount
-		err          error
-		campaignID   *uuid.UUID
-	)
-	if rawCampaignID := c.Query("campaign_id"); rawCampaignID != "" {
-		id, parseErr := uuid.Parse(rawCampaignID)
-		if parseErr != nil {
-			errorResponse(c, http.StatusBadRequest, "invalid campaign_id")
-			return
-		}
-		campaignID = &id
-		statusCounts, dlrCounts, porCounts, err = a.query.CampaignErrorSummary(c.Request.Context(), id, since)
-	} else {
-		statusCounts, dlrCounts, porCounts, err = a.query.ErrorSummary(c.Request.Context(), since)
-	}
+	summary, err := a.query.ErrorSummary(c.Request.Context(), time.Now().UTC().Add(-24*time.Hour), campaignID)
 	if err != nil {
-		a.logger.Error("failed to get error summary", zap.Error(err))
-		errorResponse(c, http.StatusInternalServerError, "failed to get error summary")
+		a.fail(c, err)
 		return
 	}
-
-	// Campaign card failures
-	type campaignErrorCount struct {
-		CampaignID   string `json:"campaign_id"`
-		CampaignName string `json:"campaign_name"`
-		FailedCount  int64  `json:"failed_count"`
-	}
-
-	var campaigns []db.Campaign
-	if err := a.db.Select("id, name").Find(&campaigns).Error; err != nil {
-		a.logger.Error("failed to load campaigns for error summary", zap.Error(err))
-		errorResponse(c, http.StatusInternalServerError, "failed to get error summary")
-		return
-	}
-	ids := make([]uuid.UUID, 0, len(campaigns))
-	names := make(map[uuid.UUID]string, len(campaigns))
-	for _, campaign := range campaigns {
-		if campaignID != nil && campaign.ID != *campaignID {
-			continue
-		}
-		ids = append(ids, campaign.ID)
-		names[campaign.ID] = campaign.Name
-	}
-	statsByCampaign, err := a.query.CampaignStatsBatch(c.Request.Context(), ids)
-	if err != nil {
-		a.logger.Error("failed to load campaign failure stats", zap.Error(err))
-		errorResponse(c, http.StatusInternalServerError, "failed to get error summary")
-		return
-	}
-	campaignErrors := make([]campaignErrorCount, 0)
-	for id, stats := range statsByCampaign {
-		if stats.Failed == 0 {
-			continue
-		}
-		campaignErrors = append(campaignErrors, campaignErrorCount{
-			CampaignID:   id.String(),
-			CampaignName: names[id],
-			FailedCount:  stats.Failed,
-		})
-	}
-	sort.Slice(campaignErrors, func(i, j int) bool { return campaignErrors[i].FailedCount > campaignErrors[j].FailedCount })
-	if len(campaignErrors) > 20 {
-		campaignErrors = campaignErrors[:20]
-	}
-
-	if campaignErrors == nil {
-		campaignErrors = []campaignErrorCount{}
-	}
-
-	c.JSON(http.StatusOK, gin.H{
-		"status_errors":   statusCounts,
-		"dlr_errors":      dlrCounts,
-		"por_errors":      porCounts,
-		"campaign_errors": campaignErrors,
-	})
+	single(c, http.StatusOK, summary)
 }
 
-func scyllaMessageFilterFromRequest(c *gin.Context, page, pageSize int) store.MessageFilter {
-	return store.MessageFilter{
-		Direction: c.Query("direction"),
-		Status:    c.Query("status"),
-		From:      time.Now().UTC().Add(-24 * time.Hour),
-		To:        time.Now().UTC(),
-		Page:      page,
-		PageSize:  pageSize,
-	}
-}
-
-// GetSettings handles GET /api/v1/settings.
-func (a *API) GetSettings(c *gin.Context) {
-	// Return platform-level settings. For now, these are read from context or defaults.
-	// In a full implementation these would be stored in a settings table.
-	settings := gin.H{
-		"sms_gateway": gin.H{
-			"type":    "smpp",
-			"host":    "",
-			"port":    2775,
-			"enabled": true,
-		},
-		"kafka": gin.H{
-			"brokers": []string{},
-			"enabled": true,
-		},
-		"ota": gin.H{
-			"default_max_retries":    3,
-			"default_max_concat_sms": 7,
-			"default_buffer_size":    180,
-		},
-	}
-
-	c.JSON(http.StatusOK, gin.H{"data": settings})
-}
-
-// UpdateSettings handles PUT /api/v1/settings.
-func (a *API) UpdateSettings(c *gin.Context) {
-	var settings map[string]interface{}
-	if err := c.ShouldBindJSON(&settings); err != nil {
-		errorResponse(c, http.StatusBadRequest, err.Error())
-		return
-	}
-
-	// In a full implementation, persist settings to a database table.
-	// For now, acknowledge receipt.
-	a.logger.Info("settings update received", zap.Any("settings", settings))
-
-	c.JSON(http.StatusOK, gin.H{
-		"message": "settings updated",
-		"data":    settings,
+// getSettings returns the engine's effective console settings (read-only).
+func (a *API) getSettings(c *gin.Context) {
+	single(c, http.StatusOK, gin.H{
+		"product_name":         a.runtime.ProductName,
+		"sim_view_url":         a.runtime.SimViewURL,
+		"lab":                  a.runtime.Lab,
+		"default_max_attempts": 1,
 	})
 }

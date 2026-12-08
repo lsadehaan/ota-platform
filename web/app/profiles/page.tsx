@@ -1,134 +1,93 @@
 "use client"
 
-import React, { useState, useCallback } from "react"
+import React, { useState } from "react"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { useQuery } from "@tanstack/react-query"
-import { profilesAPI } from "@/lib/api"
-import type { Profile, PaginatedResponse } from "@/lib/types"
+import { Plus, Search } from "lucide-react"
 import { Button } from "@/components/ui/button"
-import { Badge } from "@/components/ui/badge"
-import { DataTable } from "@/components/card-table/data-table"
-import { Plus } from "lucide-react"
-import type { ColumnDef } from "@tanstack/react-table"
-
-function formatDate(dateStr: string) {
-  if (!dateStr) return "-"
-  return new Date(dateStr).toLocaleDateString("en-US", {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-  })
-}
-
-const columns: ColumnDef<Profile, any>[] = [
-  {
-    accessorKey: "name",
-    header: "Name",
-    cell: ({ row }) => (
-      <span className="font-medium">{row.original.name}</span>
-    ),
-  },
-  {
-    id: "card_count",
-    header: "Card Count",
-    cell: ({ row }) => {
-      const count = (row.original as any).card_count ?? 0
-      return <span>{count}</span>
-    },
-  },
-  {
-    id: "application_count",
-    header: "Applications",
-    cell: ({ row }) => (
-      <span>{row.original.applications?.length ?? 0}</span>
-    ),
-  },
-  {
-    id: "max_concat",
-    header: "Max Concat",
-    cell: ({ row }) => {
-      const maxConcat = (row.original as any).max_concat_sms ?? "-"
-      return <span>{maxConcat}</span>
-    },
-  },
-  {
-    id: "security_bytes_type",
-    header: "Security Bytes",
-    cell: ({ row }) => {
-      const sbType = (row.original as any).security_bytes_type
-      return sbType ? (
-        <Badge variant="secondary">{sbType}</Badge>
-      ) : (
-        <span className="text-muted-foreground">-</span>
-      )
-    },
-  },
-  {
-    accessorKey: "created_at",
-    header: "Created",
-    cell: ({ row }) => (
-      <span className="text-muted-foreground">
-        {formatDate(row.original.created_at)}
-      </span>
-    ),
-  },
-]
+import { Input } from "@/components/ui/input"
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
+import { ErrorBox, PageHeader } from "@/components/common"
+import { profilesAPI } from "@/lib/api"
+import { useAuth } from "@/lib/auth"
 
 export default function ProfilesPage() {
   const router = useRouter()
-  const [page, setPage] = useState(1)
-  const pageSize = 20
-
-  const { data, isLoading } = useQuery<PaginatedResponse<Profile>>({
-    queryKey: ["profiles", page],
-    queryFn: () =>
-      profilesAPI.list({
-        page: page.toString(),
-        page_size: pageSize.toString(),
-      }),
-  })
-
-  const profiles = data?.data ?? []
-  const total = data?.total ?? 0
-
-  const handleRowClick = useCallback(
-    (profile: Profile) => {
-      router.push(`/profiles/${profile.id}`)
-    },
-    [router]
-  )
+  const { can } = useAuth()
+  const [search, setSearch] = useState("")
+  const q = useQuery({ queryKey: ["profiles", { search }], queryFn: () => profilesAPI.list({ search }) })
 
   return (
-    <div className="space-y-6">
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-3xl font-bold tracking-tight">Profiles</h1>
-          <p className="text-muted-foreground mt-1">
-            Manage OTA security profiles and application configurations
-          </p>
-        </div>
-        <Link href="/profiles/new">
-          <Button>
-            <Plus className="mr-2 h-4 w-4" />
-            New Profile
-          </Button>
-        </Link>
-      </div>
-
-      <DataTable
-        columns={columns}
-        data={profiles}
-        isLoading={isLoading}
-        onRowClick={handleRowClick}
-        emptyMessage="No profiles found. Create one to get started."
-        pagination={{
-          page,
-          pageSize,
-          total,
-          onPageChange: setPage,
-        }}
+    <div>
+      <PageHeader
+        title="Profiles"
+        description="A profile describes a card type: how its SMS are framed and which applications (TARs) it has, with their security settings."
+        actions={
+          can("admin") && (
+            <Button asChild>
+              <Link href="/profiles/new/">
+                <Plus className="mr-2 h-4 w-4" /> New profile
+              </Link>
+            </Button>
+          )
+        }
       />
+      <div className="relative mb-4 w-72">
+        <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
+        <Input aria-label="Search profiles" placeholder="Search by name" className="pl-9" value={search} onChange={(e) => setSearch(e.target.value)} />
+      </div>
+      <ErrorBox error={q.error} className="mb-4" />
+      <div className="rounded-md border">
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>Name</TableHead>
+              <TableHead>Applications (TAR)</TableHead>
+              <TableHead>Cards</TableHead>
+              <TableHead>PID / DCS</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {q.isLoading ? (
+              <TableRow>
+                <TableCell colSpan={4} className="text-muted-foreground">
+                  Loading
+                </TableCell>
+              </TableRow>
+            ) : (q.data?.data.length ?? 0) === 0 ? (
+              <TableRow>
+                <TableCell colSpan={4} className="text-muted-foreground">
+                  No profiles yet. {can("admin") ? "Create one, or use a preset while registering a card." : ""}
+                </TableCell>
+              </TableRow>
+            ) : (
+              q.data!.data.map((p) => (
+                <TableRow key={p.id} className="cursor-pointer" onClick={() => router.push(`/profiles/view/?id=${p.id}`)}>
+                  <TableCell>
+                    <Link href={`/profiles/view/?id=${p.id}`} className="font-medium hover:underline" onClick={(e) => e.stopPropagation()}>
+                      {p.name}
+                    </Link>
+                  </TableCell>
+                  <TableCell className="text-sm">
+                    {(p.applications ?? []).length === 0
+                      ? "—"
+                      : p.applications.map((a) => (
+                          <span key={a.id} className="mr-3 inline-block">
+                            {a.name} <code className="font-mono text-xs text-muted-foreground">{a.tar}</code>
+                          </span>
+                        ))}
+                  </TableCell>
+                  <TableCell className="tabular-nums">{p.card_count}</TableCell>
+                  <TableCell className="text-sm tabular-nums">
+                    {p.pid} / {p.dcs}
+                  </TableCell>
+                </TableRow>
+              ))
+            )}
+          </TableBody>
+        </Table>
+      </div>
     </div>
   )
 }

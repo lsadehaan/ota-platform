@@ -1,68 +1,90 @@
 package controlplane
 
 import (
-	"fmt"
+	"errors"
 	"net/http"
+	"slices"
+	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
-	"go.uber.org/zap"
 	"gorm.io/gorm"
 
 	"ota-platform/internal/db"
-	"ota-platform/pkg/hexutil"
 )
 
-// CreateProfileRequest is the request body for POST /api/v1/profiles.
-type CreateProfileRequest struct {
-	Name              string                     `json:"name" binding:"required"`
-	MaxConcatSMS      *int                       `json:"max_concat_sms"`
-	BufferSize        *int                       `json:"buffer_size"`
-	PID               *int16                     `json:"pid"`
-	DCS               *int16                     `json:"dcs"`
-	SecurityBytesType string                     `json:"security_bytes_type"`
-	Applications      []CreateApplicationRequest `json:"applications"`
+// Application enums (docs/api-v1.md).
+var (
+	algos       = []string{"DES", "AES"}
+	desKicModes = []string{"DES_CBC", "TRIPLE_DES_CBC_2_KEYS", "TRIPLE_DES_CBC_3_KEYS"}
+	certModes   = []string{"NO_SECURITY", "RC", "CC"}
+	counterMode = []string{"NO_COUNTER", "COUNTER_NO_REPLAY", "COUNTER_MUST_BE_HIGHER", "COUNTER_MUST_BE_ONE_HIGHER"}
+	porModes    = []string{"NO_REPLY", "REPLY_ALWAYS", "REPLY_ON_ERROR"}
+	porProtos   = []string{"SMS_DELIVER_REPORT", "SMS_SUBMIT"}
+)
+
+type applicationView struct {
+	ID                uuid.UUID `json:"id"`
+	ProfileID         uuid.UUID `json:"profile_id"`
+	Name              string    `json:"name"`
+	TAR               string    `json:"tar"`
+	KIcAlgo           string    `json:"kic_algo"`
+	KIcMode           string    `json:"kic_mode"`
+	KIcKeysetID       int       `json:"kic_keyset_id"`
+	KIdAlgo           string    `json:"kid_algo"`
+	KIdMode           string    `json:"kid_mode"`
+	KIdKeysetID       int       `json:"kid_keyset_id"`
+	CertificationMode string    `json:"certification_mode"`
+	Ciphered          bool      `json:"ciphered"`
+	CounterMode       string    `json:"counter_mode"`
+	PORMode           string    `json:"por_mode"`
+	PORProtocol       string    `json:"por_protocol"`
+	PORCiphered       bool      `json:"por_ciphered"`
+	PORCertMode       string    `json:"por_cert_mode"`
 }
 
-// UpdateProfileRequest is the request body for PUT /api/v1/profiles/:id.
-type UpdateProfileRequest struct {
-	Name              *string `json:"name"`
-	MaxConcatSMS      *int    `json:"max_concat_sms"`
-	BufferSize        *int    `json:"buffer_size"`
-	PID               *int16  `json:"pid"`
-	DCS               *int16  `json:"dcs"`
-	SecurityBytesType *string `json:"security_bytes_type"`
+func appView(app db.Application) applicationView {
+	return applicationView{
+		ID: app.ID, ProfileID: app.ProfileID, Name: app.Name, TAR: lowerHex(app.TAR),
+		KIcAlgo: app.KIcAlgo, KIcMode: app.KIcMode, KIcKeysetID: int(app.KIcKeysetID),
+		KIdAlgo: app.KIdAlgo, KIdMode: app.KIdMode, KIdKeysetID: int(app.KIdKeysetID),
+		CertificationMode: app.CertificationMode, Ciphered: app.Ciphered, CounterMode: app.CounterMode,
+		PORMode: app.PORMode, PORProtocol: app.PORProtocol, PORCiphered: app.PORCiphered, PORCertMode: app.PORCertMode,
+	}
 }
 
-// CreateApplicationRequest is the request body for POST /api/v1/profiles/:id/applications.
-type CreateApplicationRequest struct {
-	Name              string `json:"name" binding:"required"`
-	TAR               string `json:"tar" binding:"required"`
-	KIcAlgo           string `json:"kic_algo"`
-	KIcMode           string `json:"kic_mode"`
-	KIcKeysetID       *int16 `json:"kic_keyset_id"`
-	KIdAlgo           string `json:"kid_algo"`
-	KIdMode           string `json:"kid_mode"`
-	KIdKeysetID       *int16 `json:"kid_keyset_id"`
-	CertificationMode string `json:"certification_mode"`
-	Ciphered          *bool  `json:"ciphered"`
-	CounterMode       string `json:"counter_mode"`
-	PORMode           string `json:"por_mode"`
-	PORProtocol       string `json:"por_protocol"`
-	PORCiphered       *bool  `json:"por_ciphered"`
-	PORCertMode       string `json:"por_cert_mode"`
+type profileView struct {
+	ID           uuid.UUID         `json:"id"`
+	Name         string            `json:"name"`
+	PID          int               `json:"pid"`
+	DCS          int               `json:"dcs"`
+	BufferSize   int               `json:"buffer_size"`
+	MaxConcatSMS int               `json:"max_concat_sms"`
+	CreatedAt    time.Time         `json:"created_at"`
+	CardCount    int64             `json:"card_count"`
+	Applications []applicationView `json:"applications"`
 }
 
-// UpdateApplicationRequest is the request body for PUT /api/v1/profiles/:id/applications/:appId.
-type UpdateApplicationRequest struct {
+// profileFields is the writable part of a profile; nil = not given.
+type profileFields struct {
+	Name         *string `json:"name"`
+	PID          *int    `json:"pid"`
+	DCS          *int    `json:"dcs"`
+	BufferSize   *int    `json:"buffer_size"`
+	MaxConcatSMS *int    `json:"max_concat_sms"`
+}
+
+// applicationFields is the writable part of an application; nil = not given.
+type applicationFields struct {
 	Name              *string `json:"name"`
 	TAR               *string `json:"tar"`
 	KIcAlgo           *string `json:"kic_algo"`
 	KIcMode           *string `json:"kic_mode"`
-	KIcKeysetID       *int16  `json:"kic_keyset_id"`
+	KIcKeysetID       *int    `json:"kic_keyset_id"`
 	KIdAlgo           *string `json:"kid_algo"`
 	KIdMode           *string `json:"kid_mode"`
-	KIdKeysetID       *int16  `json:"kid_keyset_id"`
+	KIdKeysetID       *int    `json:"kid_keyset_id"`
 	CertificationMode *string `json:"certification_mode"`
 	Ciphered          *bool   `json:"ciphered"`
 	CounterMode       *string `json:"counter_mode"`
@@ -72,484 +94,547 @@ type UpdateApplicationRequest struct {
 	PORCertMode       *string `json:"por_cert_mode"`
 }
 
-// ListProfiles handles GET /api/v1/profiles with card count and application count.
-func (a *API) ListProfiles(c *gin.Context) {
+// applyProfile copies the given fields onto p and validates the result. On
+// create every field is required.
+func applyProfile(p *db.Profile, f profileFields, create bool) error {
+	if create {
+		for name, missing := range map[string]bool{
+			"name": f.Name == nil, "pid": f.PID == nil, "dcs": f.DCS == nil,
+			"buffer_size": f.BufferSize == nil, "max_concat_sms": f.MaxConcatSMS == nil,
+		} {
+			if missing {
+				return errInvalid("%s is required.", name)
+			}
+		}
+	}
+	if f.Name != nil {
+		p.Name = strings.TrimSpace(*f.Name)
+		if p.Name == "" {
+			return errInvalid("Give the profile a name.")
+		}
+	}
+	if f.PID != nil {
+		if *f.PID < 0 || *f.PID > 255 {
+			return errInvalid("pid must be 0–255.")
+		}
+		p.PID = int16(*f.PID)
+	}
+	if f.DCS != nil {
+		if *f.DCS < 0 || *f.DCS > 255 {
+			return errInvalid("dcs must be 0–255.")
+		}
+		p.DCS = int16(*f.DCS)
+	}
+	if f.BufferSize != nil {
+		if *f.BufferSize < 1 || *f.BufferSize > 65535 {
+			return errInvalid("buffer_size must be 1–65535.")
+		}
+		p.BufferSize = *f.BufferSize
+	}
+	if f.MaxConcatSMS != nil {
+		if *f.MaxConcatSMS < 1 || *f.MaxConcatSMS > 255 {
+			return errInvalid("max_concat_sms must be 1–255.")
+		}
+		p.MaxConcatSMS = *f.MaxConcatSMS
+	}
+	return nil
+}
+
+func setEnum(dst *string, v *string, field string, allowed []string) error {
+	if v == nil {
+		return nil
+	}
+	s := strings.ToUpper(strings.TrimSpace(*v))
+	if !slices.Contains(allowed, s) {
+		return errInvalid("%s must be one of %s.", field, strings.Join(allowed, ", "))
+	}
+	*dst = s
+	return nil
+}
+
+func setKeyset(dst *int16, v *int, field string) error {
+	if v == nil {
+		return nil
+	}
+	if *v < 1 || *v > 15 {
+		return errInvalid("%s must be 1–15.", field)
+	}
+	*dst = int16(*v)
+	return nil
+}
+
+// parseTAR accepts 6 hex digits in either case (spaces ignored).
+func parseTAR(s string) ([]byte, error) {
+	b, err := parseHex(s)
+	if err != nil || len(b) != 3 {
+		return nil, errInvalid("tar must be 6 hex digits, e.g. b00011.")
+	}
+	return b, nil
+}
+
+// applyApplication copies the given fields onto app and validates the
+// result. On create all fields except the two booleans are required.
+func applyApplication(app *db.Application, f applicationFields, create bool) error {
+	if create {
+		required := []struct {
+			name    string
+			missing bool
+		}{
+			{"name", f.Name == nil}, {"tar", f.TAR == nil},
+			{"kic_algo", f.KIcAlgo == nil}, {"kic_mode", f.KIcMode == nil}, {"kic_keyset_id", f.KIcKeysetID == nil},
+			{"kid_algo", f.KIdAlgo == nil}, {"kid_mode", f.KIdMode == nil}, {"kid_keyset_id", f.KIdKeysetID == nil},
+			{"certification_mode", f.CertificationMode == nil}, {"counter_mode", f.CounterMode == nil},
+			{"por_mode", f.PORMode == nil}, {"por_protocol", f.PORProtocol == nil}, {"por_cert_mode", f.PORCertMode == nil},
+		}
+		for _, r := range required {
+			if r.missing {
+				return errInvalid("Application: %s is required.", r.name)
+			}
+		}
+	}
+	if f.Name != nil {
+		app.Name = strings.TrimSpace(*f.Name)
+		if app.Name == "" {
+			return errInvalid("Give the application a name.")
+		}
+	}
+	if f.TAR != nil {
+		tar, err := parseTAR(*f.TAR)
+		if err != nil {
+			return err
+		}
+		app.TAR = tar
+	}
+	for _, step := range []error{
+		setEnum(&app.KIcAlgo, f.KIcAlgo, "kic_algo", algos),
+		setEnum(&app.KIcMode, f.KIcMode, "kic_mode", append(slices.Clone(desKicModes), "AES_CBC")),
+		setKeyset(&app.KIcKeysetID, f.KIcKeysetID, "kic_keyset_id"),
+		setEnum(&app.KIdAlgo, f.KIdAlgo, "kid_algo", algos),
+		setEnum(&app.KIdMode, f.KIdMode, "kid_mode", append(slices.Clone(desKicModes), "AES_CMAC")),
+		setKeyset(&app.KIdKeysetID, f.KIdKeysetID, "kid_keyset_id"),
+		setEnum(&app.CertificationMode, f.CertificationMode, "certification_mode", certModes),
+		setEnum(&app.CounterMode, f.CounterMode, "counter_mode", counterMode),
+		setEnum(&app.PORMode, f.PORMode, "por_mode", porModes),
+		setEnum(&app.PORProtocol, f.PORProtocol, "por_protocol", porProtos),
+		setEnum(&app.PORCertMode, f.PORCertMode, "por_cert_mode", certModes),
+	} {
+		if step != nil {
+			return step
+		}
+	}
+	if f.Ciphered != nil {
+		app.Ciphered = *f.Ciphered
+	}
+	if f.PORCiphered != nil {
+		app.PORCiphered = *f.PORCiphered
+	}
+	if (app.KIcAlgo == "AES") != (app.KIcMode == "AES_CBC") {
+		return errInvalid("kic_mode %s does not fit kic_algo %s.", app.KIcMode, app.KIcAlgo)
+	}
+	if (app.KIdAlgo == "AES") != (app.KIdMode == "AES_CMAC") {
+		return errInvalid("kid_mode %s does not fit kid_algo %s.", app.KIdMode, app.KIdAlgo)
+	}
+	return nil
+}
+
+// applicationWriteError maps constraint violations of an application write.
+func applicationWriteError(err error, tar []byte) error {
+	if isUniqueViolation(err, "applications_profile_id_tar_key") {
+		return errConflict("This profile already has an application with TAR %s.", lowerHex(tar))
+	}
+	return err
+}
+
+// profileViews loads profiles with their applications and card counts, in
+// the order of ids.
+func (a *API) profileViews(c *gin.Context, ids []uuid.UUID) ([]profileView, error) {
+	out := make([]profileView, 0, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	ctx := c.Request.Context()
 	var profiles []db.Profile
-	query := a.db.Model(&db.Profile{})
-
-	if search := c.Query("search"); search != "" {
-		query = query.Where("name ILIKE ? ESCAPE '\\'", "%"+escapeLike(search)+"%")
-	}
-
-	if err := query.
-		Preload("Applications").
-		Order("created_at DESC").
+	if err := a.db.WithContext(ctx).Where("id IN ?", ids).
+		Preload("Applications", func(tx *gorm.DB) *gorm.DB { return tx.Order("tar") }).
 		Find(&profiles).Error; err != nil {
-		a.logger.Error("failed to list profiles", zap.Error(err))
-		errorResponse(c, http.StatusInternalServerError, "failed to list profiles")
-		return
+		return nil, err
 	}
-
-	// Build response with counts
-	type profileResponse struct {
-		db.Profile
-		CardCount        int64 `json:"card_count"`
-		ApplicationCount int   `json:"application_count"`
+	var counts []struct {
+		ProfileID uuid.UUID
+		N         int64
 	}
-
-	result := make([]profileResponse, 0, len(profiles))
+	if err := a.db.WithContext(ctx).Raw(
+		"SELECT profile_id, count(*) AS n FROM cards WHERE profile_id IN ? GROUP BY profile_id", ids).Scan(&counts).Error; err != nil {
+		return nil, err
+	}
+	countBy := make(map[uuid.UUID]int64, len(counts))
+	for _, n := range counts {
+		countBy[n.ProfileID] = n.N
+	}
+	byID := make(map[uuid.UUID]db.Profile, len(profiles))
 	for _, p := range profiles {
-		var cardCount int64
-		a.db.Model(&db.Card{}).Where("profile_id = ?", p.ID).Count(&cardCount)
-		result = append(result, profileResponse{
-			Profile:          p,
-			CardCount:        cardCount,
-			ApplicationCount: len(p.Applications),
+		byID[p.ID] = p
+	}
+	for _, id := range ids {
+		p, ok := byID[id]
+		if !ok {
+			continue
+		}
+		apps := make([]applicationView, 0, len(p.Applications))
+		for _, app := range p.Applications {
+			apps = append(apps, appView(app))
+		}
+		out = append(out, profileView{
+			ID: p.ID, Name: p.Name, PID: int(p.PID), DCS: int(p.DCS), BufferSize: p.BufferSize,
+			MaxConcatSMS: p.MaxConcatSMS, CreatedAt: p.CreatedAt.UTC(), CardCount: countBy[p.ID], Applications: apps,
 		})
 	}
-
-	c.JSON(http.StatusOK, gin.H{"data": result})
+	return out, nil
 }
 
-// CreateProfile handles POST /api/v1/profiles with optional nested applications.
-func (a *API) CreateProfile(c *gin.Context) {
-	var req CreateProfileRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		errorResponse(c, http.StatusBadRequest, err.Error())
-		return
-	}
-
-	profile := db.Profile{
-		Name: req.Name,
-	}
-
-	if req.MaxConcatSMS != nil {
-		profile.MaxConcatSMS = *req.MaxConcatSMS
-	} else {
-		profile.MaxConcatSMS = 7
-	}
-	if req.BufferSize != nil {
-		profile.BufferSize = *req.BufferSize
-	} else {
-		profile.BufferSize = 180
-	}
-	if req.PID != nil {
-		profile.PID = *req.PID
-	}
-	if req.DCS != nil {
-		profile.DCS = *req.DCS
-	}
-	if req.SecurityBytesType != "" {
-		profile.SecurityBytesType = req.SecurityBytesType
-	} else {
-		profile.SecurityBytesType = "WITH_LENGTHS_AND_UDHL"
-	}
-
-	err := a.db.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Create(&profile).Error; err != nil {
-			return err
-		}
-
-		// Create nested applications if provided
-		for _, appReq := range req.Applications {
-			app, err := buildApplicationFromRequest(profile.ID, &appReq)
-			if err != nil {
-				return err
-			}
-			if err := tx.Create(app).Error; err != nil {
-				return err
-			}
-		}
-
-		return nil
-	})
-
+func (a *API) profileView(c *gin.Context, id uuid.UUID) (profileView, error) {
+	views, err := a.profileViews(c, []uuid.UUID{id})
 	if err != nil {
-		a.logger.Error("failed to create profile", zap.Error(err))
-		errorResponse(c, http.StatusInternalServerError, "failed to create profile")
-		return
+		return profileView{}, err
 	}
-
-	// Reload with applications
-	a.db.Preload("Applications").First(&profile, "id = ?", profile.ID)
-
-	c.JSON(http.StatusCreated, gin.H{"data": profile})
+	if len(views) == 0 {
+		return profileView{}, errNotFound("No profile with this ID.")
+	}
+	return views[0], nil
 }
 
-// GetProfile handles GET /api/v1/profiles/:id with applications and card count.
-func (a *API) GetProfile(c *gin.Context) {
-	id, ok := parseUUID(c, "id")
-	if !ok {
+func (a *API) listProfiles(c *gin.Context) {
+	p, err := paging(c)
+	if err != nil {
+		a.fail(c, err)
 		return
 	}
+	q := a.db.WithContext(c.Request.Context()).Model(&db.Profile{})
+	if search := strings.TrimSpace(c.Query("search")); search != "" {
+		q = q.Where("name ILIKE ?", "%"+escapeLike(search)+"%")
+	}
+	var total int64
+	if err := q.Count(&total).Error; err != nil {
+		a.fail(c, err)
+		return
+	}
+	var ids []uuid.UUID
+	if err := q.Order("name").Offset(p.offset()).Limit(p.Size).Pluck("id", &ids).Error; err != nil {
+		a.fail(c, err)
+		return
+	}
+	views, err := a.profileViews(c, ids)
+	if err != nil {
+		a.fail(c, err)
+		return
+	}
+	listResponse(c, views, total, p)
+}
 
-	var profile db.Profile
-	if err := a.db.
-		Preload("Applications").
-		First(&profile, "id = ?", id).Error; err != nil {
-		if err == gorm.ErrRecordNotFound {
-			errorResponse(c, http.StatusNotFound, "profile not found")
+func (a *API) getProfile(c *gin.Context) {
+	id, err := pathUUID(c, "id")
+	if err != nil {
+		a.fail(c, err)
+		return
+	}
+	v, err := a.profileView(c, id)
+	if err != nil {
+		a.fail(c, err)
+		return
+	}
+	single(c, http.StatusOK, v)
+}
+
+func (a *API) createProfile(c *gin.Context) {
+	var req struct {
+		profileFields
+		Applications []applicationFields `json:"applications"`
+	}
+	if err := bindJSON(c, &req); err != nil {
+		a.fail(c, err)
+		return
+	}
+	profile := db.Profile{ID: uuid.New()}
+	if err := applyProfile(&profile, req.profileFields, true); err != nil {
+		a.fail(c, err)
+		return
+	}
+	apps := make([]db.Application, 0, len(req.Applications))
+	seen := map[string]bool{}
+	for _, f := range req.Applications {
+		app := db.Application{ID: uuid.New(), ProfileID: profile.ID}
+		if err := applyApplication(&app, f, true); err != nil {
+			a.fail(c, err)
 			return
 		}
-		a.logger.Error("failed to get profile", zap.Error(err))
-		errorResponse(c, http.StatusInternalServerError, "failed to get profile")
-		return
-	}
-
-	// Count cards for this profile
-	var cardCount int64
-	a.db.Model(&db.Card{}).Where("profile_id = ?", id).Count(&cardCount)
-
-	c.JSON(http.StatusOK, gin.H{
-		"data":       profile,
-		"card_count": cardCount,
-	})
-}
-
-// UpdateProfile handles PUT /api/v1/profiles/:id.
-func (a *API) UpdateProfile(c *gin.Context) {
-	id, ok := parseUUID(c, "id")
-	if !ok {
-		return
-	}
-
-	var profile db.Profile
-	if err := a.db.First(&profile, "id = ?", id).Error; err != nil {
-		if err == gorm.ErrRecordNotFound {
-			errorResponse(c, http.StatusNotFound, "profile not found")
+		if seen[lowerHex(app.TAR)] {
+			a.fail(c, errConflict("TAR %s is listed twice.", lowerHex(app.TAR)))
 			return
 		}
-		a.logger.Error("failed to find profile", zap.Error(err))
-		errorResponse(c, http.StatusInternalServerError, "failed to find profile")
-		return
+		seen[lowerHex(app.TAR)] = true
+		apps = append(apps, app)
 	}
-
-	var req UpdateProfileRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		errorResponse(c, http.StatusBadRequest, err.Error())
-		return
-	}
-
-	updates := make(map[string]interface{})
-	if req.Name != nil {
-		updates["name"] = *req.Name
-	}
-	if req.MaxConcatSMS != nil {
-		updates["max_concat_sms"] = *req.MaxConcatSMS
-	}
-	if req.BufferSize != nil {
-		updates["buffer_size"] = *req.BufferSize
-	}
-	if req.PID != nil {
-		updates["pid"] = *req.PID
-	}
-	if req.DCS != nil {
-		updates["dcs"] = *req.DCS
-	}
-	if req.SecurityBytesType != nil {
-		updates["security_bytes_type"] = *req.SecurityBytesType
-	}
-
-	if len(updates) == 0 {
-		errorResponse(c, http.StatusBadRequest, "no fields to update")
-		return
-	}
-
-	if err := a.db.Model(&profile).Updates(updates).Error; err != nil {
-		a.logger.Error("failed to update profile", zap.Error(err))
-		errorResponse(c, http.StatusInternalServerError, "failed to update profile")
-		return
-	}
-
-	a.db.Preload("Applications").First(&profile, "id = ?", id)
-	c.JSON(http.StatusOK, gin.H{"data": profile})
-}
-
-// DeleteProfile handles DELETE /api/v1/profiles/:id.
-func (a *API) DeleteProfile(c *gin.Context) {
-	id, ok := parseUUID(c, "id")
-	if !ok {
-		return
-	}
-
-	// Check for cards using this profile
-	var cardCount int64
-	a.db.Model(&db.Card{}).Where("profile_id = ?", id).Count(&cardCount)
-	if cardCount > 0 {
-		errorResponse(c, http.StatusConflict, "cannot delete profile with associated cards")
-		return
-	}
-
-	err := a.db.Transaction(func(tx *gorm.DB) error {
-		// Delete applications first
-		if err := tx.Where("profile_id = ?", id).Delete(&db.Application{}).Error; err != nil {
+	err := a.db.WithContext(c.Request.Context()).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Omit("Applications", "Cards").Create(&profile).Error; err != nil {
+			if isUniqueViolation(err, "profiles_name_key") {
+				return errConflict("A profile named %q already exists.", profile.Name)
+			}
 			return err
 		}
-		result := tx.Delete(&db.Profile{}, "id = ?", id)
-		if result.Error != nil {
-			return result.Error
-		}
-		if result.RowsAffected == 0 {
-			return gorm.ErrRecordNotFound
+		for i := range apps {
+			if err := tx.Omit("Profile").Create(&apps[i]).Error; err != nil {
+				return applicationWriteError(err, apps[i].TAR)
+			}
 		}
 		return nil
 	})
-
 	if err != nil {
-		if err == gorm.ErrRecordNotFound {
-			errorResponse(c, http.StatusNotFound, "profile not found")
-			return
-		}
-		a.logger.Error("failed to delete profile", zap.Error(err))
-		errorResponse(c, http.StatusInternalServerError, "failed to delete profile")
+		a.fail(c, err)
 		return
 	}
-
-	c.JSON(http.StatusOK, gin.H{"message": "profile deleted"})
+	v, err := a.profileView(c, profile.ID)
+	if err != nil {
+		a.fail(c, err)
+		return
+	}
+	single(c, http.StatusCreated, v)
 }
 
-// CreateApplication handles POST /api/v1/profiles/:id/applications.
-func (a *API) CreateApplication(c *gin.Context) {
-	profileIDStr, ok := parseUUID(c, "id")
-	if !ok {
-		return
-	}
-
-	profileID, _ := uuid.Parse(profileIDStr)
-
-	// Verify profile exists
-	var profile db.Profile
-	if err := a.db.First(&profile, "id = ?", profileID).Error; err != nil {
-		if err == gorm.ErrRecordNotFound {
-			errorResponse(c, http.StatusNotFound, "profile not found")
-			return
+func (a *API) loadProfile(c *gin.Context, id uuid.UUID) (db.Profile, error) {
+	var p db.Profile
+	if err := a.db.WithContext(c.Request.Context()).First(&p, "id = ?", id).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return p, errNotFound("No profile with this ID.")
 		}
-		a.logger.Error("failed to find profile", zap.Error(err))
-		errorResponse(c, http.StatusInternalServerError, "failed to find profile")
-		return
+		return p, err
 	}
-
-	var req CreateApplicationRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		errorResponse(c, http.StatusBadRequest, err.Error())
-		return
-	}
-
-	app, err := buildApplicationFromRequest(profileID, &req)
-	if err != nil {
-		errorResponse(c, http.StatusBadRequest, err.Error())
-		return
-	}
-
-	if err := a.db.Create(app).Error; err != nil {
-		a.logger.Error("failed to create application", zap.Error(err))
-		errorResponse(c, http.StatusInternalServerError, "failed to create application")
-		return
-	}
-
-	c.JSON(http.StatusCreated, gin.H{"data": app})
+	return p, nil
 }
 
-// UpdateApplication handles PUT /api/v1/profiles/:id/applications/:appId.
-func (a *API) UpdateApplication(c *gin.Context) {
-	profileIDStr, ok := parseUUID(c, "id")
-	if !ok {
+func (a *API) updateProfile(c *gin.Context) {
+	id, err := pathUUID(c, "id")
+	if err != nil {
+		a.fail(c, err)
 		return
 	}
-	appIDStr, ok := parseUUID(c, "appId")
-	if !ok {
+	var req profileFields
+	if err := bindJSON(c, &req); err != nil {
+		a.fail(c, err)
 		return
 	}
+	profile, err := a.loadProfile(c, id)
+	if err != nil {
+		a.fail(c, err)
+		return
+	}
+	if err := applyProfile(&profile, req, false); err != nil {
+		a.fail(c, err)
+		return
+	}
+	if err := a.db.WithContext(c.Request.Context()).Model(&db.Profile{}).Where("id = ?", id).Updates(map[string]any{
+		"name": profile.Name, "pid": profile.PID, "dcs": profile.DCS,
+		"buffer_size": profile.BufferSize, "max_concat_sms": profile.MaxConcatSMS,
+	}).Error; err != nil {
+		if isUniqueViolation(err, "profiles_name_key") {
+			a.fail(c, errConflict("A profile named %q already exists.", profile.Name))
+			return
+		}
+		a.fail(c, err)
+		return
+	}
+	v, err := a.profileView(c, id)
+	if err != nil {
+		a.fail(c, err)
+		return
+	}
+	single(c, http.StatusOK, v)
+}
 
+func (a *API) deleteProfile(c *gin.Context) {
+	id, err := pathUUID(c, "id")
+	if err != nil {
+		a.fail(c, err)
+		return
+	}
+	ctx := c.Request.Context()
+	if _, err := a.loadProfile(c, id); err != nil {
+		a.fail(c, err)
+		return
+	}
+	var cards int64
+	if err := a.db.WithContext(ctx).Model(&db.Card{}).Where("profile_id = ?", id).Count(&cards).Error; err != nil {
+		a.fail(c, err)
+		return
+	}
+	if cards > 0 {
+		a.fail(c, errConflict("%d card(s) use this profile. Delete or move them first.", cards))
+		return
+	}
+	if err := a.db.WithContext(ctx).Delete(&db.Profile{}, "id = ?", id).Error; err != nil {
+		if isForeignKeyViolation(err) {
+			a.fail(c, errConflict("Campaigns use applications of this profile, so it cannot be deleted."))
+			return
+		}
+		a.fail(c, err)
+		return
+	}
+	single(c, http.StatusOK, gin.H{"id": id})
+}
+
+func (a *API) createApplication(c *gin.Context) {
+	profileID, err := pathUUID(c, "id")
+	if err != nil {
+		a.fail(c, err)
+		return
+	}
+	var req applicationFields
+	if err := bindJSON(c, &req); err != nil {
+		a.fail(c, err)
+		return
+	}
+	if _, err := a.loadProfile(c, profileID); err != nil {
+		a.fail(c, err)
+		return
+	}
+	app := db.Application{ID: uuid.New(), ProfileID: profileID}
+	if err := applyApplication(&app, req, true); err != nil {
+		a.fail(c, err)
+		return
+	}
+	if err := a.db.WithContext(c.Request.Context()).Omit("Profile").Create(&app).Error; err != nil {
+		a.fail(c, applicationWriteError(err, app.TAR))
+		return
+	}
+	single(c, http.StatusCreated, appView(app))
+}
+
+func (a *API) loadApplication(c *gin.Context) (db.Application, error) {
 	var app db.Application
-	if err := a.db.First(&app, "id = ? AND profile_id = ?", appIDStr, profileIDStr).Error; err != nil {
-		if err == gorm.ErrRecordNotFound {
-			errorResponse(c, http.StatusNotFound, "application not found")
-			return
-		}
-		a.logger.Error("failed to find application", zap.Error(err))
-		errorResponse(c, http.StatusInternalServerError, "failed to find application")
-		return
-	}
-
-	var req UpdateApplicationRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		errorResponse(c, http.StatusBadRequest, err.Error())
-		return
-	}
-
-	updates := make(map[string]interface{})
-	if req.Name != nil {
-		updates["name"] = *req.Name
-	}
-	if req.TAR != nil {
-		tarBytes, err := hexutil.Decode(*req.TAR)
-		if err != nil || len(tarBytes) != 3 {
-			errorResponse(c, http.StatusBadRequest, "invalid TAR value (must be 3 bytes)")
-			return
-		}
-		updates["tar"] = tarBytes
-	}
-	if req.KIcAlgo != nil {
-		updates["kic_algo"] = *req.KIcAlgo
-	}
-	if req.KIcMode != nil {
-		updates["kic_mode"] = *req.KIcMode
-	}
-	if req.KIcKeysetID != nil {
-		updates["kic_keyset_id"] = *req.KIcKeysetID
-	}
-	if req.KIdAlgo != nil {
-		updates["kid_algo"] = *req.KIdAlgo
-	}
-	if req.KIdMode != nil {
-		updates["kid_mode"] = *req.KIdMode
-	}
-	if req.KIdKeysetID != nil {
-		updates["kid_keyset_id"] = *req.KIdKeysetID
-	}
-	if req.CertificationMode != nil {
-		updates["certification_mode"] = *req.CertificationMode
-	}
-	if req.Ciphered != nil {
-		updates["ciphered"] = *req.Ciphered
-	}
-	if req.CounterMode != nil {
-		updates["counter_mode"] = *req.CounterMode
-	}
-	if req.PORMode != nil {
-		updates["por_mode"] = *req.PORMode
-	}
-	if req.PORProtocol != nil {
-		updates["por_protocol"] = *req.PORProtocol
-	}
-	if req.PORCiphered != nil {
-		updates["por_ciphered"] = *req.PORCiphered
-	}
-	if req.PORCertMode != nil {
-		updates["por_cert_mode"] = *req.PORCertMode
-	}
-
-	if len(updates) == 0 {
-		errorResponse(c, http.StatusBadRequest, "no fields to update")
-		return
-	}
-
-	if err := a.db.Model(&app).Updates(updates).Error; err != nil {
-		a.logger.Error("failed to update application", zap.Error(err))
-		errorResponse(c, http.StatusInternalServerError, "failed to update application")
-		return
-	}
-
-	a.db.First(&app, "id = ?", appIDStr)
-	c.JSON(http.StatusOK, gin.H{"data": app})
-}
-
-// DeleteApplication handles DELETE /api/v1/profiles/:id/applications/:appId.
-func (a *API) DeleteApplication(c *gin.Context) {
-	profileIDStr, ok := parseUUID(c, "id")
-	if !ok {
-		return
-	}
-	appIDStr, ok := parseUUID(c, "appId")
-	if !ok {
-		return
-	}
-
-	result := a.db.Where("id = ? AND profile_id = ?", appIDStr, profileIDStr).Delete(&db.Application{})
-	if result.Error != nil {
-		a.logger.Error("failed to delete application", zap.Error(result.Error))
-		errorResponse(c, http.StatusInternalServerError, "failed to delete application")
-		return
-	}
-	if result.RowsAffected == 0 {
-		errorResponse(c, http.StatusNotFound, "application not found")
-		return
-	}
-
-	c.JSON(http.StatusOK, gin.H{"message": "application deleted"})
-}
-
-// buildApplicationFromRequest creates a db.Application from a CreateApplicationRequest.
-func buildApplicationFromRequest(profileID uuid.UUID, req *CreateApplicationRequest) (*db.Application, error) {
-	tarBytes, err := hexutil.Decode(req.TAR)
+	profileID, err := pathUUID(c, "id")
 	if err != nil {
-		return nil, fmt.Errorf("invalid TAR hex value")
+		return app, err
 	}
-	if len(tarBytes) != 3 {
-		return nil, fmt.Errorf("TAR must be exactly 3 bytes (6 hex characters)")
+	appID, err := pathUUID(c, "appId")
+	if err != nil {
+		return app, err
 	}
-
-	app := &db.Application{
-		ProfileID: profileID,
-		Name:      req.Name,
-		TAR:       tarBytes,
+	if err := a.db.WithContext(c.Request.Context()).First(&app, "id = ? AND profile_id = ?", appID, profileID).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return app, errNotFound("No application with this ID in this profile.")
+		}
+		return app, err
 	}
-
-	// Apply defaults or provided values
-	if req.KIcAlgo != "" {
-		app.KIcAlgo = req.KIcAlgo
-	} else {
-		app.KIcAlgo = "DES"
-	}
-	if req.KIcMode != "" {
-		app.KIcMode = req.KIcMode
-	} else {
-		app.KIcMode = "TRIPLE_DES_CBC_2_KEYS"
-	}
-	if req.KIcKeysetID != nil {
-		app.KIcKeysetID = *req.KIcKeysetID
-	} else {
-		app.KIcKeysetID = 1
-	}
-	if req.KIdAlgo != "" {
-		app.KIdAlgo = req.KIdAlgo
-	} else {
-		app.KIdAlgo = "DES"
-	}
-	if req.KIdMode != "" {
-		app.KIdMode = req.KIdMode
-	} else {
-		app.KIdMode = "TRIPLE_DES_CBC_2_KEYS"
-	}
-	if req.KIdKeysetID != nil {
-		app.KIdKeysetID = *req.KIdKeysetID
-	} else {
-		app.KIdKeysetID = 1
-	}
-	if req.CertificationMode != "" {
-		app.CertificationMode = req.CertificationMode
-	} else {
-		app.CertificationMode = "CC"
-	}
-	if req.Ciphered != nil {
-		app.Ciphered = *req.Ciphered
-	} else {
-		app.Ciphered = true
-	}
-	if req.CounterMode != "" {
-		app.CounterMode = req.CounterMode
-	} else {
-		app.CounterMode = "COUNTER_REPLAY_OR_CHECK"
-	}
-	if req.PORMode != "" {
-		app.PORMode = req.PORMode
-	} else {
-		app.PORMode = "REPLY_ALWAYS"
-	}
-	if req.PORProtocol != "" {
-		app.PORProtocol = req.PORProtocol
-	} else {
-		app.PORProtocol = "SMS_SUBMIT"
-	}
-	if req.PORCiphered != nil {
-		app.PORCiphered = *req.PORCiphered
-	}
-	if req.PORCertMode != "" {
-		app.PORCertMode = req.PORCertMode
-	} else {
-		app.PORCertMode = "NO_SECURITY"
-	}
-
 	return app, nil
+}
+
+func (a *API) updateApplication(c *gin.Context) {
+	app, err := a.loadApplication(c)
+	if err != nil {
+		a.fail(c, err)
+		return
+	}
+	var req applicationFields
+	if err := bindJSON(c, &req); err != nil {
+		a.fail(c, err)
+		return
+	}
+	if err := applyApplication(&app, req, false); err != nil {
+		a.fail(c, err)
+		return
+	}
+	if err := a.db.WithContext(c.Request.Context()).Omit("Profile").Save(&app).Error; err != nil {
+		a.fail(c, applicationWriteError(err, app.TAR))
+		return
+	}
+	single(c, http.StatusOK, appView(app))
+}
+
+func (a *API) deleteApplication(c *gin.Context) {
+	app, err := a.loadApplication(c)
+	if err != nil {
+		a.fail(c, err)
+		return
+	}
+	if err := a.db.WithContext(c.Request.Context()).Delete(&db.Application{}, "id = ?", app.ID).Error; err != nil {
+		if isForeignKeyViolation(err) {
+			a.fail(c, errConflict("Campaigns use this application, so it cannot be deleted."))
+			return
+		}
+		a.fail(c, err)
+		return
+	}
+	single(c, http.StatusOK, gin.H{"id": app.ID})
+}
+
+// ---- presets ----
+
+type presetProfile struct {
+	Name         string `json:"name"`
+	PID          int    `json:"pid"`
+	DCS          int    `json:"dcs"`
+	BufferSize   int    `json:"buffer_size"`
+	MaxConcatSMS int    `json:"max_concat_sms"`
+}
+
+type presetApplication struct {
+	Name              string `json:"name"`
+	TAR               string `json:"tar"`
+	KIcAlgo           string `json:"kic_algo"`
+	KIcMode           string `json:"kic_mode"`
+	KIcKeysetID       int    `json:"kic_keyset_id"`
+	KIdAlgo           string `json:"kid_algo"`
+	KIdMode           string `json:"kid_mode"`
+	KIdKeysetID       int    `json:"kid_keyset_id"`
+	CertificationMode string `json:"certification_mode"`
+	Ciphered          bool   `json:"ciphered"`
+	CounterMode       string `json:"counter_mode"`
+	PORMode           string `json:"por_mode"`
+	PORProtocol       string `json:"por_protocol"`
+	PORCiphered       bool   `json:"por_ciphered"`
+	PORCertMode       string `json:"por_cert_mode"`
+}
+
+type preset struct {
+	ID          string            `json:"id"`
+	Name        string            `json:"name"`
+	Description string            `json:"description"`
+	Profile     presetProfile     `json:"profile"`
+	Application presetApplication `json:"application"`
+}
+
+// The lab's software SIM (onomondo-uicc): SMS-PP data download framing
+// (PID 7F, DCS F6, one SMS) and USIM RFM TARs with AES keyset 3, CC +
+// ciphering, PoR CC + ciphered in the SMS-DELIVER-REPORT. Same values as the
+// lab's ota/tools/ota_api.py registers.
+var labProfile = presetProfile{Name: "telco-lab onomondo-uicc", PID: 0x7F, DCS: 0xF6, BufferSize: 140, MaxConcatSMS: 1}
+
+func labApplication(tar string) presetApplication {
+	return presetApplication{
+		Name: "USIM RFM " + tar, TAR: tar,
+		KIcAlgo: "AES", KIcMode: "AES_CBC", KIcKeysetID: 3,
+		KIdAlgo: "AES", KIdMode: "AES_CMAC", KIdKeysetID: 3,
+		CertificationMode: "CC", Ciphered: true, CounterMode: "COUNTER_MUST_BE_HIGHER",
+		PORMode: "REPLY_ALWAYS", PORProtocol: "SMS_DELIVER_REPORT", PORCiphered: true, PORCertMode: "CC",
+	}
+}
+
+var presets = []preset{
+	{
+		ID:          "lab-onomondo",
+		Name:        "Lab software SIM (onomondo-uicc)",
+		Description: "AES keyset 3, CC and ciphering, PoR in the delivery report; USIM RFM TAR b00011",
+		Profile:     labProfile,
+		Application: labApplication("b00011"),
+	},
+	{
+		ID:          "lab-onomondo-b00012",
+		Name:        "Lab software SIM (onomondo-uicc), TAR b00012",
+		Description: "Same settings as lab-onomondo on the second USIM RFM TAR b00012",
+		Profile:     labProfile,
+		Application: labApplication("b00012"),
+	},
+}
+
+func (a *API) listPresets(c *gin.Context) {
+	single(c, http.StatusOK, presets)
 }

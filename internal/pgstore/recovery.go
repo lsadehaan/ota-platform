@@ -89,16 +89,12 @@ func recoverCampaign(ctx context.Context, database *gorm.DB, campaign db.Campaig
 		return fmt.Errorf("query card execution states: %w", err)
 	}
 
-	// 2. Filter to non-terminal cards.
-	terminalStatuses := map[string]bool{
-		"completed": true,
-		"failed":    true,
-		"skipped":   true,
-	}
-
+	// 2. Cards still to send: pending, or queued behind another campaign.
+	// Cards waiting for a report or PoR are not resent: the answer is still
+	// matched (through message_history) and the sweeper times them out.
 	var events []pipeline.CardEvent
 	for _, card := range cards {
-		if terminalStatuses[card.Status] {
+		if card.Status != "pending" && card.Status != "queued" {
 			continue
 		}
 
