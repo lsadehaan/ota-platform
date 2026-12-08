@@ -197,7 +197,7 @@ func algLens(alg string, declared int) []int {
 			return []int{declared}
 		}
 	}
-	return []int{declared} // the length check then reports the mismatch with the algorithm via the declared length
+	return nil // the declared length does not fit the algorithm: no length is right
 }
 
 func keyLen(f *File, ln int, field string, k Secret, lens ...int) {
