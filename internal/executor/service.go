@@ -5,8 +5,8 @@ import (
 	"go.uber.org/zap"
 	"gorm.io/gorm"
 
-	"ota-platform/internal/pipeline"
 	"ota-platform/internal/keystore"
+	"ota-platform/internal/pipeline"
 	redispkg "ota-platform/internal/redis"
 )
 
@@ -30,8 +30,6 @@ type CoordinationStore interface {
 // CounterStore abstracts counter operations (process-local cache, zero DB I/O).
 type CounterStore interface {
 	IncrCounter(ctx context.Context, cardID, applicationID string) (int64, error)
-	GetCounter(ctx context.Context, cardID, applicationID string) (int64, error)
-	IncrCounterAsync(ctx context.Context, cardID, applicationID string) error
 	EvictCard(cardID string)
 }
 
