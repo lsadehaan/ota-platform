@@ -95,10 +95,10 @@ func NewSoftwarePSKStore(db *gorm.DB) *SoftwarePSKStore { return &SoftwarePSKSto
 // blocked card does not.
 func (s *SoftwarePSKStore) ResolvePSK(ctx context.Context, lookupKey []byte) (*PSKMatch, error) {
 	var row struct {
-		CardID   string
-		KVN      int
-		KID      int
-		KeyValue []byte
+		CardID   string `gorm:"column:card_id"`
+		KVN      int    `gorm:"column:kvn"`
+		KID      int    `gorm:"column:kid"`
+		KeyValue []byte `gorm:"column:key_value"`
 	}
 	res := s.db.WithContext(ctx).Raw(`
 		SELECT i.card_id::text AS card_id, k.kvn, k.kid, k.key_value
@@ -118,18 +118,20 @@ func (s *SoftwarePSKStore) ResolvePSK(ctx context.Context, lookupKey []byte) (*P
 
 // DEK implements PSKProvider.
 func (s *SoftwarePSKStore) DEK(ctx context.Context, ref KeyRef) ([]byte, error) {
-	var v []byte
+	var row struct {
+		KeyValue []byte `gorm:"column:key_value"`
+	}
 	res := s.db.WithContext(ctx).Raw(`
 		SELECT key_value FROM card_keys
 		WHERE card_id = ? AND kvn = ? AND kid = ? AND key_type = 'aes' AND status IN ('active', 'pending')`,
-		ref.CardID, int(ref.KVN), int(ref.KID)).Scan(&v)
+		ref.CardID, int(ref.KVN), int(ref.KID)).Scan(&row)
 	if res.Error != nil {
 		return nil, fmt.Errorf("keystore: load DEK %s: %w", ref, res.Error)
 	}
-	if len(v) == 0 {
+	if len(row.KeyValue) == 0 {
 		return nil, fmt.Errorf("keystore: no DEK %s", ref)
 	}
-	return v, nil
+	return row.KeyValue, nil
 }
 
 // CipherKey implements PSKProvider in software.
