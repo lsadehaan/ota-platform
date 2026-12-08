@@ -33,6 +33,8 @@ def main():
     ap.add_argument("--body", choices=["exact", "shape", "auto"], default="auto",
                     help="card bodies: exact bytes, AF 80..00 00 shape only, or shape for card_dependent_body scenarios")
     ap.add_argument("--quiet", action="store_true")
+    ap.add_argument("--force", action="store_true",
+                    help="serve a scenario marked tests=ras (a card cannot produce it) anyway, without checking requests")
     ap.add_argument("--list", action="store_true")
     a = ap.parse_args()
     if a.list:
@@ -61,6 +63,9 @@ def main():
     T.log("info", "listening", addr="%s:%d" % (host, port), scenario=a.scenario, identities=[i.hex().upper() for i in sorted(table)])
     shape = a.body == "shape" or (a.body == "auto" and sc.get("card_dependent_body"))
     tests_ras_only = sc.get("tests") == "ras"
+    if tests_ras_only and not a.force:
+        T.log("skip", "scenario tests a RAS (play it with replay_client); a card cannot produce it")
+        return 2
     conn = None
     peer = None
 
@@ -157,6 +162,10 @@ def main():
                 conn = peer = None
             elif who == "card" and kind == "either":
                 closed = peer.wait_close(a.timeout)
+                if closed and not any(o["kind"] == "close" for o in st["options"]):
+                    T.fail("step %d: card closed, but closing is not one of the options" % n)
+                    conn = peer = None
+                    return finish(T)
                 if closed:
                     T.ok("step %d: card chose to close" % n)
                     conn = peer = None
