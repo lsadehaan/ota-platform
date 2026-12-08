@@ -21,10 +21,12 @@ func parseCounterMode(mode string) gsm0348.CounterMode {
 	switch mode {
 	case "NO_COUNTER", "NONE":
 		return gsm0348.CounterNone
-	case "COUNTER_NO_REPLAY":
+	case "COUNTER_NO_REPLAY", "COUNTER_NO_REPLAY_OR_CHECK":
 		return gsm0348.CounterNoReplay
-	case "COUNTER_REPLAY_OR_CHECK":
+	case "COUNTER_REPLAY_OR_CHECK", "COUNTER_MUST_BE_HIGHER":
 		return gsm0348.CounterReplayCheck
+	case "COUNTER_MUST_BE_ONE_HIGHER":
+		return gsm0348.CounterStrict
 	default:
 		return gsm0348.CounterNone
 	}
@@ -51,7 +53,7 @@ func parseCipherMode(mode string) gsm0348.CipherMode {
 		return gsm0348.Cipher3DES_CBC_2Keys
 	case "TRIPLE_DES_CBC_3_KEYS":
 		return gsm0348.Cipher3DES_CBC_3Keys
-	case "AES_CBC":
+	case "AES_CBC", "AES_CMAC":
 		return gsm0348.CipherAES_CBC
 	default:
 		return gsm0348.CipherDES_CBC
@@ -61,23 +63,20 @@ func parseCipherMode(mode string) gsm0348.CipherMode {
 func parseAlgo(algo string) byte {
 	switch algo {
 	case "DES":
-		return 0x01
+		return gsm0348.AlgoDES
 	case "AES":
-		return 0x02
+		return gsm0348.AlgoAES
 	default:
-		return 0x01
+		return gsm0348.AlgoDES
 	}
 }
 
+// parsePoRProtocol maps the application's PoR transport to SPI2 b6.
 func parsePoRProtocol(protocol string) byte {
-	switch protocol {
-	case "SMS_DELIVER_REPORT":
-		return 0x01
-	case "SMS_SUBMIT":
-		return 0x02
-	default:
-		return 0x02
+	if protocol == "SMS_DELIVER_REPORT" {
+		return gsm0348.PoRViaDeliverReport
 	}
+	return gsm0348.PoRViaSubmit
 }
 
 func porStatusDescription(code byte) string {
@@ -104,6 +103,8 @@ func porStatusDescription(code byte) string {
 		return "TAR unknown"
 	case gsm0348.RespInsufficientMemory:
 		return "insufficient memory"
+	case gsm0348.RespMoreTimeNeeded:
+		return "more time needed, response follows in an SMS-SUBMIT"
 	default:
 		return "unknown status"
 	}
