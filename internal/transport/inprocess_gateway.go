@@ -12,36 +12,47 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.uber.org/zap"
 
+	"github.com/idnteq/go-smsc/smpp"
 	"ota-platform/internal/pipeline"
 	redispkg "ota-platform/internal/redis"
-	"github.com/idnteq/go-smsc/smpp"
+	"ota-platform/pkg/gsm0348"
+	"ota-platform/pkg/smsframe"
 )
 
-const correlationTTL = 5 * time.Minute
+const correlationTTL = 30 * time.Minute
+
+// TagDeliverReport is the vendor TLV in which the lab's SS7 gateway returns
+// the handset's SMS-DELIVER-REPORT TPDU in a delivery receipt.
+const TagDeliverReport smpp.Tag = 0x1400
+
+// How long a receipt waits for its submit's correlation (the receipt can
+// overtake the submit_sm_resp handling on another goroutine, or arrive after
+// a restart, when only message_history knows the message).
+const correlationWait = 3 * time.Second
 
 type correlationEntry struct {
 	mapping   *redispkg.SMPPMapping
 	expiresAt time.Time
 }
 
-// InProcessGateway replaces the Kafka-based gateway for the single-binary
-// OTA Engine architecture. It reads SendSMSMessages from the bus, submits
-// via the SMPP pool, and routes DLR/MO events back to bus channels.
+// InProcessGateway submits the engine's SMS over SMPP and turns receipts and
+// MO messages into card events.
 //
-// Correlation and multipart DLR tracking are process-local (sync.Map).
-// This is correct for single-instance deployment (Phase 1).
+// Receipts are matched to the MT by the SMSC message id: first in process
+// memory, then in message_history (the id is stored at submit). An MO is
+// matched to the card by its source address and to the campaign that
+// currently holds the card's lease.
 type InProcessGateway struct {
-	smppPool       SMPPClient
-	bus            *pipeline.Bus
-	correlations   sync.Map // smppMsgID -> *correlationEntry
-	multipart      sync.Map // msgID -> *multipartState
-	msisdnResolver MSISDNResolver
-	coordination   CoordinationStore
-	logger         *zap.Logger
-	telemetry      *gatewayTelemetry
+	smppPool     SMPPClient
+	bus          *pipeline.Bus
+	correlations sync.Map // smppMsgID -> *correlationEntry
+	multipart    sync.Map // msgID -> *multipartState
+	resolver     MSISDNResolver
+	coordination CoordinationStore
+	logger       *zap.Logger
+	telemetry    *gatewayTelemetry
 }
 
-// multipartState tracks DLR resolution for multi-part messages.
 type multipartState struct {
 	mu        sync.Mutex
 	total     int
@@ -49,30 +60,23 @@ type multipartState struct {
 	anyFailed bool
 }
 
-// NewInProcessGateway creates an in-process gateway that uses Go channels
-// instead of Kafka for event routing.
+// NewInProcessGateway creates the gateway and its SMPP pool.
 func NewInProcessGateway(
 	smppConfig smpp.Config,
 	poolConfig smpp.PoolConfig,
 	bus *pipeline.Bus,
 	coordination CoordinationStore,
-	msisdnResolver MSISDNResolver,
+	resolver MSISDNResolver,
 	logger *zap.Logger,
 ) *InProcessGateway {
 	g := &InProcessGateway{
-		bus:            bus,
-		coordination:   coordination,
-		msisdnResolver: msisdnResolver,
-		logger:         logger,
-		telemetry:      newGatewayTelemetry(logger),
+		bus:          bus,
+		coordination: coordination,
+		resolver:     resolver,
+		logger:       logger,
+		telemetry:    newGatewayTelemetry(logger),
 	}
-
-	// Create SMPP pool with deliver handler that routes directly to channels.
-	handler := func(sourceAddr string, destAddr string, esmClass byte, payload []byte) error {
-		return g.deliverHandler(sourceAddr, destAddr, esmClass, payload)
-	}
-
-	g.smppPool = smpp.NewPool(smppConfig, poolConfig, handler, logger.Named("smpp-pool"))
+	g.smppPool = smpp.NewPool(smppConfig, poolConfig, g.deliverHandler, logger.Named("smpp-pool"))
 	return g
 }
 
@@ -81,9 +85,7 @@ func (g *InProcessGateway) Start(ctx context.Context) error {
 	if err := g.smppPool.Connect(ctx); err != nil {
 		return fmt.Errorf("connect SMPP pool: %w", err)
 	}
-	g.logger.Info("InProcessGateway SMPP pool connected",
-		zap.Int("active", g.smppPool.ActiveConnections()),
-	)
+	g.logger.Info("SMPP pool connected", zap.Int("active", g.smppPool.ActiveConnections()))
 	go g.cleanupCorrelations(ctx)
 	return nil
 }
@@ -94,8 +96,7 @@ func (g *InProcessGateway) Close() error {
 	return g.smppPool.Close()
 }
 
-// HandleSendSMS processes a SendSMSMessage: submits parts via SMPP and stores
-// correlation locally.
+// HandleSendSMS submits the parts of one MT and records the SMSC message id.
 func (g *InProcessGateway) HandleSendSMS(ctx context.Context, msg pipeline.SendSMSMessage) error {
 	ctx, span := g.telemetry.startSpan(ctx, "inprocess-gateway.send-sms",
 		attribute.String("ota.msg_id", msg.MsgID),
@@ -105,25 +106,16 @@ func (g *InProcessGateway) HandleSendSMS(ctx context.Context, msg pipeline.SendS
 		attribute.Int("ota.parts", len(msg.Parts)),
 	)
 	var handleErr error
-	defer func() {
-		g.telemetry.finishSpan(span, handleErr)
-	}()
+	defer func() { g.telemetry.finishSpan(span, handleErr) }()
 
-	g.logger.Info("processing send-sms",
-		zap.String("msg_id", msg.MsgID),
-		zap.String("msisdn", msg.MSISDN),
-		zap.Int("parts", len(msg.Parts)),
-	)
-
-	// Initialize multipart DLR tracking BEFORE submitting any parts.
 	if len(msg.Parts) > 1 {
-		g.multipart.Store(msg.MsgID, &multipartState{
-			total: len(msg.Parts),
-		})
+		g.multipart.Store(msg.MsgID, &multipartState{total: len(msg.Parts)})
 	}
+	mapping := &redispkg.SMPPMapping{MsgID: msg.MsgID, CampaignID: msg.CampaignID, CardID: msg.CardID, MSISDN: msg.MSISDN}
 
-	submittedParts := 0
-	for i, part := range msg.Parts {
+	submitted := 0
+	var smscIDs []string
+	for _, part := range msg.Parts {
 		req := &smpp.SubmitRequest{
 			MSISDN:      msg.MSISDN,
 			DestTON:     msg.TON,
@@ -134,204 +126,194 @@ func (g *InProcessGateway) HandleSendSMS(ctx context.Context, msg pipeline.SendS
 			Payload:     part.Payload,
 			RegisterDLR: true,
 		}
-
-		// Submit via pool (blocks if all windows full = back-pressure).
 		submitStart := time.Now()
 		resp, err := g.smppPool.Submit(req)
-		if err != nil {
-			handleErr = g.handleSubmitFailure(ctx, &msg, submittedParts, fmt.Errorf("submit part %d: %w", part.Sequence, err))
-			g.telemetry.recordSubmitFailure(ctx, "transport_error")
-			return handleErr
+		if err == nil && resp.Error != nil {
+			err = resp.Error
 		}
-		if resp.Error != nil {
-			handleErr = g.handleSubmitFailure(ctx, &msg, submittedParts, fmt.Errorf("submit part %d error: %w", part.Sequence, resp.Error))
+		if err != nil {
 			g.telemetry.recordSubmitFailure(ctx, "submit_error")
+			handleErr = g.handleSubmitFailure(ctx, &msg, submitted, fmt.Errorf("part %d: %w", part.Sequence, err))
 			return handleErr
 		}
 		g.telemetry.recordSubmit(ctx, "ok", time.Since(submitStart))
-		g.telemetry.recordOp(ctx, "send_sms", "smpp_submit", time.Since(submitStart))
-
-		// Store correlation locally (process-local only, no Redis).
-		mapping := &redispkg.SMPPMapping{
-			MsgID:      msg.MsgID,
-			CampaignID: msg.CampaignID,
-			CardID:     msg.CardID,
-			MSISDN:     msg.MSISDN,
-		}
-		g.correlations.Store(resp.MessageID, &correlationEntry{
-			mapping:   mapping,
-			expiresAt: time.Now().Add(correlationTTL),
-		})
-
+		g.correlations.Store(resp.MessageID, &correlationEntry{mapping: mapping, expiresAt: time.Now().Add(correlationTTL)})
+		smscIDs = append(smscIDs, resp.MessageID)
+		submitted++
 		g.logger.Info("SMPP submit ok",
 			zap.String("msg_id", msg.MsgID),
 			zap.String("smpp_id", resp.MessageID),
-			zap.Int("part", i+1),
+			zap.Int("part", part.Sequence),
 			zap.Int("total", len(msg.Parts)),
 		)
-		submittedParts++
 	}
 
+	// Keep the SMSC id with the message, so that a receipt still finds the
+	// MT after a restart. (Multipart: the first part's id.)
+	if len(smscIDs) > 0 {
+		select {
+		case g.bus.MessageLogCh <- pipeline.MessageLogAction{
+			Action: "update", ID: msg.MsgID,
+			Updates: map[string]interface{}{"smpp_message_id": smscIDs[0], "status": "submitted"},
+		}:
+		case <-ctx.Done():
+		}
+	}
 	return nil
 }
 
-// deliverHandler is the SMPP deliver handler. It classifies DLR vs MO and
-// routes events directly to bus channels instead of Kafka.
-func (g *InProcessGateway) deliverHandler(sourceAddr, destAddr string, esmClass byte, payload []byte) error {
-	if smpp.IsDLR(esmClass) {
-		g.handleDLR(sourceAddr, payload)
+// deliverHandler classifies a deliver_sm as receipt or MO.
+func (g *InProcessGateway) deliverHandler(d *smpp.Deliver) error {
+	if smpp.IsDLR(d.ESMClass) {
+		g.handleDLR(d)
 	} else {
-		g.handleMO(sourceAddr, destAddr, payload)
+		g.handleMO(d)
 	}
 	return nil
 }
 
-// handleDLR processes a delivery receipt and sends a CardEvent to bus.DLRCh.
-func (g *InProcessGateway) handleDLR(sourceAddr string, payload []byte) {
+// handleDLR turns a delivery receipt into a card.dlr_received event and, when
+// the receipt carries the handset's SMS-DELIVER-REPORT with the card's
+// response packet, a card.mo_received event with that PoR.
+func (g *InProcessGateway) handleDLR(d *smpp.Deliver) {
 	ctx := context.Background()
 	ctx, span := g.telemetry.startSpan(ctx, "inprocess-gateway.handle-dlr")
 	defer g.telemetry.finishSpan(span, nil)
 
-	receipt := smpp.ParseDLRReceipt(string(payload))
+	receipt := smpp.ParseDLRReceipt(string(d.Payload))
 	if receipt == nil {
-		g.logger.Warn("failed to parse DLR receipt", zap.String("payload", string(payload)))
+		g.logger.Warn("failed to parse DLR receipt", zap.String("payload", string(d.Payload)))
 		return
+	}
+	smscID := d.ReceiptMessageID()
+	if smscID == "" {
+		smscID = receipt.MessageID
 	}
 	g.telemetry.recordDLR(ctx, receipt.Status)
 
-	// Look up correlation from local sync.Map.
-	corrStart := time.Now()
-	var msgID, campaignID, cardID string
-	if entry, ok := g.correlations.Load(receipt.MessageID); ok {
-		corr := entry.(*correlationEntry)
-		if time.Now().Before(corr.expiresAt) {
-			msgID = corr.mapping.MsgID
-			campaignID = corr.mapping.CampaignID
-			cardID = corr.mapping.CardID
-		}
-		g.correlations.Delete(receipt.MessageID)
-	}
-	g.telemetry.recordOp(ctx, "handle_dlr", "load_correlation", time.Since(corrStart))
-
-	if cardID == "" {
+	mapping := g.lookupCorrelation(ctx, smscID)
+	if mapping == nil {
 		g.telemetry.recordCorrelationMiss(ctx)
-		g.logger.Warn("no correlation found for DLR",
-			zap.String("smpp_id", receipt.MessageID),
-			zap.String("status", receipt.Status),
-		)
+		g.logger.Warn("no MT found for receipt", zap.String("smpp_id", smscID), zap.String("status", receipt.Status))
 		return
 	}
 
-	// Multipart DLR aggregation: check process-local tracking.
-	dlrTrackStart := time.Now()
-	allResolved, anyFailed, err := g.recordPartDLR(msgID, receipt.Status == "DELIVRD")
-	if err != nil {
-		if !errors.Is(err, errNoMultipartTracking) {
-			g.logger.Error("multipart DLR tracking error",
-				zap.String("msg_id", msgID),
-				zap.Error(err),
-			)
-			return
-		}
-		// No multipart tracking -> single-part message, publish immediately.
-		g.telemetry.recordOp(ctx, "handle_dlr", "record_part_dlr", time.Since(dlrTrackStart))
-	} else if !allResolved {
-		g.telemetry.recordOp(ctx, "handle_dlr", "record_part_dlr", time.Since(dlrTrackStart))
-		g.logger.Debug("multipart DLR partial, waiting for remaining parts",
-			zap.String("msg_id", msgID),
-			zap.String("smpp_id", receipt.MessageID),
-			zap.String("status", receipt.Status),
-		)
+	status, errCode := receipt.Status, receipt.ErrorCode
+	allResolved, anyFailed, err := g.recordPartDLR(mapping.MsgID, status == "DELIVRD")
+	switch {
+	case errors.Is(err, errNoMultipartTracking):
+		// single part
+	case err != nil:
+		g.logger.Error("multipart DLR tracking error", zap.String("msg_id", mapping.MsgID), zap.Error(err))
 		return
-	} else {
-		// All parts resolved -- determine aggregate status.
-		if anyFailed {
-			receipt.Status = "UNDELIV"
-			receipt.ErrorCode = "multipart_partial_failure"
-		} else {
-			receipt.Status = "DELIVRD"
-			receipt.ErrorCode = ""
-		}
-		g.telemetry.recordOp(ctx, "handle_dlr", "record_part_dlr", time.Since(dlrTrackStart))
+	case !allResolved:
+		return
+	case anyFailed:
+		status, errCode = "UNDELIV", "multipart_partial_failure"
+	default:
+		status, errCode = "DELIVRD", ""
 	}
 
 	event := pipeline.CardEvent{
 		Type:          "card.dlr_received",
 		EventID:       uuid.New().String(),
-		CardID:        cardID,
-		CampaignID:    campaignID,
-		MsgID:         msgID,
-		SMPPMessageID: receipt.MessageID,
-		DLRStatus:     receipt.Status,
-		ErrorCode:     receipt.ErrorCode,
+		CardID:        mapping.CardID,
+		CampaignID:    mapping.CampaignID,
+		MsgID:         mapping.MsgID,
+		SMPPMessageID: smscID,
+		DLRStatus:     status,
+		ErrorCode:     errCode,
 		Timestamp:     time.Now(),
 	}
 
-	// Blocking write — applies backpressure to SMPP read loop if workers are slow.
+	// The handset's report (TLV 0x1400): for SIM data download its user data
+	// is the card's response packet.
+	if tpdu := d.TLVs[TagDeliverReport]; len(tpdu) > 0 {
+		event.DeliverReportHex = hex.EncodeToString(tpdu)
+		rep, err := smsframe.ParseDeliverReport(tpdu, status != "DELIVRD")
+		if err != nil {
+			g.logger.Warn("undecodable SMS-DELIVER-REPORT in receipt", zap.String("tpdu", event.DeliverReportHex), zap.Error(err))
+		} else if udh, _ := gsm0348.SplitResponseUD(rep.UD); rep.UDHI && udh != nil {
+			event.HasPoR = true
+			g.bus.MOCh <- pipeline.CardEvent{
+				Type:         "card.mo_received",
+				EventID:      uuid.New().String(),
+				CardID:       mapping.CardID,
+				CampaignID:   mapping.CampaignID,
+				MsgID:        mapping.MsgID,
+				SourceMSISDN: d.SourceAddr,
+				PayloadHex:   hex.EncodeToString(rep.UD),
+				Transport:    "deliver_report",
+				Timestamp:    time.Now(),
+			}
+		}
+	}
 	g.bus.DLRCh <- event
 }
 
-// handleMO processes an MO message and sends a CardEvent to bus.MOCh.
-func (g *InProcessGateway) handleMO(sourceAddr, destAddr string, payload []byte) {
+// lookupCorrelation finds the MT for an SMSC message id: in memory, then in
+// message_history, retrying briefly for a receipt that overtook its submit.
+func (g *InProcessGateway) lookupCorrelation(ctx context.Context, smscID string) *redispkg.SMPPMapping {
+	deadline := time.Now().Add(correlationWait)
+	for {
+		if v, ok := g.correlations.Load(smscID); ok {
+			e := v.(*correlationEntry)
+			g.correlations.Delete(smscID)
+			return e.mapping
+		}
+		if m, err := g.coordination.FindMT(ctx, smscID); err != nil {
+			g.logger.Warn("look up MT by SMSC id", zap.String("smpp_id", smscID), zap.Error(err))
+		} else if m != nil {
+			return m
+		}
+		if time.Now().After(deadline) {
+			return nil
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// handleMO turns an MO (e.g. a PoR in an SMS-SUBMIT from the card) into a
+// card.mo_received event for the campaign that holds the card.
+func (g *InProcessGateway) handleMO(d *smpp.Deliver) {
 	ctx := context.Background()
 	ctx, span := g.telemetry.startSpan(ctx, "inprocess-gateway.handle-mo",
-		attribute.String("ota.source_msisdn", sourceAddr),
+		attribute.String("ota.source_msisdn", d.SourceAddr),
 	)
 	defer g.telemetry.finishSpan(span, nil)
 	g.telemetry.recordMO(ctx)
 
-	resolveStart := time.Now()
-	cardID, err := g.msisdnResolver.LookupCardByMSISDN(ctx, sourceAddr)
+	cardID, err := g.resolver.LookupCardByMSISDN(ctx, d.SourceAddr)
 	if err != nil {
-		g.logger.Warn("failed to resolve MO source msisdn",
-			zap.String("source_msisdn", sourceAddr),
-			zap.Error(err),
-		)
+		g.logger.Warn("failed to resolve MO source", zap.String("source_msisdn", d.SourceAddr), zap.Error(err))
 		return
 	}
-	g.telemetry.recordOp(ctx, "handle_mo", "resolve_msisdn", time.Since(resolveStart))
 	if cardID == "" {
-		g.logger.Warn("no card mapping found for MO source msisdn",
-			zap.String("source_msisdn", sourceAddr),
-		)
+		g.logger.Warn("MO from an unknown number", zap.String("source_msisdn", d.SourceAddr))
 		return
 	}
-
-	stateStart := time.Now()
-	var campaignID string
-	state, err := g.coordination.GetCardState(ctx, cardID)
+	campaignID, err := g.coordination.ActiveCampaign(ctx, cardID)
 	if err != nil {
-		g.logger.Warn("failed to load card state for MO correlation",
-			zap.String("card_id", cardID),
-			zap.String("source_msisdn", sourceAddr),
-			zap.Error(err),
-		)
-	} else if state != nil {
-		campaignID = state.CampaignID
+		g.logger.Warn("campaign for MO", zap.String("card_id", cardID), zap.Error(err))
 	}
-	g.telemetry.recordOp(ctx, "handle_mo", "get_card_state", time.Since(stateStart))
-
-	event := pipeline.CardEvent{
+	g.bus.MOCh <- pipeline.CardEvent{
 		Type:         "card.mo_received",
 		EventID:      uuid.New().String(),
 		CardID:       cardID,
 		CampaignID:   campaignID,
-		SourceMSISDN: sourceAddr,
-		PayloadHex:   hex.EncodeToString(payload),
+		SourceMSISDN: d.SourceAddr,
+		PayloadHex:   hex.EncodeToString(d.Payload),
+		Transport:    "mo_sms",
 		Timestamp:    time.Now(),
 	}
-
-	// Blocking write — applies backpressure to SMPP read loop if workers are slow.
-	g.bus.MOCh <- event
 }
 
-// handleSubmitFailure creates a DLR failure event and sends it to bus.DLRCh.
+// handleSubmitFailure reports a refused submit as a failed delivery.
 func (g *InProcessGateway) handleSubmitFailure(ctx context.Context, msg *pipeline.SendSMSMessage, submittedParts int, submitErr error) error {
 	status := "FAILED_SUBMIT"
 	if submittedParts > 0 {
 		status = "FAILED_PARTIAL_SUBMIT"
 	}
-
 	event := pipeline.CardEvent{
 		Type:       "card.dlr_received",
 		EventID:    uuid.New().String(),
@@ -342,30 +324,25 @@ func (g *InProcessGateway) handleSubmitFailure(ctx context.Context, msg *pipelin
 		ErrorCode:  submitErr.Error(),
 		Timestamp:  time.Now(),
 	}
-
 	select {
 	case g.bus.DLRCh <- event:
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-
-	g.logger.Warn("submit-sms failed",
+	g.logger.Warn("submit failed",
 		zap.String("msg_id", msg.MsgID),
 		zap.String("card_id", msg.CardID),
 		zap.String("campaign_id", msg.CampaignID),
 		zap.Int("submitted_parts", submittedParts),
-		zap.String("status", status),
 		zap.Error(submitErr),
 	)
 	return nil
 }
 
-// errNoMultipartTracking is returned when a message has no multipart tracking.
 var errNoMultipartTracking = errors.New("no multipart tracking")
 
-// recordPartDLR records a DLR for one part of a (possibly multi-part) message.
-// Returns (allResolved, anyFailed, err). If no multipart tracking exists for
-// this msgID, returns errNoMultipartTracking (single-part message).
+// recordPartDLR records the receipt of one part. It returns
+// errNoMultipartTracking for single-part messages.
 func (g *InProcessGateway) recordPartDLR(msgID string, delivered bool) (bool, bool, error) {
 	val, ok := g.multipart.Load(msgID)
 	if !ok {
@@ -374,21 +351,18 @@ func (g *InProcessGateway) recordPartDLR(msgID string, delivered bool) (bool, bo
 	state := val.(*multipartState)
 	state.mu.Lock()
 	defer state.mu.Unlock()
-
 	state.resolved++
 	if !delivered {
 		state.anyFailed = true
 	}
-
 	if state.resolved >= state.total {
-		// All parts resolved, clean up tracking.
 		g.multipart.Delete(msgID)
 		return true, state.anyFailed, nil
 	}
 	return false, false, nil
 }
 
-// cleanupCorrelations periodically removes expired correlation entries.
+// cleanupCorrelations removes expired correlation entries.
 func (g *InProcessGateway) cleanupCorrelations(ctx context.Context) {
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
@@ -399,17 +373,9 @@ func (g *InProcessGateway) cleanupCorrelations(ctx context.Context) {
 		case <-ticker.C:
 			now := time.Now()
 			g.correlations.Range(func(key, value any) bool {
-				entry, ok := value.(*correlationEntry)
-				if !ok || now.After(entry.expiresAt) {
+				if e, ok := value.(*correlationEntry); !ok || now.After(e.expiresAt) {
 					g.correlations.Delete(key)
 				}
-				return true
-			})
-			// Also clean up stale multipart state (older than 10 minutes).
-			// This handles cases where some DLRs never arrive.
-			g.multipart.Range(func(key, value any) bool {
-				// No timestamp on multipartState, so just leave them.
-				// They'll be cleaned up if the gateway restarts.
 				return true
 			})
 		}

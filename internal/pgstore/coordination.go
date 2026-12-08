@@ -32,8 +32,8 @@ type CoordinationStore struct {
 	// Campaign status: Postgres-backed with short TTL local cache
 	statusCache sync.Map // campaignID -> *statusEntry
 
-	// Card state: write-through to Postgres with local cache
-	cardStates sync.Map // cardID -> *redispkg.CardState
+	// Card state per (campaign, card): local cache over card_execution_states
+	cardStates sync.Map // campaignID + "/" + cardID -> *redispkg.CardState
 
 	// Throttle: in-process rate limiters per campaign
 	throttleMu sync.Mutex
@@ -41,8 +41,8 @@ type CoordinationStore struct {
 }
 
 type statusEntry struct {
-	status    string
-	cachedAt  time.Time
+	status   string
+	cachedAt time.Time
 }
 
 const statusCacheTTL = 30 * time.Second
@@ -170,26 +170,28 @@ func (s *CoordinationStore) SetCampaignStatus(ctx context.Context, campaignID, s
 // SetCardState updates the process-local cache only. Postgres persistence is
 // handled asynchronously by the batched card state writer (RunCardStateWriter).
 // This avoids a synchronous 200-400ms Postgres write per card transition.
-func (s *CoordinationStore) SetCardState(_ context.Context, cardID string, state *redispkg.CardState) error {
-	s.cardStates.Store(cardID, state)
+func (s *CoordinationStore) SetCardState(_ context.Context, campaignID, cardID string, state *redispkg.CardState) error {
+	s.cardStates.Store(campaignID+"/"+cardID, state)
 	return nil
 }
 
 // EvictCardState removes a card from the process-local cache.
 // Called when a card reaches terminal state to bound memory growth.
-func (s *CoordinationStore) EvictCardState(cardID string) {
-	s.cardStates.Delete(cardID)
+func (s *CoordinationStore) EvictCardState(campaignID, cardID string) {
+	s.cardStates.Delete(campaignID + "/" + cardID)
 }
 
 // GetCardState returns card state from the local cache or Postgres.
 // Returns (nil, nil) if not found.
-func (s *CoordinationStore) GetCardState(ctx context.Context, cardID string) (*redispkg.CardState, error) {
-	if v, ok := s.cardStates.Load(cardID); ok {
+func (s *CoordinationStore) GetCardState(ctx context.Context, campaignID, cardID string) (*redispkg.CardState, error) {
+	key := campaignID + "/" + cardID
+	if v, ok := s.cardStates.Load(key); ok {
 		return v.(*redispkg.CardState), nil
 	}
 
 	var row db.CardExecutionState
-	err := s.db.WithContext(ctx).Where("card_id = ?", cardID).Order("transition_seq DESC").First(&row).Error
+	err := s.db.WithContext(ctx).Where("campaign_id = ? AND card_id = ?", campaignID, cardID).
+		Order("transition_seq DESC").First(&row).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, nil
@@ -209,6 +211,6 @@ func (s *CoordinationStore) GetCardState(ctx context.Context, cardID string) (*r
 		LastMsgID:     lastMsgID,
 		TransitionSeq: row.TransitionSeq,
 	}
-	s.cardStates.Store(cardID, state)
+	s.cardStates.Store(key, state)
 	return state, nil
 }
