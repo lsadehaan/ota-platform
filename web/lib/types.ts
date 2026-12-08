@@ -398,17 +398,23 @@ export interface SimCardSummary {
   msisdn: string
 }
 
+// A file of the card as the SIM view reads it. Secret files are listed with
+// hidden: true and a reason only; files with keys inside come with hex: null
+// and a note on what was removed (redacted).
 export interface SimFile {
   path: string
   fid: string
   name: string
   df: string
-  structure: "transparent" | "linear_fixed" | "cyclic" | string
-  size: number
-  record_len: number | null
-  hex: string
+  hidden?: boolean
+  reason?: string
+  redacted?: string
+  structure?: "transparent" | "linear_fixed" | "cyclic" | string
+  size?: number
+  record_len?: number | null
+  hex?: string | null
   decoded?: { summary?: string; fields?: Record<string, unknown> } | null
-  mtime: string
+  mtime?: string
 }
 
 export interface SimCardDetail extends SimCardSummary {

@@ -88,7 +88,7 @@ function SimCardFiles({ base, cardId }: { base: string; cardId: string }) {
     if (!q.data) return
     let changed = false
     for (const f of q.data.files) {
-      const hex = normalizeHex(f.hex)
+      const hex = normalizeHex(f.hex ?? "")
       const before = lastHex.current.get(f.path)
       if (before !== undefined && before !== hex) {
         changes.current.set(f.path, { at: Date.now(), prev: before })
@@ -184,8 +184,9 @@ function SimCardFiles({ base, cardId }: { base: string; cardId: string }) {
                         <TableCell>
                           <p className="font-medium">{f.name}</p>
                           <p className="text-xs text-muted-foreground">
-                            {f.structure.replace("_", " ")}, {f.size} bytes
-                            {f.record_len ? `, records of ${f.record_len}` : ""}
+                            {f.hidden
+                              ? `Not shown: ${f.reason ?? "secret"}`
+                              : `${(f.structure ?? "").replace("_", " ")}, ${f.size ?? 0} bytes${f.record_len ? `, records of ${f.record_len}` : ""}`}
                           </p>
                           {ch && (
                             <p className={cn("text-xs", fresh ? "font-medium text-amber-800" : "text-muted-foreground")} aria-live="polite">
@@ -199,7 +200,13 @@ function SimCardFiles({ base, cardId }: { base: string; cardId: string }) {
                           <Decoded file={f} />
                         </TableCell>
                         <TableCell className="max-w-[24rem]">
-                          <HexDiff hex={f.hex} prev={ch?.prev} fresh={fresh} />
+                          {f.hidden ? (
+                            <span className="text-muted-foreground">—</span>
+                          ) : f.hex == null ? (
+                            <span className="text-xs text-muted-foreground">{f.redacted ?? "Not shown"}</span>
+                          ) : (
+                            <HexDiff hex={f.hex} prev={ch?.prev} fresh={fresh} />
+                          )}
                         </TableCell>
                       </TableRow>
                     )
