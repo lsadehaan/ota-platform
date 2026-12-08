@@ -58,20 +58,22 @@ const (
 	CipherAES_CBC        CipherMode = 0x03 // selects AES when the algorithm is not given explicitly
 )
 
-// Response status codes (TS 102 225 5.2.2, table 5.4).
+// Response status codes: TS 102 225 5.2 table 5, and TS 31.115 clause 7 for
+// the codes reserved for 3GPP.
 const (
-	RespOK                     = 0x00
-	RespRCCCDSFailed           = 0x01
-	RespCNTRLow                = 0x02
-	RespCNTRHighNoUpdate       = 0x03
-	RespCNTRHighUpdated        = 0x04
-	RespCNTRBlocked            = 0x05
-	RespCryptError             = 0x06
-	RespInsNotSupported        = 0x07
-	RespCNTRIncreaseNotAllowed = 0x08
-	RespTARUnknown             = 0x09
-	RespInsufficientMemory     = 0x0A
-	RespMoreTimeNeeded         = 0x0B // TS 31.115: the UICC will send the response in an SMS-SUBMIT
+	RespOK                        = 0x00 // PoR OK
+	RespRCCCDSFailed              = 0x01 // RC/CC/DS failed
+	RespCNTRLow                   = 0x02 // CNTR low
+	RespCNTRHigh                  = 0x03 // CNTR high
+	RespCNTRBlocked               = 0x04 // CNTR blocked
+	RespCipheringError            = 0x05 // ciphering error
+	RespUnidentifiedSecurityError = 0x06 // command header not understood; PoR sent without security
+	RespInsufficientMemory        = 0x07 // insufficient memory to process the message
+	RespMoreTime                  = 0x08 // more time needed; a later response packet follows
+	RespTARUnknown                = 0x09 // TAR unknown
+	RespInsufficientSecurityLevel = 0x0A // insufficient security level
+	RespActualResponseSMSSubmit   = 0x0B // TS 31.115: the actual response data follows in an SMS-SUBMIT
+	RespActualResponseUSSD        = 0x0C // TS 31.115: the actual response data follows by USSD
 )
 
 // SecurityProfile holds the security parameters of one TAR (application) on
@@ -131,10 +133,11 @@ type ResponsePacket struct {
 	Signature  []byte
 	Data       []byte // additional response data, padding removed
 
-	// Authenticated is true when the packet was processed with the PoR
-	// security of the profile: deciphered if PoRCiphered and the RC/CC
-	// verified if PoRCertMode requires one. It is false for an unsecured
-	// error PoR (some cards cannot secure the PoR of a rejected command).
+	// Authenticated is true only when the profile asks for a PoR CC and the
+	// CC verified with the KID. An RC (integrity only), a PoR without
+	// RC/CC/DS and an unsecured error PoR (TS 102 225 4.1: a card that cannot
+	// authenticate the command answers without security) are not
+	// authenticated.
 	Authenticated bool
 
 	// Remote is the decoded TS 102 226 compact remote response, when the

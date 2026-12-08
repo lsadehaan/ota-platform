@@ -15,8 +15,8 @@ import (
 // and the cipher padding (TS 31.115 4.2: CPL and CHL are included so the data
 // before the RC/CC/DS field is a multiple of 8 octets).
 func (sp *SecurityProfile) BuildCommandPacket(in *CommandPacketInput) ([]byte, error) {
-	if sp.CertMode == CertDS {
-		return nil, fmt.Errorf("gsm0348: digital signature (DS) is not implemented")
+	if err := sp.Validate(); err != nil {
+		return nil, err
 	}
 	sigLen := sp.signatureLength()
 
@@ -82,6 +82,29 @@ func (sp *SecurityProfile) BuildCommandPacket(in *CommandPacketInput) ([]byte, e
 	return append(head, secured...), nil
 }
 
+// Validate checks the profile against the rules of TS 102 225 that a card
+// enforces: a command breaking them gets no PoR or an "unidentified security
+// error" one (4.1), so it is refused here.
+func (sp *SecurityProfile) Validate() error {
+	switch {
+	case sp.CertMode == CertDS || sp.PoRCertMode == CertDS:
+		return fmt.Errorf("gsm0348: digital signature (DS) is not implemented")
+	case sp.PoRCertMode != CertNone && sp.PoRCertMode != sp.CertMode:
+		// 5.1.1 rule 1
+		return fmt.Errorf("gsm0348: the PoR RC/CC must be the one of the command")
+	case sp.PoRCiphered && (!sp.Ciphered || sp.CertMode != CertCC):
+		// 5.1.1 rule 2
+		return fmt.Errorf("gsm0348: a ciphered PoR needs a ciphered command with a CC")
+	}
+	usesAES := (sp.Ciphered && effectiveAlgo(sp.KIcAlgo, sp.KIcMode) == AlgoAES) ||
+		(sp.CertMode == CertCC && effectiveAlgo(sp.KIDAlgo, sp.KIDMode) == AlgoAES)
+	if usesAES && sp.CounterMode != CounterReplayCheck && sp.CounterMode != CounterStrict {
+		// 5.1.2 and 5.1.3.1: AES only with counter settings 10 or 11
+		return fmt.Errorf("gsm0348: AES needs counter mode \"higher\" or \"one higher\"")
+	}
+	return nil
+}
+
 // sign computes the RC or the (truncated) CC over data.
 func (sp *SecurityProfile) sign(in *CommandPacketInput, data []byte) ([]byte, error) {
 	switch sp.CertMode {
@@ -131,13 +154,23 @@ func (sp *SecurityProfile) encodeSPI2() byte {
 }
 
 // encodeKIc: b8..b5 keyset, b4b3 mode, b2b1 algorithm (TS 102 225 5.1.2).
+// Zero without ciphering: "If the SPI indicates that a specific field is
+// unused, the Sending Entity shall set the contents of this field to zero"
+// (TS 102 225 5.1).
 func (sp *SecurityProfile) encodeKIc() byte {
+	if !sp.Ciphered {
+		return 0
+	}
 	return encodeKeyIdentifier(sp.KIcAlgo, sp.KIcMode, sp.KIcKeysetID)
 }
 
-// encodeKID: as KIc for a CC (TS 102 225 5.1.3.1); CRC-32 for an RC (5.1.3.2).
+// encodeKID: as KIc for a CC (TS 102 225 5.1.3.1); CRC-32 for an RC
+// (5.1.3.2); zero without RC/CC/DS.
 func (sp *SecurityProfile) encodeKID() byte {
-	if sp.CertMode == CertRC {
+	switch sp.CertMode {
+	case CertNone:
+		return 0
+	case CertRC:
 		return (sp.KIDKeysetID&0x0F)<<4 | 0x05 // b4b3 01, b2b1 01: CRC-32
 	}
 	return encodeKeyIdentifier(sp.KIDAlgo, sp.KIDMode, sp.KIDKeysetID)
@@ -156,9 +189,14 @@ func encodeKeyIdentifier(algo byte, mode CipherMode, keyset byte) byte {
 	return b
 }
 
-// signatureLength returns the RC/CC/DS length in octets.
+// signatureLength returns the command's RC/CC/DS length in octets.
 func (sp *SecurityProfile) signatureLength() int {
-	switch sp.CertMode {
+	return signatureLength(sp.CertMode)
+}
+
+// signatureLength returns the RC/CC/DS length in octets for a mode.
+func signatureLength(mode CertificationMode) int {
+	switch mode {
 	case CertRC:
 		return 4
 	case CertCC:

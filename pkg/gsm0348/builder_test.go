@@ -3,84 +3,9 @@ package gsm0348
 import (
 	"context"
 	"encoding/hex"
-	"encoding/json"
-	"os"
 	"strings"
 	"testing"
 )
-
-// testVector is one golden command-packet vector. testdata/test_vectors.json
-// is generated with pySim's OtaDialectSms as an independent reference
-// implementation (telco-lab ota/tools/gen_ota_vectors.py); all keys in it are
-// well-known test values.
-type testVector struct {
-	Name        string `json:"name"`
-	Description string `json:"description,omitempty"`
-
-	CertMode    string `json:"certMode"`
-	Ciphered    bool   `json:"ciphered"`
-	CounterMode string `json:"counterMode"`
-	PoRMode     string `json:"porMode"`
-	PoRCertMode string `json:"porCertMode"`
-	PoRCiphered bool   `json:"porCiphered"`
-	PoRProtocol int    `json:"porProtocol"` // 0 = SMS-DELIVER-REPORT, 1 = SMS-SUBMIT
-
-	KIcAlgo     int    `json:"kicAlgo"`
-	KIcMode     string `json:"kicMode"`
-	KIcKeysetID int    `json:"kicKeysetID"`
-	KIDAlgo     int    `json:"kidAlgo"`
-	KIDMode     string `json:"kidMode"`
-	KIDKeysetID int    `json:"kidKeysetID"`
-
-	TAR          string `json:"tar"`
-	Counter      string `json:"counter"`
-	CipheringKey string `json:"cipheringKey"`
-	SigningKey   string `json:"signingKey"`
-	UserData     string `json:"userData"`
-
-	Expected string `json:"expected"`
-}
-
-type testVectorFile struct {
-	Vectors []testVector `json:"vectors"`
-}
-
-func mapCertMode(s string) CertificationMode {
-	switch strings.ToUpper(s) {
-	case "RC", "REDUNDANCY_CHECK":
-		return CertRC
-	case "CC", "CRYPTOGRAPHIC_CHECKSUM":
-		return CertCC
-	case "DS", "DIGITAL_SIGNATURE":
-		return CertDS
-	default:
-		return CertNone
-	}
-}
-
-func mapCounterMode(s string) CounterMode {
-	switch strings.ToUpper(s) {
-	case "COUNTER_NO_REPLAY_OR_CHECK", "NO_REPLAY":
-		return CounterNoReplay
-	case "COUNTER_MUST_BE_HIGHER", "REPLAY_CHECK":
-		return CounterReplayCheck
-	case "COUNTER_MUST_BE_ONE_HIGHER":
-		return CounterStrict
-	default:
-		return CounterNone
-	}
-}
-
-func mapPoRMode(s string) PoRMode {
-	switch strings.ToUpper(s) {
-	case "ALWAYS", "POR_REQUIRED":
-		return PoRAlways
-	case "ON_ERROR", "POR_ONLY_ON_ERROR":
-		return PoROnError
-	default:
-		return PoRNone
-	}
-}
 
 func mapCipherMode(s string) CipherMode {
 	switch strings.ToUpper(s) {
@@ -95,61 +20,13 @@ func mapCipherMode(s string) CipherMode {
 	}
 }
 
-func mustDecodeHex(t *testing.T, s string) []byte {
+func mustDecodeHex(t testing.TB, s string) []byte {
 	t.Helper()
 	b, err := hex.DecodeString(strings.ReplaceAll(s, " ", ""))
 	if err != nil {
 		t.Fatalf("bad hex %q: %v", s, err)
 	}
 	return b
-}
-
-func TestBuildCommandPacket_GoldenVectors(t *testing.T) {
-	data, err := os.ReadFile("../../testdata/test_vectors.json")
-	if err != nil {
-		t.Fatalf("read test vectors: %v", err)
-	}
-	var tvf testVectorFile
-	if err := json.Unmarshal(data, &tvf); err != nil {
-		t.Fatalf("parse test vectors: %v", err)
-	}
-	if len(tvf.Vectors) == 0 {
-		t.Fatal("no test vectors")
-	}
-	for _, tv := range tvf.Vectors {
-		t.Run(tv.Name, func(t *testing.T) {
-			sp := &SecurityProfile{
-				CertMode:    mapCertMode(tv.CertMode),
-				Ciphered:    tv.Ciphered,
-				CounterMode: mapCounterMode(tv.CounterMode),
-				PoRMode:     mapPoRMode(tv.PoRMode),
-				PoRCertMode: mapCertMode(tv.PoRCertMode),
-				PoRCiphered: tv.PoRCiphered,
-				PoRProtocol: byte(tv.PoRProtocol),
-				KIcAlgo:     byte(tv.KIcAlgo),
-				KIcMode:     mapCipherMode(tv.KIcMode),
-				KIcKeysetID: byte(tv.KIcKeysetID),
-				KIDAlgo:     byte(tv.KIDAlgo),
-				KIDMode:     mapCipherMode(tv.KIDMode),
-				KIDKeysetID: byte(tv.KIDKeysetID),
-			}
-			in := &CommandPacketInput{
-				CipheringKey: mustDecodeHex(t, tv.CipheringKey),
-				SigningKey:   mustDecodeHex(t, tv.SigningKey),
-				UserData:     mustDecodeHex(t, tv.UserData),
-			}
-			copy(in.TAR[:], mustDecodeHex(t, tv.TAR))
-			copy(in.Counter[:], mustDecodeHex(t, tv.Counter))
-
-			got, err := sp.BuildCommandPacket(in)
-			if err != nil {
-				t.Fatalf("BuildCommandPacket: %v", err)
-			}
-			if g, w := hex.EncodeToString(got), strings.ToLower(tv.Expected); g != w {
-				t.Errorf("packet mismatch\n  got:  %s\n  want: %s", g, w)
-			}
-		})
-	}
 }
 
 func TestBuildCommandPacket_Structure(t *testing.T) {
@@ -162,7 +39,7 @@ func TestBuildCommandPacket_Structure(t *testing.T) {
 		{"none", SecurityProfile{CertMode: CertNone, KIcAlgo: AlgoDES, KIDAlgo: AlgoDES}, 13, 0},
 		{"rc", SecurityProfile{CertMode: CertRC, KIcAlgo: AlgoDES, KIDAlgo: AlgoDES}, 17, 0},
 		{"3des cc+ciph", SecurityProfile{CertMode: CertCC, Ciphered: true, KIcAlgo: AlgoDES, KIcMode: Cipher3DES_CBC_2Keys, KIDAlgo: AlgoDES, KIDMode: Cipher3DES_CBC_2Keys}, 21, 8},
-		{"aes cc+ciph", SecurityProfile{CertMode: CertCC, Ciphered: true, KIcAlgo: AlgoAES, KIDAlgo: AlgoAES}, 21, 16},
+		{"aes cc+ciph", SecurityProfile{CertMode: CertCC, Ciphered: true, CounterMode: CounterReplayCheck, KIcAlgo: AlgoAES, KIDAlgo: AlgoAES}, 21, 16},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -222,11 +99,13 @@ func TestKIcKIDEncoding(t *testing.T) {
 		kic  byte
 		kid  byte
 	}{
-		{"3des2", SecurityProfile{CertMode: CertCC, KIcAlgo: AlgoDES, KIcMode: Cipher3DES_CBC_2Keys, KIcKeysetID: 3, KIDAlgo: AlgoDES, KIDMode: Cipher3DES_CBC_2Keys, KIDKeysetID: 2}, 0x35, 0x25},
-		{"3des3", SecurityProfile{CertMode: CertCC, KIcAlgo: AlgoDES, KIcMode: Cipher3DES_CBC_3Keys, KIcKeysetID: 1, KIDAlgo: AlgoDES, KIDMode: Cipher3DES_CBC_3Keys, KIDKeysetID: 1}, 0x19, 0x19},
-		{"aes", SecurityProfile{CertMode: CertCC, KIcAlgo: AlgoAES, KIcMode: CipherAES_CBC, KIcKeysetID: 3, KIDAlgo: AlgoAES, KIDMode: CipherAES_CBC, KIDKeysetID: 3}, 0x32, 0x32},
-		{"aes mode only", SecurityProfile{CertMode: CertCC, KIcAlgo: AlgoDES, KIcMode: CipherAES_CBC, KIcKeysetID: 15, KIDAlgo: AlgoDES, KIDMode: CipherAES_CBC, KIDKeysetID: 15}, 0xF2, 0xF2},
-		{"rc crc32", SecurityProfile{CertMode: CertRC, KIcAlgo: AlgoDES, KIDKeysetID: 1}, 0x01, 0x15},
+		{"3des2", SecurityProfile{CertMode: CertCC, Ciphered: true, KIcAlgo: AlgoDES, KIcMode: Cipher3DES_CBC_2Keys, KIcKeysetID: 3, KIDAlgo: AlgoDES, KIDMode: Cipher3DES_CBC_2Keys, KIDKeysetID: 2}, 0x35, 0x25},
+		{"3des3", SecurityProfile{CertMode: CertCC, Ciphered: true, KIcAlgo: AlgoDES, KIcMode: Cipher3DES_CBC_3Keys, KIcKeysetID: 1, KIDAlgo: AlgoDES, KIDMode: Cipher3DES_CBC_3Keys, KIDKeysetID: 1}, 0x19, 0x19},
+		{"aes", SecurityProfile{CertMode: CertCC, Ciphered: true, KIcAlgo: AlgoAES, KIcMode: CipherAES_CBC, KIcKeysetID: 3, KIDAlgo: AlgoAES, KIDMode: CipherAES_CBC, KIDKeysetID: 3}, 0x32, 0x32},
+		{"aes mode only", SecurityProfile{CertMode: CertCC, Ciphered: true, KIcAlgo: AlgoDES, KIcMode: CipherAES_CBC, KIcKeysetID: 15, KIDAlgo: AlgoDES, KIDMode: CipherAES_CBC, KIDKeysetID: 15}, 0xF2, 0xF2},
+		{"rc crc32", SecurityProfile{CertMode: CertRC, Ciphered: true, KIcAlgo: AlgoDES, KIDKeysetID: 1}, 0x01, 0x15},
+		// TS 102 225 5.1: fields the SPI marks unused are zero.
+		{"unused", SecurityProfile{CertMode: CertNone, KIcAlgo: AlgoAES, KIcKeysetID: 3, KIDAlgo: AlgoAES, KIDKeysetID: 3}, 0x00, 0x00},
 	}
 	for _, c := range cases {
 		if b := c.sp.encodeKIc(); b != c.kic {
@@ -262,44 +141,33 @@ func TestAESCMAC(t *testing.T) {
 	}
 }
 
+// The CryptoProvider path (HSM) must give the pySim packets too.
 func TestBuildCommandPacket_WithCryptoProvider(t *testing.T) {
-	for _, sp := range []*SecurityProfile{
-		{CertMode: CertCC, Ciphered: true, CounterMode: CounterReplayCheck, PoRMode: PoRAlways,
-			KIcAlgo: AlgoDES, KIcMode: Cipher3DES_CBC_2Keys, KIcKeysetID: 1,
-			KIDAlgo: AlgoDES, KIDMode: Cipher3DES_CBC_2Keys, KIDKeysetID: 1},
-		{CertMode: CertCC, Ciphered: true, CounterMode: CounterReplayCheck, PoRMode: PoRAlways,
-			KIcAlgo: AlgoAES, KIcKeysetID: 3, KIDAlgo: AlgoAES, KIDKeysetID: 3},
-	} {
-		cipherKey := make([]byte, 16)
-		signingKey := make([]byte, 16)
-		for i := range cipherKey {
-			cipherKey[i] = byte(i + 0x10)
-			signingKey[i] = byte(i + 0x20)
+	n := 0
+	for _, v := range loadVectors(t).CommandPackets {
+		if !v.SPI.Ciphering || v.SPI.RCCCDS != "cc" {
+			continue
 		}
-		raw := &CommandPacketInput{
-			TAR: [3]byte{0xB0, 0x00, 0x10}, Counter: [5]byte{0, 0, 0, 0, 5},
-			CipheringKey: cipherKey, SigningKey: signingKey,
-			UserData: []byte{0x00, 0xA4, 0x00, 0x0C, 0x02, 0x3F, 0x00},
-		}
-		want, err := sp.BuildCommandPacket(raw)
+		n++
+		sp := profileFromVector(t, v.SPI, v.KIc, v.KID)
+		provider := &testCryptoProvider{algoKIc: sp.KIcAlgo, algoKID: sp.KIDAlgo,
+			cipherKey: mustDecodeHex(t, v.KIc.Key), signingKey: mustDecodeHex(t, v.KID.Key)}
+		in := &CommandPacketInput{UserData: mustDecodeHex(t, v.UserData), CryptoProvider: provider, CardID: "test-card"}
+		copy(in.TAR[:], mustDecodeHex(t, v.TAR))
+		copy(in.Counter[:], mustDecodeHex(t, v.Counter))
+		got, err := sp.BuildCommandPacket(in)
 		if err != nil {
-			t.Fatal(err)
+			t.Fatalf("%s: %v", v.Name, err)
 		}
-		provider := &testCryptoProvider{algoKIc: sp.KIcAlgo, algoKID: sp.KIDAlgo, cipherKey: cipherKey, signingKey: signingKey}
-		viaProvider := &CommandPacketInput{
-			TAR: raw.TAR, Counter: raw.Counter, UserData: raw.UserData,
-			CryptoProvider: provider, CardID: "test-card",
-		}
-		got, err := sp.BuildCommandPacket(viaProvider)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if hex.EncodeToString(got) != hex.EncodeToString(want) {
-			t.Errorf("provider result differs\n  raw: %x\n  cp:  %x", want, got)
+		if g := hex.EncodeToString(got); g != v.Expected {
+			t.Errorf("%s: provider packet differs from pySim\n  got:  %s\n  want: %s", v.Name, g, v.Expected)
 		}
 		if !provider.macCalled || !provider.encryptCalled {
-			t.Error("provider was not used for both MAC and encryption")
+			t.Errorf("%s: provider not used for both MAC and encryption", v.Name)
 		}
+	}
+	if n == 0 {
+		t.Fatal("no CC+ciphering vectors")
 	}
 }
 

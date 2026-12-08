@@ -692,9 +692,9 @@ func (w *CardWorker) handleMO(ctx context.Context, event *pipeline.CardEvent) er
 		zap.String("response_data", por.ResponseDataHex),
 	)
 
-	if resp.StatusCode == gsm0348.RespMoreTimeNeeded {
-		// TS 31.115: the card answered the delivery with status 0B and sends
-		// the actual PoR in an SMS-SUBMIT. Keep waiting for it.
+	if resp.StatusCode == gsm0348.RespActualResponseSMSSubmit || resp.StatusCode == gsm0348.RespMoreTime {
+		// The card sends the actual PoR later: status 0B (TS 31.115 4.1,
+		// in an SMS-SUBMIT) or 08 (TS 102 225, more time). Keep waiting.
 		logMO("interim", "")
 		return nil
 	}
