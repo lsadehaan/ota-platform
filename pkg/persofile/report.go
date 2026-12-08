@@ -325,7 +325,7 @@ func safeKVs(in []KV) []KV {
 		show := v == "" ||
 			(reSafeName.MatchString(n) && !reLongHex.MatchString(v)) ||
 			(reIndexName.MatchString(n) && len(v) <= 4 && isDigits(v)) ||
-			(reIdentName.MatchString(n) && isDigits(v))
+			(reIdentName.MatchString(n) && isDigits(v) && len(v) >= 6 && len(v) <= 20)
 		if !show {
 			out[i].Value = fmt.Sprintf("(hidden, %d characters)", len(v))
 		}
