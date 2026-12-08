@@ -260,6 +260,9 @@ func runSession(t *testing.T, e *env, p *pipeCard, camp, cipher string, mfl int)
 	if rec.Cipher == nil || *rec.Cipher != cipher || rec.TLSVersion == nil || *rec.TLSVersion != "TLSv1.2" {
 		t.Errorf("session cipher %v version %v, want %s TLSv1.2", deref(rec.Cipher), deref(rec.TLSVersion), cipher)
 	}
+	if rec.KVN == nil || *rec.KVN != 0x40 || rec.KID == nil || *rec.KID != 1 {
+		t.Errorf("session key %v/%v, want KVN 64 KID 1", rec.KVN, rec.KID)
+	}
 	if got := 0; rec.MaxFragment != nil {
 		got = *rec.MaxFragment
 		if got != mfl {
