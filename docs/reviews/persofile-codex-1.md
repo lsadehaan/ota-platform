@@ -80,3 +80,34 @@ Validation was read-only, including synthetic Python checks of rollback and clea
 | 4 | A row is "created" (with its HLR id) as soon as osmo-hlr has it; a failed rollback marks it "cleanup", and delete removes such rows; restored updates are "restored" or "update-not-restored". |
 | 5 | Implicit-version key columns skip the header-level duplicate check; the per-row effective-field check decides (KVN 2 with KIC and KIC1 is two key sets). |
 | 6 | The XML converter counts elements over raw tokens before decoding (at most 24 x MaxRecords) and limits identity-only rows too. |
+
+## Re-review (round 3, verbatim)
+
+1. **Partly resolved — secret metadata.** `report.go:323` masks PINs and unknown fields, but permits arbitrarily long decimal values under allowlisted names: `Comment: 00112233445566778899001122334455` still exposes a valid 128-bit hexadecimal key. Remove the `isDigits` exemption for ordinary metadata; retain it only for validated identities and indexes.
+
+2. **Resolved — persistent upload fallback.** `subscribers.go:125` now returns HTTP 503 when `/dev/shm` is unavailable, without falling back to ordinary temporary storage.
+
+3. **Resolved — rollback authentication and enable flags.** `hlr_import.py:387` verifies that cleared authentication data is absent and restores the captured CS/PS flags; failures produce `NOT rolled back`. The supplied provisioning tests pass.
+
+4. **Resolved — abandoned subscriber cleanup.** `hlr_import.py:425` records creation immediately, preserves the HLR identity, and marks failed deletions `cleanup`; deletion recognizes that state in failed batches. An in-memory check confirmed these surviving subscribers can subsequently be deleted.
+
+5. **Partly resolved — implicit/explicit columns.** `persofile.go:741` fixes `KVN,KIC,KIC1`, but `KIC_KCV,KIC1_KCV` still collide before row KVN resolution because the implicit flag resides on `Field.Target`. Apply the same deferral to KCV fields whose targets are implicit and versioned.
+
+6. **Partly resolved — XML allocation limits.** Identity-only rows now count toward the limit, but `orders.go:270` replaces non-UTF-8 input with an empty reader during preflight, bypassing counting for supported ISO-8859-1 documents. Even UTF-8 uses a 24-million-element ceiling that cannot be reached within the 64 MiB input limit; enforce meaningful collection limits while streaming, using the actual charset conversion.
+
+New problem introduced:
+
+- **Medium — cleanup states disappear from batch listings.** At `hlr_import.py:615` and `:621`, listing recognizes only `created` and `updated`, excluding the new `cleanup` and `update-not-restored` states. A reproduced failed rollback left two subscribers while `batches` reported **“FAILED: 0 subscribers”**; include these states in listings and HLR presence checks.
+
+Validation was read-only: five provisioning tests and in-memory cleanup checks passed, with `fcntl` stubbed for Windows. Go tests were not run; the installed toolchain is 1.23.4 versus the modules’ required 1.26.0.
+
+**Verdict: Changes still required—three original findings remain partly resolved, and batch listing needs to expose incomplete rollback states.**
+
+### Resolution of round 3
+
+| # | Fix |
+|---|---|
+| 1 | Plain metadata names no longer exempt long decimal values: any 16+ hex/decimal run is masked unless the name is an identity (ICCID, IMSI, ...). |
+| 5 | KCV columns whose target takes its version from the row are left to the per-row check too (KIC_KCV with KIC1_KCV). |
+| 6 | The XML preflight uses the same charset handling as the decode and limits Order, CreateSubscription, MBCard, SecurityDomain and Keyset elements to MaxRecords each (16 x MaxRecords elements in all). |
+| new | Batch listings, HLR presence checks and ownership count cleanup and update-not-restored rows as live. |
