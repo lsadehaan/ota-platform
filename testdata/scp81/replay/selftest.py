@@ -33,7 +33,8 @@ def main():
             cl_psk = "00" * 16                      # wrong PSK: the handshake must fail
         ras = subprocess.Popen([py, os.path.join(HERE, "replay_ras.py"), "--listen", addr, "--scenario", ref,
                                 "--psk", "%s=%s" % (ident, key.hex()), "--quiet", "--timeout", "5",
-                                "--no-retry-window", "1.5", "--vectors", a.vectors],
+                                "--no-retry-window", "1.5", "--vectors", a.vectors]
+                               + (["--force"] if sc.get("tests") == "ras" else []),
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         cl = subprocess.run([py, os.path.join(HERE, "replay_client.py"), "--connect", addr, "--scenario", ref,
                              "--identity", ident, "--psk", cl_psk, "--quiet", "--timeout", "5", "--exact",

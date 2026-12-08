@@ -98,11 +98,12 @@ Never hand-edit the JSON files: change the generator.
 
 `lab_config` {`host`, `agent_id`, `uri`, `isd_aid`} and `scenarios[]`. A scenario has `name`, `source`,
 `profile` (`gp_amdB`: Content-Length or chunked; `sgp02`: chunked required), optional flags
-(`card_dependent_body`: the card's R-APDU data is simulated, compare the shape only;
+(`card_dependent_body`: the card's R-APDU data is simulated, compare the shape only; `tests: "ras"`: a card
+cannot produce the card side (only `replay_client` plays it, against a RAS; `replay_ras` exits 2 unless `--force`);
 `receive_only`: the RAS bytes are a tolerated variant our RAS never sends, with `tolerance` `"required"` (HTTP or
 Amendment B rule: a card must accept it) or `"optional"` (only an SGP.02 example form, which conflicts with
 Amendment B 3.4.2; accepting it is recommended, rejecting it is not wrong); `open_question`;
-`requires_card_setup`; `tests: "ras"`), and `steps[]` in order:
+`requires_card_setup`), and `steps[]` in order:
 
 | `from` / `kind` | fields | meaning |
 |---|---|---|
@@ -238,6 +239,9 @@ sends arbitrary octets needs a GnuTLS-based (or other non-OpenSSL) RAS for those
 ### G4 HTTP (Amendment B 3.4, 3.6, Annex A; SGP.02 2.4.4.2-4; SGP.11 4.2.1.5/4.2.1.7, Annex D; TS 102 226 Annex B)
 
 * A.1-A.4 resolved with the lab host, URI and Agent ID. The `?cmd=n` URIs follow Annex A.
+* A.3 (security error) needs an SD `A000000018 0001` with its own key set; a card without it answers
+  `unknown-application`, so the step is an `either` of both. A.4 is a single resumed POST that a freshly
+  triggered card never sends: `tests: "ras"`.
 * We send `HTTP/1.1 200 OK` / `HTTP/1.1 204 No Content` (Amendment B 3.4.2 and RFC 9112). SGP.02 prints
   `HTTP/1.1 200` and `Content-Type :`; SGP.11 Annex B has `HTTP_CODE_200 = HTTP/1.1 200`. These are
   **receive-only** variants (`rx_*` scenarios): the card must accept them, our RAS never sends them.
@@ -304,7 +308,7 @@ Drops are cut in the middle of the body (and, in the `_in_headers` variants, of 
 HTTP: inconsistent Content-Type (Amendment B 3.4.2: close), missing X-Admin-Protocol (our reading: close),
 4xx/5xx mid-session (close; no retry), RAS rejecting an unexpected URI, malformed AE (unknown tag, a length
 `0F` that runs past every remaining byte = `90 01 02`, a length that swallows the end-of-contents (open: `02`,
-`03` or close), missing end-of-contents, not a template). TLS (pcaps): unknown identity, wrong PSK, TLS 1.1
+`03` or close), missing end-of-contents (sequential: commands before the defect run), not a template). TLS (pcaps): unknown identity, wrong PSK, TLS 1.1
 ServerHello against a TLS 1.2-only client (alert `02 46`), and a session resumption offer.
 
 ## 4. Tools and versions
@@ -352,8 +356,12 @@ max_fragment_length, so MFL is covered by the G3 pcaps, not by the replay tools.
    is handled as a new session.
 1. **Retry attempts**: Amendment B 3.7.4 gives a "retry counter" without saying whether it counts the first
    attempt; G6 `connect_refused_retry_exhausted` reads it as 1 + counter.
-2. **Malformed template** (missing end-of-contents, body not starting with AA/AE): TS 102 226 defines Bad
-   format TLVs for command TLVs only. G8 accepts either a Bad format answer (`90 01 03` / `90 01 01`) or closing.
+2. **Malformed template** (resolved after the cross-test): TS 102 226 5.2.2 reports a bad format found "while
+   processing the command script" and aborts "at that point", so processing is sequential, not a pre-check. Missing
+   end-of-contents: the complete command TLVs before it run, then `90 01 03` (G8 `malformed_ae_missing_eoc`:
+   `AF 80 <GET STATUS R-APDU> 90 01 03 00 00`). A body that is no template: the first byte is an unknown tag,
+   `AF 80 90 01 01 00 00`, indefinite because SGP.02 2.4.4.4 requires that form over HTTPS and the body has no
+   length form to mirror. Still open: `malformed_ae_length_into_eoc` (`22 09` swallowing the `00 00`).
 3. **Missing X-Admin-Protocol** in a RAS response: not stated; we close.
 4. **SGP.11 retry timer** `A5 03 00 00 10` is 1 second under the TS 102 223 semi-octet coding; probably 10 s was meant.
 5. **Spec errata seen** (not filed): TS 103 481 C.2.2.3 `AE 02` (should be `AE 80`); TS 103 481 C.2.2.2

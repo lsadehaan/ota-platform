@@ -713,9 +713,10 @@
   },
   {
    "name": "malformed_ae_missing_eoc",
-   "source": "TS 102 226 5.2.1.0 table 5.2a (end-of-contents missing)",
+   "source": "TS 102 226 5.2.1.0 table 5.2a + 5.2.2 (end-of-contents missing)",
    "profile": "gp_amdB",
-   "open_question": true,
+   "note": "TS 102 226 5.2.2: a bad format is found 'while processing the command script' and processing is 'aborted at that point', so it is sequential: the complete GET STATUS TLV before the defect runs, then the missing end-of-contents gives Bad format 03 (the count, in AB, would include it)",
+   "card_dependent_body": true,
    "steps": [
     {
      "from": "card",
@@ -744,45 +745,32 @@
     {
      "from": "ras",
      "kind": "response",
-     "bytes": "485454502F312E3120323030204F4B0D0A582D41646D696E2D50726F746F636F6C3A20676C6F62616C706C6174666F726D2D72656D6F74652D61646D696E2F312E300D0A582D41646D696E2D4E6578742D5552493A202F73637038312F61646D696E3F636D643D320D0A436F6E74656E742D547970653A206170706C69636174696F6E2F766E642E676C6F62616C706C6174666F726D2E636172642D636F6E74656E742D6D67743B76657273696F6E3D312E300D0A5472616E736665722D456E636F64696E673A206368756E6B65640D0A0D0A620D0AAE80220700A4000C023F000D0A300D0A0D0A",
+     "bytes": "485454502F312E3120323030204F4B0D0A582D41646D696E2D50726F746F636F6C3A20676C6F62616C706C6174666F726D2D72656D6F74652D61646D696E2F312E300D0A582D41646D696E2D4E6578742D5552493A202F73637038312F61646D696E3F636D643D320D0A436F6E74656E742D547970653A206170706C69636174696F6E2F766E642E676C6F62616C706C6174666F726D2E636172642D636F6E74656E742D6D67743B76657273696F6E3D312E300D0A5472616E736665722D456E636F64696E673A206368756E6B65640D0A0D0A630D0AAE80220880F28000024F00000D0A300D0A0D0A",
      "text": "HTTP/1.1 200 OK\r\nX-Admin-Protocol: globalplatform-remote-admin/1.0\r\nX-Admin-Next-URI: /scp81/admin?cmd=2\r\nContent-Type: application/vnd.globalplatform.card-content-mgt;version=1.0\r\nTransfer-Encoding: chunked\r\n\r\n",
-     "body": "AE80220700A4000C023F00",
+     "body": "AE80220880F28000024F0000",
      "body_framing": "chunked"
     },
     {
      "from": "card",
-     "kind": "either",
-     "on_close": "end",
-     "options": [
-      {
-       "from": "card",
-       "kind": "request",
-       "canonical": "504F5354202F73637038312F61646D696E3F636D643D3220485454502F312E310D0A486F73743A207261732E6C61620D0A582D41646D696E2D50726F746F636F6C3A20676C6F62616C706C6174666F726D2D72656D6F74652D61646D696E2F312E300D0A582D41646D696E2D46726F6D3A202F2F73652D69642F6569642F38393939393031303030303030303030303030303030303030303030303939393B2F2F61612D69642F6169642F413030303030303135312F3030303030300D0A436F6E74656E742D547970653A206170706C69636174696F6E2F766E642E676C6F62616C706C6174666F726D2E636172642D636F6E74656E742D6D67742D726573706F6E73653B76657273696F6E3D312E300D0A5472616E736665722D456E636F64696E673A206368756E6B65640D0A582D41646D696E2D5363726970742D5374617475733A206F6B0D0A0D0A370D0AAF8090010300000D0A300D0A0D0A",
-       "canonical_text": "POST /scp81/admin?cmd=2 HTTP/1.1\r\nHost: ras.lab\r\nX-Admin-Protocol: globalplatform-remote-admin/1.0\r\nX-Admin-From: //se-id/eid/89999010000000000000000000000999;//aa-id/aid/A000000151/000000\r\nContent-Type: application/vnd.globalplatform.card-content-mgt-response;version=1.0\r\nTransfer-Encoding: chunked\r\nX-Admin-Script-Status: ok\r\n\r\n<body>",
-       "expect": {
-        "method": "POST",
-        "uri": "/scp81/admin?cmd=2",
-        "headers": {
-         "host": "ras.lab",
-         "x-admin-protocol": "globalplatform-remote-admin/1.0",
-         "x-admin-from": "//se-id/eid/89999010000000000000000000000999;//aa-id/aid/A000000151/000000",
-         "content-type": "application/vnd.globalplatform.card-content-mgt-response;version=1.0",
-         "x-admin-script-status": "ok"
-        },
-        "forbidden_headers": [
-         "x-admin-resume"
-        ],
-        "body": "AF809001030000",
-        "body_framing": "chunked"
-       }
+     "kind": "request",
+     "canonical": "504F5354202F73637038312F61646D696E3F636D643D3220485454502F312E310D0A486F73743A207261732E6C61620D0A582D41646D696E2D50726F746F636F6C3A20676C6F62616C706C6174666F726D2D72656D6F74652D61646D696E2F312E300D0A582D41646D696E2D46726F6D3A202F2F73652D69642F6569642F38393939393031303030303030303030303030303030303030303030303939393B2F2F61612D69642F6169642F413030303030303135312F3030303030300D0A436F6E74656E742D547970653A206170706C69636174696F6E2F766E642E676C6F62616C706C6174666F726D2E636172642D636F6E74656E742D6D67742D726573706F6E73653B76657273696F6E3D312E300D0A5472616E736665722D456E636F64696E673A206368756E6B65640D0A582D41646D696E2D5363726970742D5374617475733A206F6B0D0A0D0A31360D0AAF80230D08A0000001510000000F9E900090010300000D0A300D0A0D0A",
+     "canonical_text": "POST /scp81/admin?cmd=2 HTTP/1.1\r\nHost: ras.lab\r\nX-Admin-Protocol: globalplatform-remote-admin/1.0\r\nX-Admin-From: //se-id/eid/89999010000000000000000000000999;//aa-id/aid/A000000151/000000\r\nContent-Type: application/vnd.globalplatform.card-content-mgt-response;version=1.0\r\nTransfer-Encoding: chunked\r\nX-Admin-Script-Status: ok\r\n\r\n<body>",
+     "expect": {
+      "method": "POST",
+      "uri": "/scp81/admin?cmd=2",
+      "headers": {
+       "host": "ras.lab",
+       "x-admin-protocol": "globalplatform-remote-admin/1.0",
+       "x-admin-from": "//se-id/eid/89999010000000000000000000000999;//aa-id/aid/A000000151/000000",
+       "content-type": "application/vnd.globalplatform.card-content-mgt-response;version=1.0",
+       "x-admin-script-status": "ok"
       },
-      {
-       "from": "card",
-       "kind": "close",
-       "note": "closing the session is also acceptable"
-      }
-     ],
-     "note": "open question: the spec does not say how a malformed template is reported; our card answers Bad format 03"
+      "forbidden_headers": [
+       "x-admin-resume"
+      ],
+      "body": "AF80230D08A0000001510000000F9E90009001030000",
+      "body_framing": "chunked"
+     }
     },
     {
      "from": "ras",
@@ -803,7 +791,7 @@
    "name": "malformed_not_expanded",
    "source": "Amendment B 3.4.2 / TS 102 226 5.2 (body is not an AE/AA template)",
    "profile": "gp_amdB",
-   "open_question": true,
+   "note": "the first byte 00 is an unknown tag: Bad format 01, nothing executed. A body that is no template has no length form to mirror, so the answer uses the indefinite form SGP.02 2.4.4.4 requires over HTTPS",
    "steps": [
     {
      "from": "card",
@@ -839,38 +827,25 @@
     },
     {
      "from": "card",
-     "kind": "either",
-     "on_close": "end",
-     "options": [
-      {
-       "from": "card",
-       "kind": "request",
-       "canonical": "504F5354202F73637038312F61646D696E3F636D643D3220485454502F312E310D0A486F73743A207261732E6C61620D0A582D41646D696E2D50726F746F636F6C3A20676C6F62616C706C6174666F726D2D72656D6F74652D61646D696E2F312E300D0A582D41646D696E2D46726F6D3A202F2F73652D69642F6569642F38393939393031303030303030303030303030303030303030303030303939393B2F2F61612D69642F6169642F413030303030303135312F3030303030300D0A436F6E74656E742D547970653A206170706C69636174696F6E2F766E642E676C6F62616C706C6174666F726D2E636172642D636F6E74656E742D6D67742D726573706F6E73653B76657273696F6E3D312E300D0A5472616E736665722D456E636F64696E673A206368756E6B65640D0A582D41646D696E2D5363726970742D5374617475733A206F6B0D0A0D0A370D0AAF8090010100000D0A300D0A0D0A",
-       "canonical_text": "POST /scp81/admin?cmd=2 HTTP/1.1\r\nHost: ras.lab\r\nX-Admin-Protocol: globalplatform-remote-admin/1.0\r\nX-Admin-From: //se-id/eid/89999010000000000000000000000999;//aa-id/aid/A000000151/000000\r\nContent-Type: application/vnd.globalplatform.card-content-mgt-response;version=1.0\r\nTransfer-Encoding: chunked\r\nX-Admin-Script-Status: ok\r\n\r\n<body>",
-       "expect": {
-        "method": "POST",
-        "uri": "/scp81/admin?cmd=2",
-        "headers": {
-         "host": "ras.lab",
-         "x-admin-protocol": "globalplatform-remote-admin/1.0",
-         "x-admin-from": "//se-id/eid/89999010000000000000000000000999;//aa-id/aid/A000000151/000000",
-         "content-type": "application/vnd.globalplatform.card-content-mgt-response;version=1.0",
-         "x-admin-script-status": "ok"
-        },
-        "forbidden_headers": [
-         "x-admin-resume"
-        ],
-        "body": "AF809001010000",
-        "body_framing": "chunked"
-       }
+     "kind": "request",
+     "canonical": "504F5354202F73637038312F61646D696E3F636D643D3220485454502F312E310D0A486F73743A207261732E6C61620D0A582D41646D696E2D50726F746F636F6C3A20676C6F62616C706C6174666F726D2D72656D6F74652D61646D696E2F312E300D0A582D41646D696E2D46726F6D3A202F2F73652D69642F6569642F38393939393031303030303030303030303030303030303030303030303939393B2F2F61612D69642F6169642F413030303030303135312F3030303030300D0A436F6E74656E742D547970653A206170706C69636174696F6E2F766E642E676C6F62616C706C6174666F726D2E636172642D636F6E74656E742D6D67742D726573706F6E73653B76657273696F6E3D312E300D0A5472616E736665722D456E636F64696E673A206368756E6B65640D0A582D41646D696E2D5363726970742D5374617475733A206F6B0D0A0D0A370D0AAF8090010100000D0A300D0A0D0A",
+     "canonical_text": "POST /scp81/admin?cmd=2 HTTP/1.1\r\nHost: ras.lab\r\nX-Admin-Protocol: globalplatform-remote-admin/1.0\r\nX-Admin-From: //se-id/eid/89999010000000000000000000000999;//aa-id/aid/A000000151/000000\r\nContent-Type: application/vnd.globalplatform.card-content-mgt-response;version=1.0\r\nTransfer-Encoding: chunked\r\nX-Admin-Script-Status: ok\r\n\r\n<body>",
+     "expect": {
+      "method": "POST",
+      "uri": "/scp81/admin?cmd=2",
+      "headers": {
+       "host": "ras.lab",
+       "x-admin-protocol": "globalplatform-remote-admin/1.0",
+       "x-admin-from": "//se-id/eid/89999010000000000000000000000999;//aa-id/aid/A000000151/000000",
+       "content-type": "application/vnd.globalplatform.card-content-mgt-response;version=1.0",
+       "x-admin-script-status": "ok"
       },
-      {
-       "from": "card",
-       "kind": "close",
-       "note": "no further POST; TLS close_notify then CLOSE CHANNEL (Amendment B 3.3.3/3.3.4)"
-      }
-     ],
-     "note": "open question; our card treats the first byte as an unknown tag"
+      "forbidden_headers": [
+       "x-admin-resume"
+      ],
+      "body": "AF809001010000",
+      "body_framing": "chunked"
+     }
     },
     {
      "from": "ras",
