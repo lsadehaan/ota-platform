@@ -1,0 +1,144 @@
+{
+  "format": "out",
+  "separator": "whitespace",
+  "header": [
+    {
+      "key": "Customer",
+      "value": "LAB OPERATOR"
+    },
+    {
+      "key": "Quantity",
+      "value": "3"
+    },
+    {
+      "key": "SIM Type",
+      "value": "TEST SIM"
+    },
+    {
+      "key": "Profile",
+      "value": "TEST-PROFILE-B"
+    },
+    {
+      "key": "Artwork",
+      "value": "TEST-ARTWORK"
+    },
+    {
+      "key": "Batch",
+      "value": "000102"
+    },
+    {
+      "key": "Transport_key",
+      "value": "7"
+    },
+    {
+      "key": "SMSC",
+      "value": "+99900041"
+    },
+    {
+      "key": "Print_ref",
+      "value": "T001"
+    }
+  ],
+  "variables": [
+    {
+      "name": "IMSI",
+      "field": "imsi",
+      "mapped": true
+    },
+    {
+      "name": "Ser_nb",
+      "field": "iccid",
+      "mapped": true
+    },
+    {
+      "name": "PIN1",
+      "field": "pin1",
+      "mapped": true
+    },
+    {
+      "name": "PUK1",
+      "field": "puk1",
+      "mapped": true
+    },
+    {
+      "name": "PIN2",
+      "field": "pin2",
+      "mapped": true
+    },
+    {
+      "name": "PUK2",
+      "field": "puk2",
+      "mapped": true
+    },
+    {
+      "name": "KI",
+      "field": "ki",
+      "mapped": true,
+      "encrypted": true
+    },
+    {
+      "name": "ADM1",
+      "field": "adm1",
+      "mapped": true
+    },
+    {
+      "name": "Print_ref",
+      "mapped": false
+    }
+  ],
+  "unmapped": [
+    "Print_ref"
+  ],
+  "transport_key_id": "7",
+  "input_rows": 3,
+  "cards": 3,
+  "card_lines": 3,
+  "errors": 0,
+  "warnings": 1,
+  "issues": [
+    {
+      "severity": "warning",
+      "field": "Print_ref",
+      "message": "unmapped variable: not imported (add it to a mapping file if it matters)"
+    }
+  ],
+  "plmns": {
+    "00101": 3
+  },
+  "contents": {
+    "imsi": 3,
+    "msisdn": 0,
+    "ki": 3,
+    "opc": 0,
+    "op": 0,
+    "sqn": 0,
+    "pins": 3,
+    "adm": 3
+  },
+  "sample": [
+    {
+      "line": 19,
+      "iccid": "8999901000000001003",
+      "imsi": "001010000000502",
+      "keys": {
+        "ki": "16 bytes, KCV 1f9f0f"
+      }
+    },
+    {
+      "line": 20,
+      "iccid": "8999901000000001011",
+      "imsi": "001010000000500",
+      "keys": {
+        "ki": "16 bytes, KCV e0d541"
+      }
+    },
+    {
+      "line": 21,
+      "iccid": "8999901000000001029",
+      "imsi": "001010000000501",
+      "keys": {
+        "ki": "16 bytes, KCV 501fde"
+      }
+    }
+  ]
+}

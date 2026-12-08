@@ -1,0 +1,159 @@
+{
+  "format": "csv",
+  "separator": ";",
+  "variables": [
+    {
+      "name": "ICCID",
+      "field": "iccid",
+      "mapped": true
+    },
+    {
+      "name": "IMSI",
+      "field": "imsi",
+      "mapped": true
+    },
+    {
+      "name": "PIN1",
+      "field": "pin1",
+      "mapped": true
+    },
+    {
+      "name": "PUK1",
+      "field": "puk1",
+      "mapped": true
+    },
+    {
+      "name": "KI",
+      "field": "ki",
+      "mapped": true
+    },
+    {
+      "name": "eKIC1",
+      "field": "kic:1",
+      "mapped": true,
+      "encrypted": true
+    },
+    {
+      "name": "eKID1",
+      "field": "kid:1",
+      "mapped": true,
+      "encrypted": true
+    },
+    {
+      "name": "eKIK1",
+      "field": "kik:1",
+      "mapped": true,
+      "encrypted": true
+    },
+    {
+      "name": "KIC1_KCV",
+      "field": "kcv:kic:1",
+      "mapped": true
+    },
+    {
+      "name": "ISD_TLS_PSK",
+      "field": "psk:64",
+      "mapped": true
+    },
+    {
+      "name": "PSK_IDENTITY",
+      "field": "psk_id:64",
+      "mapped": true
+    },
+    {
+      "name": "PRINT_LINE",
+      "mapped": false
+    }
+  ],
+  "unmapped": [
+    "PRINT_LINE"
+  ],
+  "cards": 3,
+  "card_lines": 3,
+  "errors": 0,
+  "warnings": 5,
+  "issues": [
+    {
+      "severity": "warning",
+      "field": "PRINT_LINE",
+      "message": "unmapped variable: not imported (add it to a mapping file if it matters)"
+    },
+    {
+      "severity": "warning",
+      "field": "ICCID",
+      "message": "values were in card file encoding (EF contents) and were decoded"
+    },
+    {
+      "severity": "warning",
+      "field": "IMSI",
+      "message": "values were in card file encoding (EF contents) and were decoded"
+    },
+    {
+      "severity": "warning",
+      "field": "PIN1",
+      "message": "values were in card file encoding (EF contents) and were decoded"
+    },
+    {
+      "severity": "warning",
+      "field": "PUK1",
+      "message": "values were in card file encoding (EF contents) and were decoded"
+    }
+  ],
+  "plmns": {
+    "00101": 3
+  },
+  "contents": {
+    "imsi": 3,
+    "msisdn": 0,
+    "ki": 3,
+    "opc": 0,
+    "op": 0,
+    "sqn": 0,
+    "pins": 3,
+    "adm": 0,
+    "ota_kvns": [
+      1
+    ],
+    "scp81_kvns": [
+      64
+    ]
+  },
+  "sample": [
+    {
+      "line": 3,
+      "iccid": "8999901000000001003",
+      "imsi": "001010000000500",
+      "keys": {
+        "ki": "16 bytes, KCV 1f9f0f",
+        "kic:1": "16 bytes, KCV 41d8cc",
+        "kid:1": "16 bytes, KCV 5bee55",
+        "kik:1": "16 bytes, KCV b5c538",
+        "psk:64": "16 bytes, KCV 31e49a"
+      }
+    },
+    {
+      "line": 4,
+      "iccid": "8999901000000001011",
+      "imsi": "001010000000501",
+      "keys": {
+        "ki": "16 bytes, KCV e0d541",
+        "kic:1": "16 bytes, KCV ebcfc5",
+        "kid:1": "16 bytes, KCV ae1885",
+        "kik:1": "16 bytes, KCV 1da3ec",
+        "psk:64": "16 bytes, KCV f6d43e"
+      }
+    },
+    {
+      "line": 5,
+      "iccid": "8999901000000001029",
+      "imsi": "001010000000502",
+      "keys": {
+        "ki": "16 bytes, KCV 501fde",
+        "kic:1": "16 bytes, KCV 35a611",
+        "kid:1": "16 bytes, KCV fd9efe",
+        "kik:1": "16 bytes, KCV 59fd76",
+        "psk:64": "16 bytes, KCV e66cd4"
+      }
+    }
+  ]
+}
