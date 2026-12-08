@@ -138,7 +138,7 @@ func run(ctx context.Context, logger *zap.Logger) error {
 
 	// 10. Campaign service + API.
 	campaignSvc := controlplane.NewCampaignService(database, coordination, queryStore, wsHub, logger.Named("campaign"))
-	api := controlplane.NewAPI(database, nil, campaignSvc, queryStore, cardKeyStore, cardKeyStore, wsHub, logger.Named("api"))
+	api := controlplane.NewAPI(database, campaignSvc, queryStore, cardKeyStore, cardKeyStore, wsHub, logger.Named("api"))
 	api.SetChannelStats(bus)
 
 	// 11. Workers.
@@ -184,7 +184,7 @@ func run(ctx context.Context, logger *zap.Logger) error {
 
 	// 13. Campaign completion and scheduled starts.
 	go runCompletionChecker(runCtx, database, wsHub, logger.Named("completion-checker"))
-	// go campaignSvc.RunScheduler(runCtx) // MERGE-API
+	go campaignSvc.RunScheduler(runCtx)
 
 	// 13b. Restart: put the cards of running campaigns that were not sent yet
 	// back in front of the planner. Cards waiting for an answer keep waiting.

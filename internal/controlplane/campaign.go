@@ -3,7 +3,9 @@ package controlplane
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -11,6 +13,7 @@ import (
 	"go.opentelemetry.io/otel/metric"
 	"go.uber.org/zap"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"ota-platform/internal/config"
 	"ota-platform/internal/db"
@@ -18,7 +21,17 @@ import (
 	redispkg "ota-platform/internal/redis"
 )
 
-const defaultCampaignShardSize = 1000
+const (
+	defaultCampaignShardSize = 1000
+	schedulerInterval        = 5 * time.Second
+)
+
+// Persisted card statuses the control plane reactivates.
+var (
+	statusesToActivate = []string{"pending", "queued", "activating"}
+	startableStatuses  = []string{"draft", "scheduled"}
+	abortableStatuses  = []string{"draft", "scheduled", "running", "paused"}
+)
 
 func campaignShardSize() int {
 	size := config.GetEnvInt("CAMPAIGN_SHARD_SIZE", defaultCampaignShardSize)
@@ -28,9 +41,9 @@ func campaignShardSize() int {
 	return size
 }
 
-// CampaignService orchestrates campaign lifecycle: starting, pausing, resuming,
-// and aborting campaigns. Card-level processing (OTA command building, DLR/MO
-// handling) is delegated to the planner/executor pipeline via campaign shards.
+// CampaignService runs the campaign lifecycle: start, pause, resume, abort,
+// retry and scheduled starts. Card-level work is done by the planner and
+// executor from the shards it writes; completion is set by the engine.
 type CampaignService struct {
 	db                  *gorm.DB
 	redis               CoordinationStore
@@ -42,452 +55,354 @@ type CampaignService struct {
 
 // NewCampaignService creates a new CampaignService.
 func NewCampaignService(database *gorm.DB, rdb CoordinationStore, queryStore QueryStore, wsHub *WSHub, logger *zap.Logger) *CampaignService {
-	meter := otel.Meter("controlplane")
-	startRejectOverload, err := meter.Int64Counter("ota.controlplane.campaign_start_rejected_overload_total",
-		metric.WithDescription("Campaign starts rejected due to shard backlog overload"),
-	)
+	counter, err := otel.Meter("controlplane").Int64Counter("ota.controlplane.campaign_start_rejected_overload_total",
+		metric.WithDescription("Campaign starts rejected due to shard backlog overload"))
 	if err != nil {
 		logger.Warn("create campaign_start_rejected_overload metric", zap.Error(err))
 	}
-	return &CampaignService{
-		db:                  database,
-		redis:               rdb,
-		query:               queryStore,
-		wsHub:               wsHub,
-		logger:              logger,
-		startRejectOverload: startRejectOverload,
+	return &CampaignService{db: database, redis: rdb, query: queryStore, wsHub: wsHub, logger: logger, startRejectOverload: counter}
+}
+
+// lockCampaign loads the campaign row FOR UPDATE.
+func lockCampaign(ctx context.Context, tx *gorm.DB, id uuid.UUID) (db.Campaign, error) {
+	var camp db.Campaign
+	err := tx.WithContext(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).First(&camp, "id = ?", id).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return camp, errNotFound("No campaign with this ID.")
+	}
+	return camp, err
+}
+
+// loadCommands returns the campaign's commands with their applications, by sequence.
+func loadCommands(ctx context.Context, tx *gorm.DB, id uuid.UUID) ([]db.CampaignCommand, error) {
+	var cmds []db.CampaignCommand
+	err := tx.WithContext(ctx).Preload("Application").Where("campaign_id = ?", id).Order("sequence").Find(&cmds).Error
+	return cmds, err
+}
+
+func setStatus(ctx context.Context, tx *gorm.DB, id uuid.UUID, updates map[string]any) error {
+	updates["updated_at"] = time.Now()
+	return tx.WithContext(ctx).Model(&db.Campaign{}).Where("id = ?", id).Updates(updates).Error
+}
+
+func (cs *CampaignService) cacheCommands(ctx context.Context, id uuid.UUID, cmds []db.CampaignCommand) {
+	if cs.redis == nil {
+		return
+	}
+	cache := make([]redispkg.CampaignCommandCache, len(cmds))
+	for i, cmd := range cmds {
+		app := cmd.Application
+		cache[i] = redispkg.CampaignCommandCache{
+			Sequence: cmd.Sequence, ApplicationID: cmd.ApplicationID.String(), Script: cmd.Script,
+			ExpectResponse: cmd.ExpectResponse, TAR: app.TAR,
+			KIcAlgo: app.KIcAlgo, KIcMode: app.KIcMode, KIcKeysetID: int(app.KIcKeysetID),
+			KIdAlgo: app.KIdAlgo, KIdMode: app.KIdMode, KIdKeysetID: int(app.KIdKeysetID),
+			CertMode: app.CertificationMode, Ciphered: app.Ciphered, CounterMode: app.CounterMode,
+			PORMode: app.PORMode, PORProtocol: app.PORProtocol, PORCiphered: app.PORCiphered, PORCertMode: app.PORCertMode,
+		}
+	}
+	if err := cs.redis.CacheCampaignCommands(ctx, id.String(), cache); err != nil {
+		cs.logger.Warn("cache campaign commands", zap.String("campaign_id", id.String()), zap.Error(err))
 	}
 }
 
-// StartCampaign transitions a campaign from pending to running and persists
-// planner-owned shard manifests in the same transaction as the campaign state.
-func (cs *CampaignService) StartCampaign(ctx context.Context, campaignID uuid.UUID) error {
-	// Admission control: reject if system is already overloaded with pending shards.
-	var pendingShards int64
-	cs.db.WithContext(ctx).Model(&db.CampaignShard{}).
-		Where("status IN ?", []string{"pending", "publishing"}).
-		Count(&pendingShards)
-	maxBacklog := int64(config.GetEnvInt("CAMPAIGN_START_MAX_SHARD_BACKLOG", 1000))
-	if pendingShards > maxBacklog {
+// announce publishes the new status to the coordination store and WebSocket.
+func (cs *CampaignService) announce(ctx context.Context, id uuid.UUID, status string) {
+	if cs.redis != nil {
+		if err := cs.redis.SetCampaignStatus(ctx, id.String(), status); err != nil {
+			cs.logger.Warn("set campaign status in coordination store", zap.Error(err))
+		}
+	}
+	if cs.wsHub != nil {
+		cs.wsHub.Broadcast(&WSEvent{Type: "campaign_status", CampaignID: id.String(), Data: map[string]any{"status": status}})
+	}
+}
+
+func activation(campaignID uuid.UUID, cardID uuid.UUID, step, retryCount int, now time.Time) pipeline.CardEvent {
+	return pipeline.CardEvent{
+		Type: "card.activate", EventID: uuid.New().String(), CardID: cardID.String(), CampaignID: campaignID.String(),
+		Step: step, RetryCount: retryCount, Timestamp: now,
+	}
+}
+
+// createShards appends planner shards for events after the campaign's last shard.
+func createShards(ctx context.Context, tx *gorm.DB, campaignID uuid.UUID, events []pipeline.CardEvent) error {
+	if len(events) == 0 {
+		return nil
+	}
+	var last int
+	if err := tx.WithContext(ctx).Model(&db.CampaignShard{}).Where("campaign_id = ?", campaignID).
+		Select("COALESCE(MAX(sequence), 0)").Scan(&last).Error; err != nil {
+		return fmt.Errorf("last shard sequence: %w", err)
+	}
+	size := campaignShardSize()
+	for i := 0; i < len(events); i += size {
+		chunk := events[i:min(i+size, len(events))]
+		items, err := json.Marshal(chunk)
+		if err != nil {
+			return err
+		}
+		last++
+		shard := db.CampaignShard{ID: uuid.New(), CampaignID: campaignID, Sequence: last, Status: "pending", ItemCount: len(chunk), Items: items}
+		if err := tx.WithContext(ctx).Omit("Campaign").Create(&shard).Error; err != nil {
+			return fmt.Errorf("create campaign shard: %w", err)
+		}
+	}
+	return nil
+}
+
+// StartCampaign moves a draft or scheduled campaign to running: it writes the
+// first card states and the planner shards in one transaction.
+func (cs *CampaignService) StartCampaign(ctx context.Context, id uuid.UUID) error {
+	var backlog int64
+	if err := cs.db.WithContext(ctx).Model(&db.CampaignShard{}).
+		Where("status IN ?", []string{"pending", "publishing"}).Count(&backlog).Error; err != nil {
+		return err
+	}
+	if maxBacklog := int64(config.GetEnvInt("CAMPAIGN_START_MAX_SHARD_BACKLOG", 1000)); backlog > maxBacklog {
 		if cs.startRejectOverload != nil {
 			cs.startRejectOverload.Add(ctx, 1)
 		}
-		return fmt.Errorf("shard backlog high: %d shards pending/publishing across campaigns (max %d) — try again later", pendingShards, maxBacklog)
+		return errConflict("The engine is busy (%d shards waiting). Try again in a moment.", backlog)
 	}
 
-	// 1. Load campaign with commands and cards (for validation + shard writes)
-	var campaign db.Campaign
-	err := cs.db.WithContext(ctx).
-		Preload("CampaignCommands", func(tx *gorm.DB) *gorm.DB { return tx.Order("sequence ASC") }).
-		Preload("CampaignCommands.Application").
-		First(&campaign, "id = ?", campaignID).Error
-	if err != nil {
-		return fmt.Errorf("load campaign %s: %w", campaignID, err)
-	}
-	if campaign.Status != "pending" {
-		return fmt.Errorf("campaign %s is in status %q, expected 'pending'", campaignID, campaign.Status)
-	}
-	if len(campaign.CampaignCommands) == 0 {
-		return fmt.Errorf("campaign %s has no commands", campaignID)
-	}
 	now := time.Now()
-	firstStep := campaign.CampaignCommands[0].Sequence
-
-	// 2. Cache campaign commands in Redis for workers
-	cacheCommands := make([]redispkg.CampaignCommandCache, len(campaign.CampaignCommands))
-	for i, cmd := range campaign.CampaignCommands {
-		app := cmd.Application
-		cacheCommands[i] = redispkg.CampaignCommandCache{
-			Sequence:       cmd.Sequence,
-			ApplicationID:  cmd.ApplicationID.String(),
-			Script:         cmd.Script,
-			ExpectResponse: cmd.ExpectResponse,
-			TAR:            app.TAR,
-			KIcAlgo:        app.KIcAlgo,
-			KIcMode:        app.KIcMode,
-			KIcKeysetID:    int(app.KIcKeysetID),
-			KIdAlgo:        app.KIdAlgo,
-			KIdMode:        app.KIdMode,
-			KIdKeysetID:    int(app.KIdKeysetID),
-			CertMode:       app.CertificationMode,
-			Ciphered:       app.Ciphered,
-			CounterMode:    app.CounterMode,
-			PORMode:        app.PORMode,
-			PORProtocol:    app.PORProtocol,
-			PORCiphered:    app.PORCiphered,
-			PORCertMode:    app.PORCertMode,
+	var cmds []db.CampaignCommand
+	var cards int
+	err := cs.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		camp, err := lockCampaign(ctx, tx, id)
+		if err != nil {
+			return err
 		}
-	}
-	if cs.redis != nil {
-		if err := cs.redis.CacheCampaignCommands(ctx, campaignID.String(), cacheCommands); err != nil {
-			cs.logger.Warn("failed to cache campaign commands in Redis", zap.Error(err))
+		if !slices.Contains(startableStatuses, camp.Status) {
+			return errConflict("The campaign is %s; only a draft or scheduled campaign can start.", camp.Status)
 		}
-	}
-
-	// 3. Initialize card execution states FIRST (before shards exist).
-	// This ensures campaign_stats counters are correct before any card processing begins.
-	if cs.query != nil {
-		if err := cs.forEachCampaignTargetBatch(ctx, cs.db.WithContext(ctx), campaignID, campaignShardSize(), func(batch []uuid.UUID) error {
-			if err := cs.query.InitializeCampaign(ctx, campaignID, batch, firstStep, now); err != nil {
-				return fmt.Errorf("initialize campaign query state: %w", err)
+		if cmds, err = loadCommands(ctx, tx, id); err != nil {
+			return err
+		}
+		if len(cmds) == 0 {
+			return errInvalid("The campaign has no commands.")
+		}
+		first := cmds[0].Sequence
+		if err := setStatus(ctx, tx, id, map[string]any{"status": "running", "started_at": now, "completed_at": nil}); err != nil {
+			return err
+		}
+		cs.cacheCommands(ctx, id, cmds)
+		return forEachTargetBatch(ctx, tx, id, campaignShardSize(), func(batch []uuid.UUID) error {
+			cards += len(batch)
+			if err := cs.query.InitializeCampaign(ctx, tx, id, batch, first, now); err != nil {
+				return err
 			}
-			return nil
-		}); err != nil {
-			return err
-		}
-	}
-
-	// 4. Persist campaign state and planner shards atomically.
-	// Shards become visible to the planner only after this transaction commits.
-	var pendingCards int
-	err = cs.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		// Update campaign status
-		if err := tx.Model(&campaign).Updates(map[string]interface{}{
-			"status": "running", "started_at": now,
-		}).Error; err != nil {
-			return err
-		}
-
-		shardSequence := 1
-		shardSize := campaignShardSize()
-		if err := cs.forEachCampaignTargetBatch(ctx, tx, campaignID, shardSize, func(batch []uuid.UUID) error {
-			pendingCards += len(batch)
-
 			events := make([]pipeline.CardEvent, 0, len(batch))
 			for _, cardID := range batch {
-				events = append(events, pipeline.CardEvent{
-					Type:       "card.activate",
-					EventID:    uuid.New().String(),
-					CardID:     cardID.String(),
-					CampaignID: campaignID.String(),
-					Step:       firstStep,
-					Timestamp:  now,
-				})
+				events = append(events, activation(id, cardID, first, 0, now))
 			}
-
-			items, err := json.Marshal(events)
-			if err != nil {
-				return fmt.Errorf("marshal activation shard %d: %w", shardSequence, err)
-			}
-			shard := db.CampaignShard{
-				ID:         uuid.New(),
-				CampaignID: campaignID,
-				Sequence:   shardSequence,
-				Status:     "pending",
-				ItemCount:  len(events),
-				Items:      items,
-			}
-			shardSequence++
-			if err := tx.Create(&shard).Error; err != nil {
-				return fmt.Errorf("create campaign shard: %w", err)
-			}
-			return nil
-		}); err != nil {
-			return err
-		}
-		if pendingCards == 0 {
-			return fmt.Errorf("campaign %s has no target cards", campaignID)
-		}
-		return nil
+			return createShards(ctx, tx, id, events)
+		})
 	})
+	if err == nil && cards == 0 {
+		err = errInvalid("The campaign has no target cards.")
+	}
 	if err != nil {
-		return fmt.Errorf("start campaign transaction: %w", err)
-	}
-
-	// 4. Cache campaign status in the coordination store
-	if cs.redis != nil {
-		if err := cs.redis.SetCampaignStatus(ctx, campaignID.String(), "running"); err != nil {
-			cs.logger.Warn("failed to set campaign status in Redis", zap.Error(err))
-		}
-	}
-
-	// 5. WebSocket broadcast
-	if cs.wsHub != nil {
-		cs.wsHub.Broadcast(&WSEvent{
-			Type:       "campaign_progress",
-			CampaignID: campaignID.String(),
-			Data: map[string]interface{}{
-				"status": "running", "started_at": now, "total_cards": pendingCards,
-			},
-		})
-	}
-
-	cs.logger.Info("campaign started (async)",
-		zap.String("campaign_id", campaignID.String()),
-		zap.Int("pending_cards", pendingCards),
-	)
-	return nil
-}
-
-// PauseCampaign pauses a running campaign.
-func (cs *CampaignService) PauseCampaign(ctx context.Context, campaignID uuid.UUID) error {
-	result := cs.db.WithContext(ctx).Model(&db.Campaign{}).
-		Where("id = ? AND status = ?", campaignID, "running").
-		Update("status", "paused")
-	if result.Error != nil {
-		return fmt.Errorf("pause campaign: %w", result.Error)
-	}
-	if result.RowsAffected == 0 {
-		return fmt.Errorf("campaign %s is not in 'running' status", campaignID)
-	}
-	if cs.redis != nil {
-		if err := cs.redis.SetCampaignStatus(ctx, campaignID.String(), "paused"); err != nil {
-			cs.logger.Warn("failed to set campaign status in coordination store", zap.Error(err))
-		}
-	}
-	if cs.wsHub != nil {
-		cs.wsHub.Broadcast(&WSEvent{
-			Type: "campaign_progress", CampaignID: campaignID.String(),
-			Data: map[string]interface{}{"status": "paused"},
-		})
-	}
-	return nil
-}
-
-// ResumeCampaign resumes a paused campaign by creating new planner shards for
-// cards that still need activation.
-func (cs *CampaignService) ResumeCampaign(ctx context.Context, campaignID uuid.UUID) error {
-	var campaign db.Campaign
-	err := cs.db.WithContext(ctx).
-		Preload("CampaignCommands", func(tx *gorm.DB) *gorm.DB { return tx.Order("sequence ASC") }).
-		Preload("CampaignCommands.Application").
-		First(&campaign, "id = ? AND status = ?", campaignID, "paused").Error
-	if err != nil {
-		return fmt.Errorf("load paused campaign %s: %w", campaignID, err)
-	}
-
-	if len(campaign.CampaignCommands) == 0 {
-		return fmt.Errorf("campaign %s has no commands", campaignID)
-	}
-	if cs.query == nil {
-		return fmt.Errorf("query store is required to resume campaign %s", campaignID)
-	}
-
-	now := time.Now()
-	cardStates, err := cs.query.ListCampaignCards(ctx, campaignID, "")
-	if err != nil {
-		return fmt.Errorf("load campaign state for resume: %w", err)
-	}
-
-	// Cache campaign commands in Redis for workers
-	cacheCommands := make([]redispkg.CampaignCommandCache, len(campaign.CampaignCommands))
-	for i, cmd := range campaign.CampaignCommands {
-		app := cmd.Application
-		cacheCommands[i] = redispkg.CampaignCommandCache{
-			Sequence:       cmd.Sequence,
-			ApplicationID:  cmd.ApplicationID.String(),
-			Script:         cmd.Script,
-			ExpectResponse: cmd.ExpectResponse,
-			TAR:            app.TAR,
-			KIcAlgo:        app.KIcAlgo,
-			KIcMode:        app.KIcMode,
-			KIcKeysetID:    int(app.KIcKeysetID),
-			KIdAlgo:        app.KIdAlgo,
-			KIdMode:        app.KIdMode,
-			KIdKeysetID:    int(app.KIdKeysetID),
-			CertMode:       app.CertificationMode,
-			Ciphered:       app.Ciphered,
-			CounterMode:    app.CounterMode,
-			PORMode:        app.PORMode,
-			PORProtocol:    app.PORProtocol,
-			PORCiphered:    app.PORCiphered,
-			PORCertMode:    app.PORCertMode,
-		}
-	}
-	if cs.redis != nil {
-		if err := cs.redis.CacheCampaignCommands(ctx, campaignID.String(), cacheCommands); err != nil {
-			cs.logger.Warn("failed to cache campaign commands in Redis on resume", zap.Error(err))
-		}
-	}
-
-	// Persist campaign state and planner shards atomically.
-	var pendingCards int
-	err = cs.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		// Update campaign status
-		if err := tx.Model(&campaign).Update("status", "running").Error; err != nil {
-			return err
-		}
-
-		var shardEvents []pipeline.CardEvent
-		for _, cc := range cardStates {
-			if cc.Status != "pending" && cc.Status != "activating" {
-				continue
-			}
-			pendingCards++
-			step := cc.CurrentStep
-			if step == 0 {
-				step = campaign.CampaignCommands[0].Sequence
-			}
-			shardEvents = append(shardEvents, pipeline.CardEvent{
-				Type:       "card.activate",
-				EventID:    uuid.New().String(),
-				CardID:     cc.CardID,
-				CampaignID: campaignID.String(),
-				Step:       step,
-				RetryCount: cc.RetryCount,
-				Timestamp:  now,
-			})
-		}
-
-		if len(shardEvents) > 0 {
-			var lastSequence int
-			if err := tx.Model(&db.CampaignShard{}).
-				Where("campaign_id = ?", campaignID).
-				Select("COALESCE(MAX(sequence), 0)").
-				Scan(&lastSequence).Error; err != nil {
-				return fmt.Errorf("load last campaign shard sequence: %w", err)
-			}
-
-			shardSize := campaignShardSize()
-			shards := make([]db.CampaignShard, 0, (len(shardEvents)+shardSize-1)/shardSize)
-			for i, seq := 0, lastSequence+1; i < len(shardEvents); i, seq = i+shardSize, seq+1 {
-				end := i + shardSize
-				if end > len(shardEvents) {
-					end = len(shardEvents)
-				}
-				items, err := json.Marshal(shardEvents[i:end])
-				if err != nil {
-					return fmt.Errorf("marshal resume shard %d: %w", seq, err)
-				}
-				shards = append(shards, db.CampaignShard{
-					ID:         uuid.New(),
-					CampaignID: campaignID,
-					Sequence:   seq,
-					Status:     "pending",
-					ItemCount:  end - i,
-					Items:      items,
-				})
-			}
-			if err := tx.CreateInBatches(&shards, 100).Error; err != nil {
-				return fmt.Errorf("create resume campaign shards: %w", err)
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		return fmt.Errorf("resume campaign transaction: %w", err)
-	}
-
-	// Update Redis
-	if cs.redis != nil {
-		if err := cs.redis.SetCampaignStatus(ctx, campaignID.String(), "running"); err != nil {
-			cs.logger.Warn("failed to set campaign status in Redis", zap.Error(err))
-		}
-	}
-
-	if cs.wsHub != nil {
-		cs.wsHub.Broadcast(&WSEvent{
-			Type:       "campaign_progress",
-			CampaignID: campaignID.String(),
-			Data: map[string]interface{}{
-				"status":        "running",
-				"resumed_cards": pendingCards,
-			},
-		})
-	}
-
-	cs.logger.Info("campaign resumed (async)",
-		zap.String("campaign_id", campaignID.String()),
-		zap.Int("pending_cards", pendingCards),
-	)
-	return nil
-}
-
-// AbortCampaign stops a campaign and marks remaining cards as skipped.
-func (cs *CampaignService) AbortCampaign(ctx context.Context, campaignID uuid.UUID) error {
-	var campaign db.Campaign
-	err := cs.db.WithContext(ctx).First(&campaign, "id = ?", campaignID).Error
-	if err != nil {
-		return fmt.Errorf("load campaign %s: %w", campaignID, err)
-	}
-
-	if campaign.Status != "running" && campaign.Status != "paused" {
-		return fmt.Errorf("campaign %s is in status %q, cannot abort", campaignID, campaign.Status)
-	}
-
-	now := time.Now()
-	if err := cs.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Model(&campaign).Updates(map[string]interface{}{
-			"status":       "aborted",
-			"completed_at": now,
-		}).Error; err != nil {
-			return fmt.Errorf("update campaign status: %w", err)
-		}
-		return nil
-	}); err != nil {
 		return err
 	}
-
-	// Update Redis immediately after Postgres — executor checks Redis for
-	// campaign status and must stop processing cards as soon as possible.
-	if cs.redis != nil {
-		if err := cs.redis.SetCampaignStatus(ctx, campaignID.String(), "aborted"); err != nil {
-			cs.logger.Warn("failed to set campaign status in coordination store", zap.Error(err))
-		}
-	}
-
-	if cs.query != nil {
-		if _, err := cs.query.AbortCampaign(ctx, campaignID, now); err != nil {
-			cs.logger.Error("failed to abort campaign in query store", zap.Error(err))
-		}
-	}
-
-	if cs.wsHub != nil {
-		cs.wsHub.Broadcast(&WSEvent{
-			Type:       "campaign_progress",
-			CampaignID: campaignID.String(),
-			Data: map[string]interface{}{
-				"status":       "aborted",
-				"completed_at": now,
-			},
-		})
-	}
-
+	cs.announce(ctx, id, "running")
+	cs.logger.Info("campaign started", zap.String("campaign_id", id.String()), zap.Int("cards", cards))
 	return nil
 }
 
-func (cs *CampaignService) forEachCampaignTargetBatch(ctx context.Context, dbtx *gorm.DB, campaignID uuid.UUID, batchSize int, fn func([]uuid.UUID) error) error {
-	if batchSize <= 0 {
-		batchSize = campaignShardSize()
+// PauseCampaign moves a running campaign to paused.
+func (cs *CampaignService) PauseCampaign(ctx context.Context, id uuid.UUID) error {
+	err := cs.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		camp, err := lockCampaign(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if camp.Status != "running" {
+			return errConflict("The campaign is %s; only a running campaign can pause.", camp.Status)
+		}
+		return setStatus(ctx, tx, id, map[string]any{"status": "paused"})
+	})
+	if err != nil {
+		return err
 	}
+	cs.announce(ctx, id, "paused")
+	return nil
+}
 
-	type targetRow struct {
-		CardID uuid.UUID `gorm:"column:card_id"`
+// ResumeCampaign moves a paused campaign to running and makes shards for its
+// pending and queued cards. Cards awaiting a response keep waiting.
+func (cs *CampaignService) ResumeCampaign(ctx context.Context, id uuid.UUID) error {
+	now := time.Now()
+	err := cs.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		camp, err := lockCampaign(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if camp.Status != "paused" {
+			return errConflict("The campaign is %s; only a paused campaign can resume.", camp.Status)
+		}
+		cmds, err := loadCommands(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if err := setStatus(ctx, tx, id, map[string]any{"status": "running"}); err != nil {
+			return err
+		}
+		cs.cacheCommands(ctx, id, cmds)
+		return cs.activateWaiting(ctx, tx, id, cmds, now)
+	})
+	if err != nil {
+		return err
 	}
+	cs.announce(ctx, id, "running")
+	return nil
+}
 
-	var lastCardID *uuid.UUID
+// activateWaiting makes shards for the cards in pending or queued.
+func (cs *CampaignService) activateWaiting(ctx context.Context, tx *gorm.DB, id uuid.UUID, cmds []db.CampaignCommand, now time.Time) error {
+	states, err := cs.query.ListCardStates(ctx, tx, id, statusesToActivate)
+	if err != nil {
+		return err
+	}
+	events := make([]pipeline.CardEvent, 0, len(states))
+	for _, st := range states {
+		step := st.CurrentStep
+		if step == 0 && len(cmds) > 0 {
+			step = cmds[0].Sequence
+		}
+		events = append(events, activation(id, st.CardID, step, st.RetryCount, now))
+	}
+	return createShards(ctx, tx, id, events)
+}
+
+// AbortCampaign ends a campaign that has not finished: its unfinished cards
+// become skipped and their leases are released.
+func (cs *CampaignService) AbortCampaign(ctx context.Context, id uuid.UUID) error {
+	now := time.Now()
+	err := cs.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		camp, err := lockCampaign(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if !slices.Contains(abortableStatuses, camp.Status) {
+			return errConflict("The campaign is %s and has already ended.", camp.Status)
+		}
+		if err := setStatus(ctx, tx, id, map[string]any{"status": "aborted", "completed_at": now}); err != nil {
+			return err
+		}
+		_, err = cs.query.AbortCampaign(ctx, tx, id, now)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	cs.announce(ctx, id, "aborted")
+	return nil
+}
+
+// RetryFailed puts the failed cards back to pending at the first command and
+// runs the campaign again. Allowed for completed_with_errors and failed
+// campaigns, and for running or paused campaigns that have failed cards.
+func (cs *CampaignService) RetryFailed(ctx context.Context, id uuid.UUID) error {
+	now := time.Now()
+	err := cs.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		camp, err := lockCampaign(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		switch camp.Status {
+		case "completed_with_errors", "failed", "running", "paused":
+		default:
+			return errConflict("The campaign is %s; there are no failed cards to retry.", camp.Status)
+		}
+		cmds, err := loadCommands(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if len(cmds) == 0 {
+			return errInvalid("The campaign has no commands.")
+		}
+		first := cmds[0].Sequence
+		reset, err := cs.query.ResetFailedCards(ctx, tx, id, first, now)
+		if err != nil {
+			return err
+		}
+		if len(reset) == 0 {
+			return errConflict("The campaign has no failed cards.")
+		}
+		if err := setStatus(ctx, tx, id, map[string]any{"status": "running", "completed_at": nil}); err != nil {
+			return err
+		}
+		cs.cacheCommands(ctx, id, cmds)
+		if camp.Status == "paused" {
+			return cs.activateWaiting(ctx, tx, id, cmds, now)
+		}
+		events := make([]pipeline.CardEvent, 0, len(reset))
+		for _, cardID := range reset {
+			events = append(events, activation(id, cardID, first, 0, now))
+		}
+		return createShards(ctx, tx, id, events)
+	})
+	if err != nil {
+		return err
+	}
+	cs.announce(ctx, id, "running")
+	return nil
+}
+
+// RunScheduler starts scheduled campaigns whose time has come, every 5 s,
+// until ctx ends.
+func (cs *CampaignService) RunScheduler(ctx context.Context) {
+	ticker := time.NewTicker(schedulerInterval)
+	defer ticker.Stop()
 	for {
-		query := dbtx.WithContext(ctx).
-			Model(&db.CampaignTarget{}).
-			Select("card_id").
-			Where("campaign_id = ?", campaignID)
-		if lastCardID != nil {
-			query = query.Where("card_id > ?", *lastCardID)
+		cs.startDue(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
 		}
+	}
+}
 
-		var batchRows []targetRow
-		if err := query.
-			Order("card_id ASC").
-			Limit(batchSize).
-			Find(&batchRows).Error; err != nil {
+func (cs *CampaignService) startDue(ctx context.Context) {
+	var ids []uuid.UUID
+	if err := cs.db.WithContext(ctx).Model(&db.Campaign{}).
+		Where("status = ? AND scheduled_at <= ?", "scheduled", time.Now()).
+		Order("scheduled_at").Pluck("id", &ids).Error; err != nil {
+		if ctx.Err() == nil {
+			cs.logger.Warn("load scheduled campaigns", zap.Error(err))
+		}
+		return
+	}
+	for _, id := range ids {
+		if err := cs.StartCampaign(ctx, id); err != nil {
+			cs.logger.Warn("start scheduled campaign", zap.String("campaign_id", id.String()), zap.Error(err))
+		}
+	}
+}
+
+// forEachTargetBatch calls fn with the campaign's target card IDs in batches,
+// ordered by card ID.
+func forEachTargetBatch(ctx context.Context, tx *gorm.DB, campaignID uuid.UUID, batchSize int, fn func([]uuid.UUID) error) error {
+	var after uuid.UUID
+	for {
+		var batch []uuid.UUID
+		if err := tx.WithContext(ctx).Model(&db.CampaignTarget{}).
+			Where("campaign_id = ? AND card_id > ?", campaignID, after).
+			Order("card_id").Limit(batchSize).Pluck("card_id", &batch).Error; err != nil {
 			return err
 		}
-		if len(batchRows) == 0 {
+		if len(batch) == 0 {
 			return nil
 		}
-
-		cardIDs := make([]uuid.UUID, 0, len(batchRows))
-		for _, row := range batchRows {
-			cardIDs = append(cardIDs, row.CardID)
-		}
-		if err := fn(cardIDs); err != nil {
+		if err := fn(batch); err != nil {
 			return err
 		}
-
-		last := batchRows[len(batchRows)-1].CardID
-		lastCardID = &last
-		if len(batchRows) < batchSize {
+		if len(batch) < batchSize {
 			return nil
 		}
+		after = batch[len(batch)-1]
 	}
 }

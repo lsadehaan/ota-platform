@@ -17,6 +17,7 @@ Base path `/api/v1`. JSON only. The engine serves the web console from the same 
   payloads). Requests accept either case and ignore spaces.
 - **Times** are RFC 3339 UTC.
 - **IDs** are UUIDs.
+- **Deletes** answer `{"data": {"id": ...}}`.
 
 ## Keys and scopes
 
@@ -76,17 +77,18 @@ Keys are write-only.
 | Method and path | Scope | Notes |
 |---|---|---|
 | `GET /cards?q=&profile_id=&status=` | read | `q` matches ICCID, IMSI or MSISDN |
-| `POST /cards` `{iccid, imsi, msisdn, profile_id, kic, kid, kek?, status?}` | operate | 201; 409 if the ICCID or MSISDN exists; 422 on bad digits/keys. `kic`/`kid` are the card's KIc/KID key values in hex (16 or 32 bytes for AES, 8/16/24 for DES) |
+| `POST /cards` `{iccid, imsi, msisdn, profile_id, kic, kid, kek?, status?}` | operate | 201; 409 if the ICCID or MSISDN exists; 422 on bad digits/keys. `kic`/`kid` are the card's KIc/KID key values in hex (16, 24 or 32 bytes for AES, 8, 16 or 24 for DES, checked against the algorithms of the profile's applications). ICCID 18–20 digits (a trailing F is allowed), IMSI 6–15 digits (not unique), MSISDN 1–15 digits without + |
 | `GET /cards/:id` | read | |
 | `PUT /cards/:id` (same fields, all optional) | operate | |
-| `DELETE /cards/:id` | operate | |
+| `DELETE /cards/:id` | operate | 409 while a campaign exchanges with the card or a running, paused or scheduled campaign targets it |
 | `GET /cards/:id/counters` | read | `[{application_id, application_name, tar, counter}]` |
 | `GET /cards/:id/messages` | read | paginated Message list for this card, newest first |
-| `POST /cards/import` (multipart `file`, CSV `iccid,imsi,msisdn,profile_name,kic,kid`) | operate | |
+| `POST /cards/import` (multipart `file`, CSV `iccid,imsi,msisdn,profile_name,kic,kid`, optional `kek`) | operate | `{data: {created, skipped, errors, details: [string]}}`; `skipped` = ICCID or MSISDN already exists |
 | `GET /cards/export` | read | CSV without keys |
 
-Card groups (unchanged semantics, enveloped): `GET/POST /card-groups`, `GET/PUT/DELETE /card-groups/:id`,
-`POST/DELETE /card-groups/:id/members {card_ids}`.
+Card groups: `GET/POST /card-groups` (`{id, name, description, created_at, member_count}`, 409 on a
+duplicate name), `GET /card-groups/:id` (the same plus `members: [Card]`), `PUT/DELETE /card-groups/:id`,
+`POST/DELETE /card-groups/:id/members {card_ids}` → `{data: {id, added|removed, member_count}}`.
 
 ## Files and templates
 
@@ -141,8 +143,12 @@ script_hex, expect_response}]}`
 | `GET /campaigns/:id` | read | |
 | `GET /campaigns/:id/cards?status=` | read | paginated CampaignCard list |
 | `POST /campaigns/:id/start` | operate | `draft`/`scheduled` → `running`, else 409 |
-| `POST /campaigns/:id/pause`, `/resume`, `/abort` | operate | 409 when not allowed |
-| `POST /campaigns/:id/retry-failed` | operate | puts failed cards back to pending, campaign → running |
+| `POST /campaigns/:id/pause`, `/resume`, `/abort` | operate | pause: `running` → `paused`; resume: `paused` → `running`; abort: `draft`/`scheduled`/`running`/`paused` → `aborted` (unfinished cards → `skipped`, `last_error` "aborted"); 409 otherwise |
+| `POST /campaigns/:id/retry-failed` | operate | puts failed cards back to pending at the first command, campaign → running; 409 unless the campaign is `completed_with_errors`, `failed`, or `running`/`paused` with failed cards |
+
+The actions answer `{data: Campaign}`. `completed`, `completed_with_errors` and `failed` are set by the
+engine. A campaign created with `scheduled_at` in the future is `scheduled` and starts at that time
+(`start` is then ignored); otherwise it is a `draft`, started at once with `start: true`.
 
 Create body:
 
@@ -162,7 +168,8 @@ Create body:
 or, instead of `template` + `application_id`, raw `commands: [{application_id,
 script_hex, expect_response}]` (sequence = array order). Targets: at least one of
 `card_ids`, `card_group_id`, `profile_ids`; every target card's profile must contain the
-application (422 otherwise).
+application (422 otherwise, naming the card). An unknown template or bad params answer 422 here.
+`max_attempts` is 1–10; `throttle_sms_per_sec` is optional.
 
 CampaignCard: `{card_id, iccid, imsi, msisdn, status, step, total_steps, attempts,
 last_error, updated_at, last_mt_id, por, response_data_hex}`
@@ -173,41 +180,60 @@ last_error, updated_at, last_mt_id, por, response_data_hex}`
 - `por`: the decoded PoR of the last exchange (below), or null.
 - `response_data_hex`: the last command's response data from the PoR (e.g. the file
   read by `rfm_read_file`), or "".
+- `step`: 1-based position of the card's current command; `attempts`: sends of that command
+  (0 while `pending` or `queued`); `last_mt_id`: the card's last MT message.
 
 ## Messages
 
 Message: `{id, campaign_id, card_id, msisdn, direction, status, created_at, updated_at,
-counter, smpp_message_id, dlr_status, script_hex, secured_hex, mt_id, mo_id,
+counter, smpp_message_id, dlr_status, script_hex, payload_hex, secured_hex, mt_id, mo_id,
 deliver_report_hex, error, por}`
 
 - MT (to the card): `script_hex` = the remote commands, `secured_hex` = the TS 102 225
   command packet sent, `counter`, `smpp_message_id`, `dlr_status`, `mo_id` = the response
   that answered it, `deliver_report_hex` = the SMS-DELIVER-REPORT from the network when
   the PoR came back in the delivery receipt (empty on the direct path), `por`.
-- MO (from the card): `secured_hex` = the response packet as received, `mt_id` = the MT it
-  answers, `por`.
+- MO (from the card): `payload_hex` = the payload as received, `secured_hex` = the response
+  packet, `mt_id` = the MT it answers, `por`. `script_hex` is "" on MO, `payload_hex` "" on MT.
+- `counter` is lowercase hex or null; `error` is the error text or "".
 
 PoR: `{status_code, status_text, ok, authenticated, tar, counter, commands_executed,
-last_sw, response_data_hex, transport}`; `transport` is `deliver_report` (PoR carried in
+last_sw, response_data_hex, transport}`; `counter` is 10 lowercase hex digits; `transport` is `deliver_report` (PoR carried in
 the network's delivery receipt) or `mo_sms` (a separate deliver_sm).
 
 | Method and path | Scope |
 |---|---|
-| `GET /monitoring/messages?campaign_id=&card_id=&msisdn=&direction=` | read (newest first) |
+| `GET /monitoring/messages?campaign_id=&card_id=&msisdn=&direction=&status=&from=&to=` | read (newest first, paginated; `direction` `MT`/`MO`, `from`/`to` RFC 3339) |
 | `GET /monitoring/messages/:id` | read |
 
 ## Other
 
-`GET /monitoring/health`, `GET /dashboard/kpis`, `GET /dashboard/activity`,
-`GET /dashboard/sms-throughput`, `GET /settings`, `PUT /settings` (admin), `GET /scripts`
-etc., `GET /caps` etc.: enveloped as above.
+`GET /dashboard/kpis`, `GET /dashboard/activity`, `GET /dashboard/sms-throughput`, `GET /scripts`
+etc., `GET /caps` etc. (CAP upload and inspection), `GET /debug/...` (admin): enveloped as above.
+
+- `GET /monitoring/health` (read) always answers 200: `{data: {status: "healthy"|"degraded",
+  timestamp, components: [{name, status, details?, latency_ms}]}}`.
+- `GET /monitoring/errors?campaign_id=` (read), last 24 h: `{data: {status_errors, dlr_errors,
+  por_errors: [{key, count}], campaign_errors: [{campaign_id, campaign_name, failed_count}]}}`.
+- `GET /settings` (read): the engine's console settings, read-only:
+  `{data: {product_name, sim_view_url, lab, default_max_attempts}}`.
+- `GET /healthz` (no key): `{"status": "ok"}`.
 
 WebSocket `/ws?token=`: `{"type": "card_status", "campaign_id", "card_id", "data": {"status", ...}}`
+`{"type": "campaign_status", "campaign_id", "data": {"status"}}` (start, pause, resume, abort, retry)
 and `{"type": "campaign_completed", "campaign_id", "data": {"status"}}`.
 
 ## Console runtime config
 
-The console fetches `/config.json` (a static file in `OTA_WEB_DIR`, written at install):
+The console fetches `/config.json` (no key). The engine answers it from `OTA_PRODUCT_NAME` (default
+"OTA Platform"), `OTA_SIM_VIEW_URL` (default ":8811") and `OTA_LAB` (default false):
 `{"product_name": "OTA Platform", "sim_view_url": ":8811", "lab": true}`.
 `sim_view_url` is a full URL, or `:PORT` for the same host as the console on another
 port; empty hides the SIM view.
+
+## Serving the console
+
+The engine serves the static console export in `OTA_WEB_DIR` for paths no route matches: `/x/` and
+`/x` serve `x/index.html`, other files as they are, anything else `404.html` with status 404.
+`/api/...`, `/ws` and `/debug/...` never fall back to the console. `ALLOWED_ORIGINS`
+(comma-separated) adds CORS origins for other front ends.
