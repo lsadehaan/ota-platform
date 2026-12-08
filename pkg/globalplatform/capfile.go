@@ -58,7 +58,7 @@ func ParseCAPFile(data []byte, filename string) (*CAPFile, error) {
 		}
 
 		sectionData, err := io.ReadAll(rc)
-		rc.Close()
+		_ = rc.Close()
 		if err != nil {
 			return nil, fmt.Errorf("failed to read section %s: %w", sectionName, err)
 		}

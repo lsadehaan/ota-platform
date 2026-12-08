@@ -478,7 +478,7 @@ func (s *QueryStore) throughput(ctx context.Context, since time.Time, campaignID
 	if err != nil {
 		return nil, fmt.Errorf("throughput query: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	points := []store.ThroughputPoint{}
 	for rows.Next() {
 		var p store.ThroughputPoint

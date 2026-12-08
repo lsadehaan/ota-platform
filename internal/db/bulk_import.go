@@ -92,7 +92,7 @@ func BulkInsertCards(ctx context.Context, conn *sql.Conn, cards []Card) (*BulkIn
 	for rows.Next() {
 		var id uuid.UUID
 		if err := rows.Scan(&id); err != nil {
-			rows.Close()
+			_ = rows.Close()
 			_, _ = conn.ExecContext(ctx, `TRUNCATE _card_import`)
 			return nil, fmt.Errorf("scan inserted id: %w", err)
 		}
@@ -103,7 +103,9 @@ func BulkInsertCards(ctx context.Context, conn *sql.Conn, cards []Card) (*BulkIn
 		_, _ = conn.ExecContext(ctx, `TRUNCATE _card_import`)
 		return nil, fmt.Errorf("rows error: %w", err)
 	}
-	rows.Close()
+	if err := rows.Close(); err != nil {
+		return nil, fmt.Errorf("close inserted ids: %w", err)
+	}
 
 	result.Skipped = int64(len(cards)) - result.Inserted
 

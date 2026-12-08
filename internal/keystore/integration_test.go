@@ -15,7 +15,9 @@ func TestIntegration_SoftwareKeyStore(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to open sqlite: %v", err)
 	}
-	db.AutoMigrate(&cardModel{})
+	if err := db.AutoMigrate(&cardModel{}); err != nil {
+		t.Fatal(err)
+	}
 
 	cardID := uuid.New()
 	profileID := uuid.New()

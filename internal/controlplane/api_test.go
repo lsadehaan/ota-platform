@@ -100,7 +100,7 @@ func TestAuthAndScopes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ws: %v", err)
 	}
-	conn.Close()
+	_ = conn.Close()
 }
 
 func TestProfileValidation(t *testing.T) {

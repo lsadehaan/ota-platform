@@ -2,41 +2,16 @@ package redis
 
 import (
 	"context"
-	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"strconv"
 	"time"
 
 	"github.com/redis/go-redis/v9"
 	"go.uber.org/zap"
 )
-
-func (c *Client) encryptData(plaintext []byte) ([]byte, error) {
-	if c.aead == nil {
-		return plaintext, nil
-	}
-	nonce := make([]byte, c.aead.NonceSize())
-	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
-		return nil, err
-	}
-	return c.aead.Seal(nonce, nonce, plaintext, nil), nil
-}
-
-func (c *Client) decryptData(ciphertext []byte) ([]byte, error) {
-	if c.aead == nil {
-		return ciphertext, nil
-	}
-	nonceSize := c.aead.NonceSize()
-	if len(ciphertext) < nonceSize {
-		return nil, fmt.Errorf("ciphertext too short")
-	}
-	nonce, ciphertext := ciphertext[:nonceSize], ciphertext[nonceSize:]
-	return c.aead.Open(nil, nonce, ciphertext, nil)
-}
 
 // ---------------------------------------------------------------------------
 // Card State
@@ -431,12 +406,15 @@ func (c *Client) LoadSMPPCorrelation(ctx context.Context, smppMsgID string) (*SM
 // Returns false if the key already existed (event IS a duplicate).
 func (c *Client) CheckAndSetDedupe(ctx context.Context, eventID string) (bool, error) {
 	key := "dedupe:" + eventID
-	ok, err := c.rdb.SetNX(ctx, key, 1, 10*time.Minute).Result()
+	err := c.rdb.SetArgs(ctx, key, 1, redis.SetArgs{Mode: "NX", TTL: 10 * time.Minute}).Err()
+	if errors.Is(err, redis.Nil) {
+		return false, nil
+	}
 	if err != nil {
 		c.logger.Warn("redis: failed to check dedupe", zap.String("event_id", eventID), zap.Error(err))
 		return false, err
 	}
-	return ok, nil
+	return true, nil
 }
 
 // ---------------------------------------------------------------------------
