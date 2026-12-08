@@ -234,7 +234,7 @@ def g1():
          "our sending form: Timer value tag 25 (CR clear); parsers accept 25 and A5"),
         ("sgp11_open_scp81_session_with_no_ip_address", S + "OPEN_SCP81_SESSION_WITH_NO_IP_ADDRESS",
          trigger(conn_sgp11(with_ip=False), sgp_http), LAB["trigger"]["tar"], "no data destination address"),
-        ("learn_note_56_byte_trigger", "master_plan 03-telco-sip/learn/02-modern-ota-scp81-bip-psk.md 4.2 (illustrative; CR-set tags)",
+        ("learn_note_56_byte_trigger", "illustrative trigger from our own learning notes, not a spec template (CR-set tags; values card0001, ota.lab, /ras, port 443, 192.0.2.10 are illustrative)",
          h("81 36 83 34 84 13 B5 01 03 B9 02 04 00 BC 03 02 01 BB BE 05 21 C0 00 02 0A"
            " 85 0C 08 63 61 72 64 30 30 30 31 02 40 01"
            " 89 0F 8A 07 6F 74 61 2E 6C 61 62 8C 04 2F 72 61 73"), LAB["trigger"]["tar"],
@@ -716,7 +716,9 @@ def g7():
             r = put_key(LAB["rotate"]["kvn"], h(psk), h(dek), h(ek))
             e = {"name": "%s_%s" % (vn, pn), "source": src, "protection": psrc, "kvn": LAB["rotate"]["kvn"],
                  "psk": psk, "psk_kid": "01", "dek": dek, "dek_kid": "02", "encryption_key": ek,
-                 "cipher": "AES-128-CBC, ICV = 16 x 00, no padding (16-byte keys)"}
+                 "cipher": "AES-128-CBC, ICV = 16 x 00, no padding (16-byte keys)",
+                 "precondition": "key set KVN %s does not exist on the card: PUT KEY creates it (TS 102 226 8.2.1.5.0 "
+                                 "selects the DEK differently when an existing key set is replaced)" % LAB["rotate"]["kvn"]}
             e.update(r)
             pk = h(r["apdu"])
             e["expanded_definite"] = x(E.script(True, [tlv(0x22, pk)]))

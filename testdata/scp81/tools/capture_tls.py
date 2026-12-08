@@ -26,7 +26,9 @@ ROOT = os.path.normpath(os.path.join(HERE, ".."))
 PCAP = os.path.join(ROOT, "pcap")
 PY313 = os.environ.get("PY313", "/home/ubuntu/.local/share/uv/python/cpython-3.13-linux-aarch64-gnu/bin/python3.13")
 IP = "127.0.10.64"
-P_OPENSSL, P_GNUTLS = 8443, 8444
+# ports of our own on the lab peer address: the lab's scp81 smoke tests use 127.0.10.64:8443 and the scp81 RAS
+# 127.0.10.61:8444, and gnutls-serv binds every address, so 8443/8444 collide while those run
+P_OPENSSL, P_GNUTLS = 18443, 18444
 HINT = "scp81-lab"
 
 sys.path.insert(0, ROOT)
@@ -39,8 +41,9 @@ POST1 = bytes.fromhex(_a1["steps"][0]["canonical"])
 RESP_204 = bytes.fromhex([s for s in _a1["steps"] if s["kind"] == "response"][-1]["bytes"])
 
 OSSL = {"cbc": "PSK-AES128-CBC-SHA256", "gcm": "PSK-AES128-GCM-SHA256"}
-GTLS = {"cbc": "NORMAL:-VERS-ALL:+VERS-TLS1.2:-KX-ALL:+PSK:-CIPHER-ALL:+AES-128-CBC:-MAC-ALL:+SHA256",
-        "gcm": "NORMAL:-VERS-ALL:+VERS-TLS1.2:-KX-ALL:+PSK:-CIPHER-ALL:+AES-128-GCM:-MAC-ALL:+AEAD"}
+GTLS = {"cbc": "NORMAL:-VERS-ALL:+VERS-TLS1.2:-KX-ALL:+PSK:-CIPHER-ALL:+AES-128-CBC:-MAC-ALL:+SHA256:%NO_TICKETS",
+        "gcm": "NORMAL:-VERS-ALL:+VERS-TLS1.2:-KX-ALL:+PSK:-CIPHER-ALL:+AES-128-GCM:-MAC-ALL:+AEAD:%NO_TICKETS"}
+# %NO_TICKETS: gnutls-cli 3.8.3 --noticket still sends an empty session_ticket extension (type 35); the priority keyword removes it
 SUITE_ID = {"cbc": "0x00ae", "gcm": "0x00a8"}
 MFL_CODE = {512: "1", 1024: "2"}
 
@@ -74,7 +77,7 @@ def tool_versions():
 
 
 def start_capture(path):
-    p = subprocess.Popen(["sg", "wireshark", "-c", "exec dumpcap -q -i lo -f 'host %s' -w %s" % (IP, path)],
+    p = subprocess.Popen(["sg", "wireshark", "-c", "exec dumpcap -q -i lo -f 'host %s and tcp port (%d or %d)' -w %s" % (IP, P_OPENSSL, P_GNUTLS, path)],
                          start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     time.sleep(1.5)
     return p
@@ -147,7 +150,7 @@ def cli_openssl(port, suite, mfl=None, identity=IDENT, psk=PSK, extra=""):
 
 
 def cli_gnutls(port, suite, recordsize=None):
-    cmd = "gnutls-cli %s -p %d --pskusername %s --pskkey %s --priority '%s'" % (IP, port, IDENT, PSK, GTLS[suite])
+    cmd = "gnutls-cli %s -p %d --pskusername %s --pskkey %s --priority '%s' --noticket" % (IP, port, IDENT, PSK, GTLS[suite])
     if recordsize:
         cmd += " --recordsize %d" % recordsize
     return subprocess.run(["bash", "-c", "%s | timeout 8 %s" % (feeder(POST1, 0.5), cmd)], capture_output=True)
@@ -213,7 +216,7 @@ def analyse(path, psk, mfl):
         "server_hello": sh[0] if sh else None,
         "server_key_exchange": ske[0] if ske else None,
         "psk_identity_sent_hex": cke[0]["tls.handshake.identity"].replace(":", "").upper() if cke else None,
-        "alerts": ["%s/%s" % (a["tls.alert_message.level"], a["tls.alert_message.desc"]) for a in al],
+        "alerts": [{"level": int(a["tls.alert_message.level"]), "description": int(a["tls.alert_message.desc"])} for a in al],
         "max_record_length": max([int(r["tls.record.length"].split(",")[0]) for r in rec if r["tls.record.length"]] or [0]),
         "decrypted_post": "POST /scp81/admin" in stream,
     }
@@ -265,8 +268,8 @@ def matrix():
               "suite": "cbc", "mfl": None, "hint": "none", "opaque": (74, "binary"), "client_identity_flip_last": True,
               "negative": "opaque identity unknown to the server (last octet differs)"})
     M.append({"name": "g8_opaque128_text_unknown_py313", "server": "python", "client": "openssl", "port": P_OPENSSL,
-              "suite": "gcm", "mfl": None, "hint": "none", "opaque": (128, "text"), "client_opaque": (74, "text"),
-              "negative": "server holds a 128-octet opaque identity, client sends a 74-octet one"})
+              "suite": "gcm", "mfl": None, "hint": "none", "opaque": (128, "text"), "client_prefix": 74,
+              "negative": "server holds a 128-octet opaque identity, client sends its first 74 octets (prefix)"})
     M.append({"name": "g8_wrong_psk_gnutls", "server": "gnutls", "client": "openssl", "port": P_GNUTLS, "suite": "gcm",
               "mfl": None, "hint": "none", "server_psk": "00" * 16, "negative": "wrong PSK (server holds another key)"})
     M.append({"name": "g8_tls11_server_hello", "server": "openssl-tls11", "client": "openssl", "port": P_OPENSSL,
@@ -283,8 +286,8 @@ def server_identity(m):
 
 
 def client_identity(m):
-    if m.get("client_opaque"):
-        return OPAQUE[m["client_opaque"]]
+    if m.get("client_prefix"):
+        return OPAQUE[m["opaque"]][:m["client_prefix"]]
     if m.get("opaque"):
         i = OPAQUE[m["opaque"]]
         return i[:-1] + bytes([i[-1] ^ 0x01]) if m.get("client_identity_flip_last") else i
@@ -338,6 +341,15 @@ def run_one(m):
     return path, notes
 
 
+def hexval(v):
+    """tshark '0x00ae' -> '00AE' (byte-string convention); None stays None."""
+    return v[2:].upper() if v else None
+
+
+def intval(v):
+    return int(v) if v not in (None, "") else None
+
+
 def manifest_entry(m, path, notes):
     psk = PSK
     obs, checks = analyse(path, psk, m["mfl"])
@@ -360,15 +372,15 @@ def manifest_entry(m, path, notes):
     if m.get("recordsize"):
         e["gnutls_recordsize"] = m["recordsize"]
     e["observed"] = {
-        "negotiated_suite": (obs["server_hello"] or {}).get("tls.handshake.ciphersuite"),
-        "server_hello_version": (obs["server_hello"] or {}).get("tls.handshake.version"),
-        "server_mfl_echo": (obs["server_hello"] or {}).get("tls.handshake.max_fragment_length") or None,
+        "negotiated_suite": hexval((obs["server_hello"] or {}).get("tls.handshake.ciphersuite")),
+        "server_hello_version": hexval((obs["server_hello"] or {}).get("tls.handshake.version")),
+        "server_mfl_echo": intval((obs["server_hello"] or {}).get("tls.handshake.max_fragment_length")),
         "client_hellos": obs["client_hello_count"],
         "client_hello_session_id_lengths": obs["client_hello_session_id_lengths"],
         "full_handshakes": obs["client_key_exchanges"],
         "resumed_handshakes": max(0, obs["client_hello_count"] - obs["client_key_exchanges"]) if obs["client_key_exchanges"] else 0,
-        "client_hello_session_id_length": (obs["client_hello"] or {}).get("tls.handshake.session_id_length"),
-        "server_hello_session_id_length": (obs["server_hello"] or {}).get("tls.handshake.session_id_length"),
+        "client_hello_session_id_length": intval((obs["client_hello"] or {}).get("tls.handshake.session_id_length")),
+        "server_hello_session_id_length": intval((obs["server_hello"] or {}).get("tls.handshake.session_id_length")),
         "hint_sent": obs["server_key_exchange"] is not None,
         "hint_value": text_field(obs["server_key_exchange"]["tls.handshake.hint"]) if obs["server_key_exchange"] else None,
         "psk_identity_sent_hex": obs["psk_identity_sent_hex"],
@@ -377,6 +389,7 @@ def manifest_entry(m, path, notes):
         "decrypts_with_tls_psk": obs["tls_psk_decrypts"],
     }
     e["client_hello_checks"] = checks
+    e["pcap_sha256"] = hashlib.sha256(open(path, "rb").read()).hexdigest().upper()
     e["verify_command"] = "tshark -r %s -o tls.psk:%s -d tcp.port==%d,tls -q -z follow,tls,ascii,0" % (e["pcap"], PSK.upper(), m["port"])
     if notes:
         e["notes"] = notes
@@ -397,7 +410,7 @@ def main():
         entries.append(e)
         print("%-58s suite=%s mfl=%s hint=%s decrypt=%s alerts=%s" % (
             m["name"], e["observed"]["negotiated_suite"], e["observed"]["server_mfl_echo"], e["observed"]["hint_sent"],
-            e["observed"]["decrypts_with_tls_psk"], e["observed"]["alerts"]))
+            e["observed"]["decrypts_with_tls_psk"], ["%d/%d" % (a["level"], a["description"]) for a in e["observed"]["alerts"]]))
     doc = {"group": "G3", "title": "TLS 1.2 PSK captures between independent stacks", "generator": "testdata/scp81/tools/capture_tls.py",
            "schema_version": 1,
            "sources": ["GP Amendment B v1.1.1 3.3.2 (PSK TLS, MFL)", "SGP.02 v4.2 2.4.4.1", "SGP.11 v4.2.2 Annex H (TLS records)",

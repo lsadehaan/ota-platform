@@ -55,7 +55,7 @@
    "pcap": "pcap/g3_openssl_srv_openssl_cli_cbc_mfl512_hint_none.pcapng",
    "server": "openssl",
    "client": "openssl",
-   "address": "127.0.10.64:8443",
+   "address": "127.0.10.64:18443",
    "suite_requested": "PSK-AES128-CBC-SHA256",
    "mfl_requested": 512,
    "hint_state": "none",
@@ -65,25 +65,22 @@
    "client_identity_length": 74,
    "client_identity_text": "8001028110899990100000000000000000000009994F08A000000151000000820101830140",
    "observed": {
-    "negotiated_suite": "0x00ae",
-    "server_hello_version": "0x0303",
-    "server_mfl_echo": "1",
+    "negotiated_suite": "00AE",
+    "server_hello_version": "0303",
+    "server_mfl_echo": 1,
     "client_hellos": 1,
     "client_hello_session_id_lengths": [
      0
     ],
     "full_handshakes": 1,
     "resumed_handshakes": 0,
-    "client_hello_session_id_length": "0",
-    "server_hello_session_id_length": "32",
+    "client_hello_session_id_length": 0,
+    "server_hello_session_id_length": 32,
     "hint_sent": false,
     "hint_value": null,
     "psk_identity_sent_hex": "3830303130323831313038393939393031303030303030303030303030303030303030303030303939393446303841303030303030313531303030303030383230313031383330313430",
     "psk_identity_sent_matches_client": true,
-    "alerts": [
-     "1/0",
-     "1/0"
-    ],
+    "alerts": [],
     "decrypts_with_tls_psk": true
    },
    "client_hello_checks": {
@@ -95,14 +92,15 @@
     "annexH_mfl_requested": true,
     "no_session_ticket_ext": true
    },
-   "verify_command": "tshark -r pcap/g3_openssl_srv_openssl_cli_cbc_mfl512_hint_none.pcapng -o tls.psk:7E24067817FAE0D743D6CE1F32539163 -d tcp.port==8443,tls -q -z follow,tls,ascii,0"
+   "pcap_sha256": "1139067893EF649A115412CDEA5865140456F32EED013B3580445C59B2B33AF3",
+   "verify_command": "tshark -r pcap/g3_openssl_srv_openssl_cli_cbc_mfl512_hint_none.pcapng -o tls.psk:7E24067817FAE0D743D6CE1F32539163 -d tcp.port==18443,tls -q -z follow,tls,ascii,0"
   },
   {
    "name": "g3_openssl_srv_openssl_cli_cbc_mfl512_hint_set",
    "pcap": "pcap/g3_openssl_srv_openssl_cli_cbc_mfl512_hint_set.pcapng",
    "server": "openssl",
    "client": "openssl",
-   "address": "127.0.10.64:8443",
+   "address": "127.0.10.64:18443",
    "suite_requested": "PSK-AES128-CBC-SHA256",
    "mfl_requested": 512,
    "hint_state": "set",
@@ -112,24 +110,30 @@
    "client_identity_length": 74,
    "client_identity_text": "8001028110899990100000000000000000000009994F08A000000151000000820101830140",
    "observed": {
-    "negotiated_suite": "0x00ae",
-    "server_hello_version": "0x0303",
-    "server_mfl_echo": "1",
+    "negotiated_suite": "00AE",
+    "server_hello_version": "0303",
+    "server_mfl_echo": 1,
     "client_hellos": 1,
     "client_hello_session_id_lengths": [
      0
     ],
     "full_handshakes": 1,
     "resumed_handshakes": 0,
-    "client_hello_session_id_length": "0",
-    "server_hello_session_id_length": "32",
+    "client_hello_session_id_length": 0,
+    "server_hello_session_id_length": 32,
     "hint_sent": true,
     "hint_value": "scp81-lab",
     "psk_identity_sent_hex": "3830303130323831313038393939393031303030303030303030303030303030303030303030303939393446303841303030303030313531303030303030383230313031383330313430",
     "psk_identity_sent_matches_client": true,
     "alerts": [
-     "1/0",
-     "1/0"
+     {
+      "level": 1,
+      "description": 0
+     },
+     {
+      "level": 1,
+      "description": 0
+     }
     ],
     "decrypts_with_tls_psk": true
    },
@@ -142,14 +146,15 @@
     "annexH_mfl_requested": true,
     "no_session_ticket_ext": true
    },
-   "verify_command": "tshark -r pcap/g3_openssl_srv_openssl_cli_cbc_mfl512_hint_set.pcapng -o tls.psk:7E24067817FAE0D743D6CE1F32539163 -d tcp.port==8443,tls -q -z follow,tls,ascii,0"
+   "pcap_sha256": "00F69E817E69A17D4AFCF1E38E8AE20C1079502CF5A5686DAC5D115F0A9F6F6B",
+   "verify_command": "tshark -r pcap/g3_openssl_srv_openssl_cli_cbc_mfl512_hint_set.pcapng -o tls.psk:7E24067817FAE0D743D6CE1F32539163 -d tcp.port==18443,tls -q -z follow,tls,ascii,0"
   },
   {
    "name": "g3_openssl_srv_openssl_cli_cbc_mfl1024_hint_set",
    "pcap": "pcap/g3_openssl_srv_openssl_cli_cbc_mfl1024_hint_set.pcapng",
    "server": "openssl",
    "client": "openssl",
-   "address": "127.0.10.64:8443",
+   "address": "127.0.10.64:18443",
    "suite_requested": "PSK-AES128-CBC-SHA256",
    "mfl_requested": 1024,
    "hint_state": "set",
@@ -159,24 +164,30 @@
    "client_identity_length": 74,
    "client_identity_text": "8001028110899990100000000000000000000009994F08A000000151000000820101830140",
    "observed": {
-    "negotiated_suite": "0x00ae",
-    "server_hello_version": "0x0303",
-    "server_mfl_echo": "2",
+    "negotiated_suite": "00AE",
+    "server_hello_version": "0303",
+    "server_mfl_echo": 2,
     "client_hellos": 1,
     "client_hello_session_id_lengths": [
      0
     ],
     "full_handshakes": 1,
     "resumed_handshakes": 0,
-    "client_hello_session_id_length": "0",
-    "server_hello_session_id_length": "32",
+    "client_hello_session_id_length": 0,
+    "server_hello_session_id_length": 32,
     "hint_sent": true,
     "hint_value": "scp81-lab",
     "psk_identity_sent_hex": "3830303130323831313038393939393031303030303030303030303030303030303030303030303939393446303841303030303030313531303030303030383230313031383330313430",
     "psk_identity_sent_matches_client": true,
     "alerts": [
-     "1/0",
-     "1/0"
+     {
+      "level": 1,
+      "description": 0
+     },
+     {
+      "level": 1,
+      "description": 0
+     }
     ],
     "decrypts_with_tls_psk": true
    },
@@ -189,14 +200,15 @@
     "annexH_mfl_requested": true,
     "no_session_ticket_ext": true
    },
-   "verify_command": "tshark -r pcap/g3_openssl_srv_openssl_cli_cbc_mfl1024_hint_set.pcapng -o tls.psk:7E24067817FAE0D743D6CE1F32539163 -d tcp.port==8443,tls -q -z follow,tls,ascii,0"
+   "pcap_sha256": "A90C718B29F0B0269E5778563323D4ABF1999D9F9E3E627A828F1FC90D393114",
+   "verify_command": "tshark -r pcap/g3_openssl_srv_openssl_cli_cbc_mfl1024_hint_set.pcapng -o tls.psk:7E24067817FAE0D743D6CE1F32539163 -d tcp.port==18443,tls -q -z follow,tls,ascii,0"
   },
   {
    "name": "g3_openssl_srv_openssl_cli_cbc_mflnone_hint_set",
    "pcap": "pcap/g3_openssl_srv_openssl_cli_cbc_mflnone_hint_set.pcapng",
    "server": "openssl",
    "client": "openssl",
-   "address": "127.0.10.64:8443",
+   "address": "127.0.10.64:18443",
    "suite_requested": "PSK-AES128-CBC-SHA256",
    "mfl_requested": null,
    "hint_state": "set",
@@ -206,8 +218,8 @@
    "client_identity_length": 74,
    "client_identity_text": "8001028110899990100000000000000000000009994F08A000000151000000820101830140",
    "observed": {
-    "negotiated_suite": "0x00ae",
-    "server_hello_version": "0x0303",
+    "negotiated_suite": "00AE",
+    "server_hello_version": "0303",
     "server_mfl_echo": null,
     "client_hellos": 1,
     "client_hello_session_id_lengths": [
@@ -215,15 +227,21 @@
     ],
     "full_handshakes": 1,
     "resumed_handshakes": 0,
-    "client_hello_session_id_length": "0",
-    "server_hello_session_id_length": "32",
+    "client_hello_session_id_length": 0,
+    "server_hello_session_id_length": 32,
     "hint_sent": true,
     "hint_value": "scp81-lab",
     "psk_identity_sent_hex": "3830303130323831313038393939393031303030303030303030303030303030303030303030303939393446303841303030303030313531303030303030383230313031383330313430",
     "psk_identity_sent_matches_client": true,
     "alerts": [
-     "1/0",
-     "1/0"
+     {
+      "level": 1,
+      "description": 0
+     },
+     {
+      "level": 1,
+      "description": 0
+     }
     ],
     "decrypts_with_tls_psk": true
    },
@@ -235,14 +253,15 @@
     "annexH_null_compression_only": true,
     "no_session_ticket_ext": true
    },
-   "verify_command": "tshark -r pcap/g3_openssl_srv_openssl_cli_cbc_mflnone_hint_set.pcapng -o tls.psk:7E24067817FAE0D743D6CE1F32539163 -d tcp.port==8443,tls -q -z follow,tls,ascii,0"
+   "pcap_sha256": "DE2F0FC309ED3C98C4ACF0C1D5F495E27AD3058AEBDCDC26076B6F693846F30A",
+   "verify_command": "tshark -r pcap/g3_openssl_srv_openssl_cli_cbc_mflnone_hint_set.pcapng -o tls.psk:7E24067817FAE0D743D6CE1F32539163 -d tcp.port==18443,tls -q -z follow,tls,ascii,0"
   },
   {
    "name": "g3_openssl_srv_openssl_cli_gcm_mfl512_hint_none",
    "pcap": "pcap/g3_openssl_srv_openssl_cli_gcm_mfl512_hint_none.pcapng",
    "server": "openssl",
    "client": "openssl",
-   "address": "127.0.10.64:8443",
+   "address": "127.0.10.64:18443",
    "suite_requested": "PSK-AES128-GCM-SHA256",
    "mfl_requested": 512,
    "hint_state": "none",
@@ -252,24 +271,30 @@
    "client_identity_length": 74,
    "client_identity_text": "8001028110899990100000000000000000000009994F08A000000151000000820101830140",
    "observed": {
-    "negotiated_suite": "0x00a8",
-    "server_hello_version": "0x0303",
-    "server_mfl_echo": "1",
+    "negotiated_suite": "00A8",
+    "server_hello_version": "0303",
+    "server_mfl_echo": 1,
     "client_hellos": 1,
     "client_hello_session_id_lengths": [
      0
     ],
     "full_handshakes": 1,
     "resumed_handshakes": 0,
-    "client_hello_session_id_length": "0",
-    "server_hello_session_id_length": "32",
+    "client_hello_session_id_length": 0,
+    "server_hello_session_id_length": 32,
     "hint_sent": false,
     "hint_value": null,
     "psk_identity_sent_hex": "3830303130323831313038393939393031303030303030303030303030303030303030303030303939393446303841303030303030313531303030303030383230313031383330313430",
     "psk_identity_sent_matches_client": true,
     "alerts": [
-     "1/0",
-     "1/0"
+     {
+      "level": 1,
+      "description": 0
+     },
+     {
+      "level": 1,
+      "description": 0
+     }
     ],
     "decrypts_with_tls_psk": true
    },
@@ -282,14 +307,15 @@
     "annexH_mfl_requested": true,
     "no_session_ticket_ext": true
    },
-   "verify_command": "tshark -r pcap/g3_openssl_srv_openssl_cli_gcm_mfl512_hint_none.pcapng -o tls.psk:7E24067817FAE0D743D6CE1F32539163 -d tcp.port==8443,tls -q -z follow,tls,ascii,0"
+   "pcap_sha256": "E6CDE5C9E5BC3523920B833869AAD8AE2D80D57AB314C0B5798EC87440527DBD",
+   "verify_command": "tshark -r pcap/g3_openssl_srv_openssl_cli_gcm_mfl512_hint_none.pcapng -o tls.psk:7E24067817FAE0D743D6CE1F32539163 -d tcp.port==18443,tls -q -z follow,tls,ascii,0"
   },
   {
    "name": "g3_openssl_srv_openssl_cli_gcm_mfl512_hint_set",
    "pcap": "pcap/g3_openssl_srv_openssl_cli_gcm_mfl512_hint_set.pcapng",
    "server": "openssl",
    "client": "openssl",
-   "address": "127.0.10.64:8443",
+   "address": "127.0.10.64:18443",
    "suite_requested": "PSK-AES128-GCM-SHA256",
    "mfl_requested": 512,
    "hint_state": "set",
@@ -299,24 +325,30 @@
    "client_identity_length": 74,
    "client_identity_text": "8001028110899990100000000000000000000009994F08A000000151000000820101830140",
    "observed": {
-    "negotiated_suite": "0x00a8",
-    "server_hello_version": "0x0303",
-    "server_mfl_echo": "1",
+    "negotiated_suite": "00A8",
+    "server_hello_version": "0303",
+    "server_mfl_echo": 1,
     "client_hellos": 1,
     "client_hello_session_id_lengths": [
      0
     ],
     "full_handshakes": 1,
     "resumed_handshakes": 0,
-    "client_hello_session_id_length": "0",
-    "server_hello_session_id_length": "32",
+    "client_hello_session_id_length": 0,
+    "server_hello_session_id_length": 32,
     "hint_sent": true,
     "hint_value": "scp81-lab",
     "psk_identity_sent_hex": "3830303130323831313038393939393031303030303030303030303030303030303030303030303939393446303841303030303030313531303030303030383230313031383330313430",
     "psk_identity_sent_matches_client": true,
     "alerts": [
-     "1/0",
-     "1/0"
+     {
+      "level": 1,
+      "description": 0
+     },
+     {
+      "level": 1,
+      "description": 0
+     }
     ],
     "decrypts_with_tls_psk": true
    },
@@ -329,14 +361,15 @@
     "annexH_mfl_requested": true,
     "no_session_ticket_ext": true
    },
-   "verify_command": "tshark -r pcap/g3_openssl_srv_openssl_cli_gcm_mfl512_hint_set.pcapng -o tls.psk:7E24067817FAE0D743D6CE1F32539163 -d tcp.port==8443,tls -q -z follow,tls,ascii,0"
+   "pcap_sha256": "F965833898C005F14A8B427BD480719CCD55CAB01DB4608FC3931B4CA0D4FA29",
+   "verify_command": "tshark -r pcap/g3_openssl_srv_openssl_cli_gcm_mfl512_hint_set.pcapng -o tls.psk:7E24067817FAE0D743D6CE1F32539163 -d tcp.port==18443,tls -q -z follow,tls,ascii,0"
   },
   {
    "name": "g3_openssl_srv_openssl_cli_gcm_mfl1024_hint_set",
    "pcap": "pcap/g3_openssl_srv_openssl_cli_gcm_mfl1024_hint_set.pcapng",
    "server": "openssl",
    "client": "openssl",
-   "address": "127.0.10.64:8443",
+   "address": "127.0.10.64:18443",
    "suite_requested": "PSK-AES128-GCM-SHA256",
    "mfl_requested": 1024,
    "hint_state": "set",
@@ -346,24 +379,30 @@
    "client_identity_length": 74,
    "client_identity_text": "8001028110899990100000000000000000000009994F08A000000151000000820101830140",
    "observed": {
-    "negotiated_suite": "0x00a8",
-    "server_hello_version": "0x0303",
-    "server_mfl_echo": "2",
+    "negotiated_suite": "00A8",
+    "server_hello_version": "0303",
+    "server_mfl_echo": 2,
     "client_hellos": 1,
     "client_hello_session_id_lengths": [
      0
     ],
     "full_handshakes": 1,
     "resumed_handshakes": 0,
-    "client_hello_session_id_length": "0",
-    "server_hello_session_id_length": "32",
+    "client_hello_session_id_length": 0,
+    "server_hello_session_id_length": 32,
     "hint_sent": true,
     "hint_value": "scp81-lab",
     "psk_identity_sent_hex": "3830303130323831313038393939393031303030303030303030303030303030303030303030303939393446303841303030303030313531303030303030383230313031383330313430",
     "psk_identity_sent_matches_client": true,
     "alerts": [
-     "1/0",
-     "1/0"
+     {
+      "level": 1,
+      "description": 0
+     },
+     {
+      "level": 1,
+      "description": 0
+     }
     ],
     "decrypts_with_tls_psk": true
    },
@@ -376,14 +415,15 @@
     "annexH_mfl_requested": true,
     "no_session_ticket_ext": true
    },
-   "verify_command": "tshark -r pcap/g3_openssl_srv_openssl_cli_gcm_mfl1024_hint_set.pcapng -o tls.psk:7E24067817FAE0D743D6CE1F32539163 -d tcp.port==8443,tls -q -z follow,tls,ascii,0"
+   "pcap_sha256": "646E8C3ADF972B211047E9427ACF040DA52CAF5F51ED128DF65404ECDCFC9E8A",
+   "verify_command": "tshark -r pcap/g3_openssl_srv_openssl_cli_gcm_mfl1024_hint_set.pcapng -o tls.psk:7E24067817FAE0D743D6CE1F32539163 -d tcp.port==18443,tls -q -z follow,tls,ascii,0"
   },
   {
    "name": "g3_openssl_srv_openssl_cli_gcm_mflnone_hint_set",
    "pcap": "pcap/g3_openssl_srv_openssl_cli_gcm_mflnone_hint_set.pcapng",
    "server": "openssl",
    "client": "openssl",
-   "address": "127.0.10.64:8443",
+   "address": "127.0.10.64:18443",
    "suite_requested": "PSK-AES128-GCM-SHA256",
    "mfl_requested": null,
    "hint_state": "set",
@@ -393,8 +433,8 @@
    "client_identity_length": 74,
    "client_identity_text": "8001028110899990100000000000000000000009994F08A000000151000000820101830140",
    "observed": {
-    "negotiated_suite": "0x00a8",
-    "server_hello_version": "0x0303",
+    "negotiated_suite": "00A8",
+    "server_hello_version": "0303",
     "server_mfl_echo": null,
     "client_hellos": 1,
     "client_hello_session_id_lengths": [
@@ -402,15 +442,21 @@
     ],
     "full_handshakes": 1,
     "resumed_handshakes": 0,
-    "client_hello_session_id_length": "0",
-    "server_hello_session_id_length": "32",
+    "client_hello_session_id_length": 0,
+    "server_hello_session_id_length": 32,
     "hint_sent": true,
     "hint_value": "scp81-lab",
     "psk_identity_sent_hex": "3830303130323831313038393939393031303030303030303030303030303030303030303030303939393446303841303030303030313531303030303030383230313031383330313430",
     "psk_identity_sent_matches_client": true,
     "alerts": [
-     "1/0",
-     "1/0"
+     {
+      "level": 1,
+      "description": 0
+     },
+     {
+      "level": 1,
+      "description": 0
+     }
     ],
     "decrypts_with_tls_psk": true
    },
@@ -422,14 +468,15 @@
     "annexH_null_compression_only": true,
     "no_session_ticket_ext": true
    },
-   "verify_command": "tshark -r pcap/g3_openssl_srv_openssl_cli_gcm_mflnone_hint_set.pcapng -o tls.psk:7E24067817FAE0D743D6CE1F32539163 -d tcp.port==8443,tls -q -z follow,tls,ascii,0"
+   "pcap_sha256": "5E6D70415D6CAA9A7300C31B221835145C6B2BBCDB5DFC74DC14968028221711",
+   "verify_command": "tshark -r pcap/g3_openssl_srv_openssl_cli_gcm_mflnone_hint_set.pcapng -o tls.psk:7E24067817FAE0D743D6CE1F32539163 -d tcp.port==18443,tls -q -z follow,tls,ascii,0"
   },
   {
    "name": "g3_gnutls_srv_openssl_cli_cbc_mfl512_hint_none",
    "pcap": "pcap/g3_gnutls_srv_openssl_cli_cbc_mfl512_hint_none.pcapng",
    "server": "gnutls",
    "client": "openssl",
-   "address": "127.0.10.64:8444",
+   "address": "127.0.10.64:18444",
    "suite_requested": "PSK-AES128-CBC-SHA256",
    "mfl_requested": 512,
    "hint_state": "none",
@@ -439,23 +486,26 @@
    "client_identity_length": 74,
    "client_identity_text": "8001028110899990100000000000000000000009994F08A000000151000000820101830140",
    "observed": {
-    "negotiated_suite": "0x00ae",
-    "server_hello_version": "0x0303",
-    "server_mfl_echo": "1",
+    "negotiated_suite": "00AE",
+    "server_hello_version": "0303",
+    "server_mfl_echo": 1,
     "client_hellos": 1,
     "client_hello_session_id_lengths": [
      0
     ],
     "full_handshakes": 1,
     "resumed_handshakes": 0,
-    "client_hello_session_id_length": "0",
-    "server_hello_session_id_length": "32",
+    "client_hello_session_id_length": 0,
+    "server_hello_session_id_length": 32,
     "hint_sent": false,
     "hint_value": null,
     "psk_identity_sent_hex": "3830303130323831313038393939393031303030303030303030303030303030303030303030303939393446303841303030303030313531303030303030383230313031383330313430",
     "psk_identity_sent_matches_client": true,
     "alerts": [
-     "2/10"
+     {
+      "level": 2,
+      "description": 10
+     }
     ],
     "decrypts_with_tls_psk": true
    },
@@ -468,14 +518,15 @@
     "annexH_mfl_requested": true,
     "no_session_ticket_ext": true
    },
-   "verify_command": "tshark -r pcap/g3_gnutls_srv_openssl_cli_cbc_mfl512_hint_none.pcapng -o tls.psk:7E24067817FAE0D743D6CE1F32539163 -d tcp.port==8444,tls -q -z follow,tls,ascii,0"
+   "pcap_sha256": "94D0B3B7AC42141F37B1C6BE1B2B08809D19776C5143F12F1046E74F178CAB72",
+   "verify_command": "tshark -r pcap/g3_gnutls_srv_openssl_cli_cbc_mfl512_hint_none.pcapng -o tls.psk:7E24067817FAE0D743D6CE1F32539163 -d tcp.port==18444,tls -q -z follow,tls,ascii,0"
   },
   {
    "name": "g3_gnutls_srv_openssl_cli_cbc_mfl512_hint_set",
    "pcap": "pcap/g3_gnutls_srv_openssl_cli_cbc_mfl512_hint_set.pcapng",
    "server": "gnutls",
    "client": "openssl",
-   "address": "127.0.10.64:8444",
+   "address": "127.0.10.64:18444",
    "suite_requested": "PSK-AES128-CBC-SHA256",
    "mfl_requested": 512,
    "hint_state": "set",
@@ -485,23 +536,26 @@
    "client_identity_length": 74,
    "client_identity_text": "8001028110899990100000000000000000000009994F08A000000151000000820101830140",
    "observed": {
-    "negotiated_suite": "0x00ae",
-    "server_hello_version": "0x0303",
-    "server_mfl_echo": "1",
+    "negotiated_suite": "00AE",
+    "server_hello_version": "0303",
+    "server_mfl_echo": 1,
     "client_hellos": 1,
     "client_hello_session_id_lengths": [
      0
     ],
     "full_handshakes": 1,
     "resumed_handshakes": 0,
-    "client_hello_session_id_length": "0",
-    "server_hello_session_id_length": "32",
+    "client_hello_session_id_length": 0,
+    "server_hello_session_id_length": 32,
     "hint_sent": true,
     "hint_value": "scp81-lab",
     "psk_identity_sent_hex": "3830303130323831313038393939393031303030303030303030303030303030303030303030303939393446303841303030303030313531303030303030383230313031383330313430",
     "psk_identity_sent_matches_client": true,
     "alerts": [
-     "2/10"
+     {
+      "level": 2,
+      "description": 10
+     }
     ],
     "decrypts_with_tls_psk": true
    },
@@ -514,14 +568,15 @@
     "annexH_mfl_requested": true,
     "no_session_ticket_ext": true
    },
-   "verify_command": "tshark -r pcap/g3_gnutls_srv_openssl_cli_cbc_mfl512_hint_set.pcapng -o tls.psk:7E24067817FAE0D743D6CE1F32539163 -d tcp.port==8444,tls -q -z follow,tls,ascii,0"
+   "pcap_sha256": "341A985D666E69E3E6997BBAE1807D0E04D65BC7DA060B70EE23F02789B7AD16",
+   "verify_command": "tshark -r pcap/g3_gnutls_srv_openssl_cli_cbc_mfl512_hint_set.pcapng -o tls.psk:7E24067817FAE0D743D6CE1F32539163 -d tcp.port==18444,tls -q -z follow,tls,ascii,0"
   },
   {
    "name": "g3_gnutls_srv_openssl_cli_cbc_mfl1024_hint_set",
    "pcap": "pcap/g3_gnutls_srv_openssl_cli_cbc_mfl1024_hint_set.pcapng",
    "server": "gnutls",
    "client": "openssl",
-   "address": "127.0.10.64:8444",
+   "address": "127.0.10.64:18444",
    "suite_requested": "PSK-AES128-CBC-SHA256",
    "mfl_requested": 1024,
    "hint_state": "set",
@@ -531,23 +586,26 @@
    "client_identity_length": 74,
    "client_identity_text": "8001028110899990100000000000000000000009994F08A000000151000000820101830140",
    "observed": {
-    "negotiated_suite": "0x00ae",
-    "server_hello_version": "0x0303",
-    "server_mfl_echo": "2",
+    "negotiated_suite": "00AE",
+    "server_hello_version": "0303",
+    "server_mfl_echo": 2,
     "client_hellos": 1,
     "client_hello_session_id_lengths": [
      0
     ],
     "full_handshakes": 1,
     "resumed_handshakes": 0,
-    "client_hello_session_id_length": "0",
-    "server_hello_session_id_length": "32",
+    "client_hello_session_id_length": 0,
+    "server_hello_session_id_length": 32,
     "hint_sent": true,
     "hint_value": "scp81-lab",
     "psk_identity_sent_hex": "3830303130323831313038393939393031303030303030303030303030303030303030303030303939393446303841303030303030313531303030303030383230313031383330313430",
     "psk_identity_sent_matches_client": true,
     "alerts": [
-     "2/10"
+     {
+      "level": 2,
+      "description": 10
+     }
     ],
     "decrypts_with_tls_psk": true
    },
@@ -560,14 +618,15 @@
     "annexH_mfl_requested": true,
     "no_session_ticket_ext": true
    },
-   "verify_command": "tshark -r pcap/g3_gnutls_srv_openssl_cli_cbc_mfl1024_hint_set.pcapng -o tls.psk:7E24067817FAE0D743D6CE1F32539163 -d tcp.port==8444,tls -q -z follow,tls,ascii,0"
+   "pcap_sha256": "C6778CBC2B1D09DAAAC2FD6AD4D236EECA59A6ED14442732AFE2027951083AE6",
+   "verify_command": "tshark -r pcap/g3_gnutls_srv_openssl_cli_cbc_mfl1024_hint_set.pcapng -o tls.psk:7E24067817FAE0D743D6CE1F32539163 -d tcp.port==18444,tls -q -z follow,tls,ascii,0"
   },
   {
    "name": "g3_gnutls_srv_openssl_cli_cbc_mflnone_hint_empty",
    "pcap": "pcap/g3_gnutls_srv_openssl_cli_cbc_mflnone_hint_empty.pcapng",
    "server": "gnutls",
    "client": "openssl",
-   "address": "127.0.10.64:8444",
+   "address": "127.0.10.64:18444",
    "suite_requested": "PSK-AES128-CBC-SHA256",
    "mfl_requested": null,
    "hint_state": "empty",
@@ -577,8 +636,8 @@
    "client_identity_length": 74,
    "client_identity_text": "8001028110899990100000000000000000000009994F08A000000151000000820101830140",
    "observed": {
-    "negotiated_suite": "0x00ae",
-    "server_hello_version": "0x0303",
+    "negotiated_suite": "00AE",
+    "server_hello_version": "0303",
     "server_mfl_echo": null,
     "client_hellos": 1,
     "client_hello_session_id_lengths": [
@@ -586,14 +645,17 @@
     ],
     "full_handshakes": 1,
     "resumed_handshakes": 0,
-    "client_hello_session_id_length": "0",
-    "server_hello_session_id_length": "32",
+    "client_hello_session_id_length": 0,
+    "server_hello_session_id_length": 32,
     "hint_sent": true,
     "hint_value": "",
     "psk_identity_sent_hex": "3830303130323831313038393939393031303030303030303030303030303030303030303030303939393446303841303030303030313531303030303030383230313031383330313430",
     "psk_identity_sent_matches_client": true,
     "alerts": [
-     "2/10"
+     {
+      "level": 2,
+      "description": 10
+     }
     ],
     "decrypts_with_tls_psk": true
    },
@@ -605,14 +667,15 @@
     "annexH_null_compression_only": true,
     "no_session_ticket_ext": true
    },
-   "verify_command": "tshark -r pcap/g3_gnutls_srv_openssl_cli_cbc_mflnone_hint_empty.pcapng -o tls.psk:7E24067817FAE0D743D6CE1F32539163 -d tcp.port==8444,tls -q -z follow,tls,ascii,0"
+   "pcap_sha256": "DCDF596263BE927E776CB18AA9221F7533DD7BDE12F98DB4D5F5BA20C84A9C41",
+   "verify_command": "tshark -r pcap/g3_gnutls_srv_openssl_cli_cbc_mflnone_hint_empty.pcapng -o tls.psk:7E24067817FAE0D743D6CE1F32539163 -d tcp.port==18444,tls -q -z follow,tls,ascii,0"
   },
   {
    "name": "g3_gnutls_srv_openssl_cli_cbc_mflnone_hint_set",
    "pcap": "pcap/g3_gnutls_srv_openssl_cli_cbc_mflnone_hint_set.pcapng",
    "server": "gnutls",
    "client": "openssl",
-   "address": "127.0.10.64:8444",
+   "address": "127.0.10.64:18444",
    "suite_requested": "PSK-AES128-CBC-SHA256",
    "mfl_requested": null,
    "hint_state": "set",
@@ -622,8 +685,8 @@
    "client_identity_length": 74,
    "client_identity_text": "8001028110899990100000000000000000000009994F08A000000151000000820101830140",
    "observed": {
-    "negotiated_suite": "0x00ae",
-    "server_hello_version": "0x0303",
+    "negotiated_suite": "00AE",
+    "server_hello_version": "0303",
     "server_mfl_echo": null,
     "client_hellos": 1,
     "client_hello_session_id_lengths": [
@@ -631,14 +694,17 @@
     ],
     "full_handshakes": 1,
     "resumed_handshakes": 0,
-    "client_hello_session_id_length": "0",
-    "server_hello_session_id_length": "32",
+    "client_hello_session_id_length": 0,
+    "server_hello_session_id_length": 32,
     "hint_sent": true,
     "hint_value": "scp81-lab",
     "psk_identity_sent_hex": "3830303130323831313038393939393031303030303030303030303030303030303030303030303939393446303841303030303030313531303030303030383230313031383330313430",
     "psk_identity_sent_matches_client": true,
     "alerts": [
-     "2/10"
+     {
+      "level": 2,
+      "description": 10
+     }
     ],
     "decrypts_with_tls_psk": true
    },
@@ -650,14 +716,15 @@
     "annexH_null_compression_only": true,
     "no_session_ticket_ext": true
    },
-   "verify_command": "tshark -r pcap/g3_gnutls_srv_openssl_cli_cbc_mflnone_hint_set.pcapng -o tls.psk:7E24067817FAE0D743D6CE1F32539163 -d tcp.port==8444,tls -q -z follow,tls,ascii,0"
+   "pcap_sha256": "016B84BE76F120F911EFB579DB44B300E6D4D2C9E1645E8F577DB89B03619694",
+   "verify_command": "tshark -r pcap/g3_gnutls_srv_openssl_cli_cbc_mflnone_hint_set.pcapng -o tls.psk:7E24067817FAE0D743D6CE1F32539163 -d tcp.port==18444,tls -q -z follow,tls,ascii,0"
   },
   {
    "name": "g3_gnutls_srv_openssl_cli_gcm_mfl512_hint_none",
    "pcap": "pcap/g3_gnutls_srv_openssl_cli_gcm_mfl512_hint_none.pcapng",
    "server": "gnutls",
    "client": "openssl",
-   "address": "127.0.10.64:8444",
+   "address": "127.0.10.64:18444",
    "suite_requested": "PSK-AES128-GCM-SHA256",
    "mfl_requested": 512,
    "hint_state": "none",
@@ -667,23 +734,26 @@
    "client_identity_length": 74,
    "client_identity_text": "8001028110899990100000000000000000000009994F08A000000151000000820101830140",
    "observed": {
-    "negotiated_suite": "0x00a8",
-    "server_hello_version": "0x0303",
-    "server_mfl_echo": "1",
+    "negotiated_suite": "00A8",
+    "server_hello_version": "0303",
+    "server_mfl_echo": 1,
     "client_hellos": 1,
     "client_hello_session_id_lengths": [
      0
     ],
     "full_handshakes": 1,
     "resumed_handshakes": 0,
-    "client_hello_session_id_length": "0",
-    "server_hello_session_id_length": "32",
+    "client_hello_session_id_length": 0,
+    "server_hello_session_id_length": 32,
     "hint_sent": false,
     "hint_value": null,
     "psk_identity_sent_hex": "3830303130323831313038393939393031303030303030303030303030303030303030303030303939393446303841303030303030313531303030303030383230313031383330313430",
     "psk_identity_sent_matches_client": true,
     "alerts": [
-     "2/10"
+     {
+      "level": 2,
+      "description": 10
+     }
     ],
     "decrypts_with_tls_psk": true
    },
@@ -696,14 +766,15 @@
     "annexH_mfl_requested": true,
     "no_session_ticket_ext": true
    },
-   "verify_command": "tshark -r pcap/g3_gnutls_srv_openssl_cli_gcm_mfl512_hint_none.pcapng -o tls.psk:7E24067817FAE0D743D6CE1F32539163 -d tcp.port==8444,tls -q -z follow,tls,ascii,0"
+   "pcap_sha256": "4E3F7C278F0245CD1561588AA79F247DB38BE230E379F331E57BB11D317157AD",
+   "verify_command": "tshark -r pcap/g3_gnutls_srv_openssl_cli_gcm_mfl512_hint_none.pcapng -o tls.psk:7E24067817FAE0D743D6CE1F32539163 -d tcp.port==18444,tls -q -z follow,tls,ascii,0"
   },
   {
    "name": "g3_gnutls_srv_openssl_cli_gcm_mfl512_hint_set",
    "pcap": "pcap/g3_gnutls_srv_openssl_cli_gcm_mfl512_hint_set.pcapng",
    "server": "gnutls",
    "client": "openssl",
-   "address": "127.0.10.64:8444",
+   "address": "127.0.10.64:18444",
    "suite_requested": "PSK-AES128-GCM-SHA256",
    "mfl_requested": 512,
    "hint_state": "set",
@@ -713,23 +784,26 @@
    "client_identity_length": 74,
    "client_identity_text": "8001028110899990100000000000000000000009994F08A000000151000000820101830140",
    "observed": {
-    "negotiated_suite": "0x00a8",
-    "server_hello_version": "0x0303",
-    "server_mfl_echo": "1",
+    "negotiated_suite": "00A8",
+    "server_hello_version": "0303",
+    "server_mfl_echo": 1,
     "client_hellos": 1,
     "client_hello_session_id_lengths": [
      0
     ],
     "full_handshakes": 1,
     "resumed_handshakes": 0,
-    "client_hello_session_id_length": "0",
-    "server_hello_session_id_length": "32",
+    "client_hello_session_id_length": 0,
+    "server_hello_session_id_length": 32,
     "hint_sent": true,
     "hint_value": "scp81-lab",
     "psk_identity_sent_hex": "3830303130323831313038393939393031303030303030303030303030303030303030303030303939393446303841303030303030313531303030303030383230313031383330313430",
     "psk_identity_sent_matches_client": true,
     "alerts": [
-     "2/10"
+     {
+      "level": 2,
+      "description": 10
+     }
     ],
     "decrypts_with_tls_psk": true
    },
@@ -742,14 +816,15 @@
     "annexH_mfl_requested": true,
     "no_session_ticket_ext": true
    },
-   "verify_command": "tshark -r pcap/g3_gnutls_srv_openssl_cli_gcm_mfl512_hint_set.pcapng -o tls.psk:7E24067817FAE0D743D6CE1F32539163 -d tcp.port==8444,tls -q -z follow,tls,ascii,0"
+   "pcap_sha256": "5CB8867F7BAE59C76E7D629BF1ECD6BD0E998D4F64AD7456BDC3240072C04085",
+   "verify_command": "tshark -r pcap/g3_gnutls_srv_openssl_cli_gcm_mfl512_hint_set.pcapng -o tls.psk:7E24067817FAE0D743D6CE1F32539163 -d tcp.port==18444,tls -q -z follow,tls,ascii,0"
   },
   {
    "name": "g3_gnutls_srv_openssl_cli_gcm_mfl1024_hint_set",
    "pcap": "pcap/g3_gnutls_srv_openssl_cli_gcm_mfl1024_hint_set.pcapng",
    "server": "gnutls",
    "client": "openssl",
-   "address": "127.0.10.64:8444",
+   "address": "127.0.10.64:18444",
    "suite_requested": "PSK-AES128-GCM-SHA256",
    "mfl_requested": 1024,
    "hint_state": "set",
@@ -759,23 +834,26 @@
    "client_identity_length": 74,
    "client_identity_text": "8001028110899990100000000000000000000009994F08A000000151000000820101830140",
    "observed": {
-    "negotiated_suite": "0x00a8",
-    "server_hello_version": "0x0303",
-    "server_mfl_echo": "2",
+    "negotiated_suite": "00A8",
+    "server_hello_version": "0303",
+    "server_mfl_echo": 2,
     "client_hellos": 1,
     "client_hello_session_id_lengths": [
      0
     ],
     "full_handshakes": 1,
     "resumed_handshakes": 0,
-    "client_hello_session_id_length": "0",
-    "server_hello_session_id_length": "32",
+    "client_hello_session_id_length": 0,
+    "server_hello_session_id_length": 32,
     "hint_sent": true,
     "hint_value": "scp81-lab",
     "psk_identity_sent_hex": "3830303130323831313038393939393031303030303030303030303030303030303030303030303939393446303841303030303030313531303030303030383230313031383330313430",
     "psk_identity_sent_matches_client": true,
     "alerts": [
-     "2/10"
+     {
+      "level": 2,
+      "description": 10
+     }
     ],
     "decrypts_with_tls_psk": true
    },
@@ -788,14 +866,15 @@
     "annexH_mfl_requested": true,
     "no_session_ticket_ext": true
    },
-   "verify_command": "tshark -r pcap/g3_gnutls_srv_openssl_cli_gcm_mfl1024_hint_set.pcapng -o tls.psk:7E24067817FAE0D743D6CE1F32539163 -d tcp.port==8444,tls -q -z follow,tls,ascii,0"
+   "pcap_sha256": "D5A0AC2BAA0DDE9110AFB8395836FEA0374D74C501CB732BE274ACF1A6912917",
+   "verify_command": "tshark -r pcap/g3_gnutls_srv_openssl_cli_gcm_mfl1024_hint_set.pcapng -o tls.psk:7E24067817FAE0D743D6CE1F32539163 -d tcp.port==18444,tls -q -z follow,tls,ascii,0"
   },
   {
    "name": "g3_gnutls_srv_openssl_cli_gcm_mflnone_hint_empty",
    "pcap": "pcap/g3_gnutls_srv_openssl_cli_gcm_mflnone_hint_empty.pcapng",
    "server": "gnutls",
    "client": "openssl",
-   "address": "127.0.10.64:8444",
+   "address": "127.0.10.64:18444",
    "suite_requested": "PSK-AES128-GCM-SHA256",
    "mfl_requested": null,
    "hint_state": "empty",
@@ -805,8 +884,8 @@
    "client_identity_length": 74,
    "client_identity_text": "8001028110899990100000000000000000000009994F08A000000151000000820101830140",
    "observed": {
-    "negotiated_suite": "0x00a8",
-    "server_hello_version": "0x0303",
+    "negotiated_suite": "00A8",
+    "server_hello_version": "0303",
     "server_mfl_echo": null,
     "client_hellos": 1,
     "client_hello_session_id_lengths": [
@@ -814,14 +893,17 @@
     ],
     "full_handshakes": 1,
     "resumed_handshakes": 0,
-    "client_hello_session_id_length": "0",
-    "server_hello_session_id_length": "32",
+    "client_hello_session_id_length": 0,
+    "server_hello_session_id_length": 32,
     "hint_sent": true,
     "hint_value": "",
     "psk_identity_sent_hex": "3830303130323831313038393939393031303030303030303030303030303030303030303030303939393446303841303030303030313531303030303030383230313031383330313430",
     "psk_identity_sent_matches_client": true,
     "alerts": [
-     "2/10"
+     {
+      "level": 2,
+      "description": 10
+     }
     ],
     "decrypts_with_tls_psk": true
    },
@@ -833,14 +915,15 @@
     "annexH_null_compression_only": true,
     "no_session_ticket_ext": true
    },
-   "verify_command": "tshark -r pcap/g3_gnutls_srv_openssl_cli_gcm_mflnone_hint_empty.pcapng -o tls.psk:7E24067817FAE0D743D6CE1F32539163 -d tcp.port==8444,tls -q -z follow,tls,ascii,0"
+   "pcap_sha256": "643A8F7AE898B24C87C5EC3BC5BEC4A5A9D15E1BA87FD25EC7102048764FDDF1",
+   "verify_command": "tshark -r pcap/g3_gnutls_srv_openssl_cli_gcm_mflnone_hint_empty.pcapng -o tls.psk:7E24067817FAE0D743D6CE1F32539163 -d tcp.port==18444,tls -q -z follow,tls,ascii,0"
   },
   {
    "name": "g3_gnutls_srv_openssl_cli_gcm_mflnone_hint_set",
    "pcap": "pcap/g3_gnutls_srv_openssl_cli_gcm_mflnone_hint_set.pcapng",
    "server": "gnutls",
    "client": "openssl",
-   "address": "127.0.10.64:8444",
+   "address": "127.0.10.64:18444",
    "suite_requested": "PSK-AES128-GCM-SHA256",
    "mfl_requested": null,
    "hint_state": "set",
@@ -850,8 +933,8 @@
    "client_identity_length": 74,
    "client_identity_text": "8001028110899990100000000000000000000009994F08A000000151000000820101830140",
    "observed": {
-    "negotiated_suite": "0x00a8",
-    "server_hello_version": "0x0303",
+    "negotiated_suite": "00A8",
+    "server_hello_version": "0303",
     "server_mfl_echo": null,
     "client_hellos": 1,
     "client_hello_session_id_lengths": [
@@ -859,14 +942,17 @@
     ],
     "full_handshakes": 1,
     "resumed_handshakes": 0,
-    "client_hello_session_id_length": "0",
-    "server_hello_session_id_length": "32",
+    "client_hello_session_id_length": 0,
+    "server_hello_session_id_length": 32,
     "hint_sent": true,
     "hint_value": "scp81-lab",
     "psk_identity_sent_hex": "3830303130323831313038393939393031303030303030303030303030303030303030303030303939393446303841303030303030313531303030303030383230313031383330313430",
     "psk_identity_sent_matches_client": true,
     "alerts": [
-     "2/10"
+     {
+      "level": 2,
+      "description": 10
+     }
     ],
     "decrypts_with_tls_psk": true
    },
@@ -878,14 +964,15 @@
     "annexH_null_compression_only": true,
     "no_session_ticket_ext": true
    },
-   "verify_command": "tshark -r pcap/g3_gnutls_srv_openssl_cli_gcm_mflnone_hint_set.pcapng -o tls.psk:7E24067817FAE0D743D6CE1F32539163 -d tcp.port==8444,tls -q -z follow,tls,ascii,0"
+   "pcap_sha256": "CE1067A35D592F9422461F785429F3568E5C2F5B480891300CD65F75755F3CB1",
+   "verify_command": "tshark -r pcap/g3_gnutls_srv_openssl_cli_gcm_mflnone_hint_set.pcapng -o tls.psk:7E24067817FAE0D743D6CE1F32539163 -d tcp.port==18444,tls -q -z follow,tls,ascii,0"
   },
   {
    "name": "g3_openssl_srv_gnutls_cli_cbc",
    "pcap": "pcap/g3_openssl_srv_gnutls_cli_cbc.pcapng",
    "server": "openssl",
    "client": "gnutls",
-   "address": "127.0.10.64:8443",
+   "address": "127.0.10.64:18443",
    "suite_requested": "PSK-AES128-CBC-SHA256",
    "mfl_requested": null,
    "hint_state": "set",
@@ -896,24 +983,30 @@
    "client_identity_text": "8001028110899990100000000000000000000009994F08A000000151000000820101830140",
    "gnutls_recordsize": 512,
    "observed": {
-    "negotiated_suite": "0x00ae",
-    "server_hello_version": "0x0303",
-    "server_mfl_echo": "1",
+    "negotiated_suite": "00AE",
+    "server_hello_version": "0303",
+    "server_mfl_echo": 1,
     "client_hellos": 1,
     "client_hello_session_id_lengths": [
      0
     ],
     "full_handshakes": 1,
     "resumed_handshakes": 0,
-    "client_hello_session_id_length": "0",
-    "server_hello_session_id_length": "32",
+    "client_hello_session_id_length": 0,
+    "server_hello_session_id_length": 32,
     "hint_sent": true,
     "hint_value": "scp81-lab",
     "psk_identity_sent_hex": "3830303130323831313038393939393031303030303030303030303030303030303030303030303939393446303841303030303030313531303030303030383230313031383330313430",
     "psk_identity_sent_matches_client": true,
     "alerts": [
-     "1/0",
-     "1/0"
+     {
+      "level": 1,
+      "description": 0
+     },
+     {
+      "level": 1,
+      "description": 0
+     }
     ],
     "decrypts_with_tls_psk": true
    },
@@ -923,16 +1016,17 @@
     "annexH_session_id_empty": true,
     "annexH_psk_suite_offered": true,
     "annexH_null_compression_only": true,
-    "no_session_ticket_ext": false
+    "no_session_ticket_ext": true
    },
-   "verify_command": "tshark -r pcap/g3_openssl_srv_gnutls_cli_cbc.pcapng -o tls.psk:7E24067817FAE0D743D6CE1F32539163 -d tcp.port==8443,tls -q -z follow,tls,ascii,0"
+   "pcap_sha256": "A7B16AE2659FA2C15B0C780ECE48F31214230402491B6BEEAC33DA03B39EE20F",
+   "verify_command": "tshark -r pcap/g3_openssl_srv_gnutls_cli_cbc.pcapng -o tls.psk:7E24067817FAE0D743D6CE1F32539163 -d tcp.port==18443,tls -q -z follow,tls,ascii,0"
   },
   {
    "name": "g3_python_srv_python_cli_cbc_full_session",
    "pcap": "pcap/g3_python_srv_python_cli_cbc_full_session.pcapng",
    "server": "python",
    "client": "python",
-   "address": "127.0.10.64:8443",
+   "address": "127.0.10.64:18443",
    "suite_requested": "PSK-AES128-CBC-SHA256",
    "mfl_requested": null,
    "hint_state": "none",
@@ -942,8 +1036,8 @@
    "client_identity_length": 74,
    "client_identity_text": "8001028110899990100000000000000000000009994F08A000000151000000820101830140",
    "observed": {
-    "negotiated_suite": "0x00ae",
-    "server_hello_version": "0x0303",
+    "negotiated_suite": "00AE",
+    "server_hello_version": "0303",
     "server_mfl_echo": null,
     "client_hellos": 1,
     "client_hello_session_id_lengths": [
@@ -951,15 +1045,21 @@
     ],
     "full_handshakes": 1,
     "resumed_handshakes": 0,
-    "client_hello_session_id_length": "0",
-    "server_hello_session_id_length": "32",
+    "client_hello_session_id_length": 0,
+    "server_hello_session_id_length": 32,
     "hint_sent": false,
     "hint_value": null,
     "psk_identity_sent_hex": "3830303130323831313038393939393031303030303030303030303030303030303030303030303939393446303841303030303030313531303030303030383230313031383330313430",
     "psk_identity_sent_matches_client": true,
     "alerts": [
-     "1/0",
-     "1/0"
+     {
+      "level": 1,
+      "description": 0
+     },
+     {
+      "level": 1,
+      "description": 0
+     }
     ],
     "decrypts_with_tls_psk": true
    },
@@ -971,14 +1071,15 @@
     "annexH_null_compression_only": true,
     "no_session_ticket_ext": true
    },
-   "verify_command": "tshark -r pcap/g3_python_srv_python_cli_cbc_full_session.pcapng -o tls.psk:7E24067817FAE0D743D6CE1F32539163 -d tcp.port==8443,tls -q -z follow,tls,ascii,0"
+   "pcap_sha256": "BB2B5934D9ECC15972A15A0AD39BE6E01863FD1F19E443B05221421EB0A07711",
+   "verify_command": "tshark -r pcap/g3_python_srv_python_cli_cbc_full_session.pcapng -o tls.psk:7E24067817FAE0D743D6CE1F32539163 -d tcp.port==18443,tls -q -z follow,tls,ascii,0"
   },
   {
    "name": "g3_python_srv_openssl_cli_cbc_mfl512",
    "pcap": "pcap/g3_python_srv_openssl_cli_cbc_mfl512.pcapng",
    "server": "python",
    "client": "openssl",
-   "address": "127.0.10.64:8443",
+   "address": "127.0.10.64:18443",
    "suite_requested": "PSK-AES128-CBC-SHA256",
    "mfl_requested": 512,
    "hint_state": "set",
@@ -988,24 +1089,30 @@
    "client_identity_length": 74,
    "client_identity_text": "8001028110899990100000000000000000000009994F08A000000151000000820101830140",
    "observed": {
-    "negotiated_suite": "0x00ae",
-    "server_hello_version": "0x0303",
-    "server_mfl_echo": "1",
+    "negotiated_suite": "00AE",
+    "server_hello_version": "0303",
+    "server_mfl_echo": 1,
     "client_hellos": 1,
     "client_hello_session_id_lengths": [
      0
     ],
     "full_handshakes": 1,
     "resumed_handshakes": 0,
-    "client_hello_session_id_length": "0",
-    "server_hello_session_id_length": "32",
+    "client_hello_session_id_length": 0,
+    "server_hello_session_id_length": 32,
     "hint_sent": true,
     "hint_value": "scp81-lab",
     "psk_identity_sent_hex": "3830303130323831313038393939393031303030303030303030303030303030303030303030303939393446303841303030303030313531303030303030383230313031383330313430",
     "psk_identity_sent_matches_client": true,
     "alerts": [
-     "1/0",
-     "1/0"
+     {
+      "level": 1,
+      "description": 0
+     },
+     {
+      "level": 1,
+      "description": 0
+     }
     ],
     "decrypts_with_tls_psk": true
    },
@@ -1018,14 +1125,15 @@
     "annexH_mfl_requested": true,
     "no_session_ticket_ext": true
    },
-   "verify_command": "tshark -r pcap/g3_python_srv_openssl_cli_cbc_mfl512.pcapng -o tls.psk:7E24067817FAE0D743D6CE1F32539163 -d tcp.port==8443,tls -q -z follow,tls,ascii,0"
+   "pcap_sha256": "9C598512392DDED5AA58470DE77A21B2E8C99DC452EFDDB0840C13444E06B045",
+   "verify_command": "tshark -r pcap/g3_python_srv_openssl_cli_cbc_mfl512.pcapng -o tls.psk:7E24067817FAE0D743D6CE1F32539163 -d tcp.port==18443,tls -q -z follow,tls,ascii,0"
   },
   {
    "name": "g3_openssl_srv_gnutls_cli_gcm",
    "pcap": "pcap/g3_openssl_srv_gnutls_cli_gcm.pcapng",
    "server": "openssl",
    "client": "gnutls",
-   "address": "127.0.10.64:8443",
+   "address": "127.0.10.64:18443",
    "suite_requested": "PSK-AES128-GCM-SHA256",
    "mfl_requested": null,
    "hint_state": "set",
@@ -1036,24 +1144,30 @@
    "client_identity_text": "8001028110899990100000000000000000000009994F08A000000151000000820101830140",
    "gnutls_recordsize": 512,
    "observed": {
-    "negotiated_suite": "0x00a8",
-    "server_hello_version": "0x0303",
-    "server_mfl_echo": "1",
+    "negotiated_suite": "00A8",
+    "server_hello_version": "0303",
+    "server_mfl_echo": 1,
     "client_hellos": 1,
     "client_hello_session_id_lengths": [
      0
     ],
     "full_handshakes": 1,
     "resumed_handshakes": 0,
-    "client_hello_session_id_length": "0",
-    "server_hello_session_id_length": "32",
+    "client_hello_session_id_length": 0,
+    "server_hello_session_id_length": 32,
     "hint_sent": true,
     "hint_value": "scp81-lab",
     "psk_identity_sent_hex": "3830303130323831313038393939393031303030303030303030303030303030303030303030303939393446303841303030303030313531303030303030383230313031383330313430",
     "psk_identity_sent_matches_client": true,
     "alerts": [
-     "1/0",
-     "1/0"
+     {
+      "level": 1,
+      "description": 0
+     },
+     {
+      "level": 1,
+      "description": 0
+     }
     ],
     "decrypts_with_tls_psk": true
    },
@@ -1063,16 +1177,17 @@
     "annexH_session_id_empty": true,
     "annexH_psk_suite_offered": true,
     "annexH_null_compression_only": true,
-    "no_session_ticket_ext": false
+    "no_session_ticket_ext": true
    },
-   "verify_command": "tshark -r pcap/g3_openssl_srv_gnutls_cli_gcm.pcapng -o tls.psk:7E24067817FAE0D743D6CE1F32539163 -d tcp.port==8443,tls -q -z follow,tls,ascii,0"
+   "pcap_sha256": "1645F430A162AED8ED571E5875724392E37B636D0FF3307DCF92969C41671939",
+   "verify_command": "tshark -r pcap/g3_openssl_srv_gnutls_cli_gcm.pcapng -o tls.psk:7E24067817FAE0D743D6CE1F32539163 -d tcp.port==18443,tls -q -z follow,tls,ascii,0"
   },
   {
    "name": "g3_python_srv_python_cli_gcm_full_session",
    "pcap": "pcap/g3_python_srv_python_cli_gcm_full_session.pcapng",
    "server": "python",
    "client": "python",
-   "address": "127.0.10.64:8443",
+   "address": "127.0.10.64:18443",
    "suite_requested": "PSK-AES128-GCM-SHA256",
    "mfl_requested": null,
    "hint_state": "none",
@@ -1082,8 +1197,8 @@
    "client_identity_length": 74,
    "client_identity_text": "8001028110899990100000000000000000000009994F08A000000151000000820101830140",
    "observed": {
-    "negotiated_suite": "0x00a8",
-    "server_hello_version": "0x0303",
+    "negotiated_suite": "00A8",
+    "server_hello_version": "0303",
     "server_mfl_echo": null,
     "client_hellos": 1,
     "client_hello_session_id_lengths": [
@@ -1091,15 +1206,21 @@
     ],
     "full_handshakes": 1,
     "resumed_handshakes": 0,
-    "client_hello_session_id_length": "0",
-    "server_hello_session_id_length": "32",
+    "client_hello_session_id_length": 0,
+    "server_hello_session_id_length": 32,
     "hint_sent": false,
     "hint_value": null,
     "psk_identity_sent_hex": "3830303130323831313038393939393031303030303030303030303030303030303030303030303939393446303841303030303030313531303030303030383230313031383330313430",
     "psk_identity_sent_matches_client": true,
     "alerts": [
-     "1/0",
-     "1/0"
+     {
+      "level": 1,
+      "description": 0
+     },
+     {
+      "level": 1,
+      "description": 0
+     }
     ],
     "decrypts_with_tls_psk": true
    },
@@ -1111,14 +1232,15 @@
     "annexH_null_compression_only": true,
     "no_session_ticket_ext": true
    },
-   "verify_command": "tshark -r pcap/g3_python_srv_python_cli_gcm_full_session.pcapng -o tls.psk:7E24067817FAE0D743D6CE1F32539163 -d tcp.port==8443,tls -q -z follow,tls,ascii,0"
+   "pcap_sha256": "545F647EC0EBD7795977D980408B2B82225E57F9AEEFE338ABAAA72917FD489F",
+   "verify_command": "tshark -r pcap/g3_python_srv_python_cli_gcm_full_session.pcapng -o tls.psk:7E24067817FAE0D743D6CE1F32539163 -d tcp.port==18443,tls -q -z follow,tls,ascii,0"
   },
   {
    "name": "g3_python_srv_openssl_cli_gcm_mfl512",
    "pcap": "pcap/g3_python_srv_openssl_cli_gcm_mfl512.pcapng",
    "server": "python",
    "client": "openssl",
-   "address": "127.0.10.64:8443",
+   "address": "127.0.10.64:18443",
    "suite_requested": "PSK-AES128-GCM-SHA256",
    "mfl_requested": 512,
    "hint_state": "set",
@@ -1128,24 +1250,30 @@
    "client_identity_length": 74,
    "client_identity_text": "8001028110899990100000000000000000000009994F08A000000151000000820101830140",
    "observed": {
-    "negotiated_suite": "0x00a8",
-    "server_hello_version": "0x0303",
-    "server_mfl_echo": "1",
+    "negotiated_suite": "00A8",
+    "server_hello_version": "0303",
+    "server_mfl_echo": 1,
     "client_hellos": 1,
     "client_hello_session_id_lengths": [
      0
     ],
     "full_handshakes": 1,
     "resumed_handshakes": 0,
-    "client_hello_session_id_length": "0",
-    "server_hello_session_id_length": "32",
+    "client_hello_session_id_length": 0,
+    "server_hello_session_id_length": 32,
     "hint_sent": true,
     "hint_value": "scp81-lab",
     "psk_identity_sent_hex": "3830303130323831313038393939393031303030303030303030303030303030303030303030303939393446303841303030303030313531303030303030383230313031383330313430",
     "psk_identity_sent_matches_client": true,
     "alerts": [
-     "1/0",
-     "1/0"
+     {
+      "level": 1,
+      "description": 0
+     },
+     {
+      "level": 1,
+      "description": 0
+     }
     ],
     "decrypts_with_tls_psk": true
    },
@@ -1158,14 +1286,15 @@
     "annexH_mfl_requested": true,
     "no_session_ticket_ext": true
    },
-   "verify_command": "tshark -r pcap/g3_python_srv_openssl_cli_gcm_mfl512.pcapng -o tls.psk:7E24067817FAE0D743D6CE1F32539163 -d tcp.port==8443,tls -q -z follow,tls,ascii,0"
+   "pcap_sha256": "ACF3BE36BB77F1254BF26EB43056E6D8C3F99500CFFB406E723AD4DF00F9FE1E",
+   "verify_command": "tshark -r pcap/g3_python_srv_openssl_cli_gcm_mfl512.pcapng -o tls.psk:7E24067817FAE0D743D6CE1F32539163 -d tcp.port==18443,tls -q -z follow,tls,ascii,0"
   },
   {
    "name": "g3_opaque74_binary_gnutls_srv_openssl_cli",
    "pcap": "pcap/g3_opaque74_binary_gnutls_srv_openssl_cli.pcapng",
    "server": "gnutls",
    "client": "openssl",
-   "address": "127.0.10.64:8444",
+   "address": "127.0.10.64:18444",
    "suite_requested": "PSK-AES128-CBC-SHA256",
    "mfl_requested": 512,
    "hint_state": "none",
@@ -1179,23 +1308,26 @@
     "kind": "binary"
    },
    "observed": {
-    "negotiated_suite": "0x00ae",
-    "server_hello_version": "0x0303",
-    "server_mfl_echo": "1",
+    "negotiated_suite": "00AE",
+    "server_hello_version": "0303",
+    "server_mfl_echo": 1,
     "client_hellos": 1,
     "client_hello_session_id_lengths": [
      0
     ],
     "full_handshakes": 1,
     "resumed_handshakes": 0,
-    "client_hello_session_id_length": "0",
-    "server_hello_session_id_length": "32",
+    "client_hello_session_id_length": 0,
+    "server_hello_session_id_length": 32,
     "hint_sent": false,
     "hint_value": null,
     "psk_identity_sent_hex": "2DC39B18FE21FE358DDEF11AEF68FCDEC029AE1BC329C66E4C645ACA70A5D2B180BA678FA50156D966103BF1EDF3EF69F28A2D245475CDF3F902FCC44324C398E11978AE74643799B00A",
     "psk_identity_sent_matches_client": true,
     "alerts": [
-     "2/10"
+     {
+      "level": 2,
+      "description": 10
+     }
     ],
     "decrypts_with_tls_psk": true
    },
@@ -1208,14 +1340,15 @@
     "annexH_mfl_requested": true,
     "no_session_ticket_ext": true
    },
-   "verify_command": "tshark -r pcap/g3_opaque74_binary_gnutls_srv_openssl_cli.pcapng -o tls.psk:7E24067817FAE0D743D6CE1F32539163 -d tcp.port==8444,tls -q -z follow,tls,ascii,0"
+   "pcap_sha256": "1117C0EEFB174660E20AF8FC740DCE725285AC506747CC0D9975352375EBDF0A",
+   "verify_command": "tshark -r pcap/g3_opaque74_binary_gnutls_srv_openssl_cli.pcapng -o tls.psk:7E24067817FAE0D743D6CE1F32539163 -d tcp.port==18444,tls -q -z follow,tls,ascii,0"
   },
   {
    "name": "g3_opaque74_text_python_srv_openssl_cli",
    "pcap": "pcap/g3_opaque74_text_python_srv_openssl_cli.pcapng",
    "server": "python",
    "client": "openssl",
-   "address": "127.0.10.64:8443",
+   "address": "127.0.10.64:18443",
    "suite_requested": "PSK-AES128-GCM-SHA256",
    "mfl_requested": null,
    "hint_state": "none",
@@ -1229,8 +1362,8 @@
     "kind": "text"
    },
    "observed": {
-    "negotiated_suite": "0x00a8",
-    "server_hello_version": "0x0303",
+    "negotiated_suite": "00A8",
+    "server_hello_version": "0303",
     "server_mfl_echo": null,
     "client_hellos": 1,
     "client_hello_session_id_lengths": [
@@ -1238,15 +1371,21 @@
     ],
     "full_handshakes": 1,
     "resumed_handshakes": 0,
-    "client_hello_session_id_length": "0",
-    "server_hello_session_id_length": "32",
+    "client_hello_session_id_length": 0,
+    "server_hello_session_id_length": 32,
     "hint_sent": false,
     "hint_value": null,
     "psk_identity_sent_hex": "4E285E39634263565043563B542B6143254A713C284A2B316D277B2F33683774437D2A526822773E29315C565258542C574D4E45753832585E2361296445285B463A3B713727585C732B",
     "psk_identity_sent_matches_client": true,
     "alerts": [
-     "1/0",
-     "1/0"
+     {
+      "level": 1,
+      "description": 0
+     },
+     {
+      "level": 1,
+      "description": 0
+     }
     ],
     "decrypts_with_tls_psk": true
    },
@@ -1258,14 +1397,15 @@
     "annexH_null_compression_only": true,
     "no_session_ticket_ext": true
    },
-   "verify_command": "tshark -r pcap/g3_opaque74_text_python_srv_openssl_cli.pcapng -o tls.psk:7E24067817FAE0D743D6CE1F32539163 -d tcp.port==8443,tls -q -z follow,tls,ascii,0"
+   "pcap_sha256": "B84919DFE399779AE280677470D6F000CE1FBD7746968F8EB6A483510B00A46D",
+   "verify_command": "tshark -r pcap/g3_opaque74_text_python_srv_openssl_cli.pcapng -o tls.psk:7E24067817FAE0D743D6CE1F32539163 -d tcp.port==18443,tls -q -z follow,tls,ascii,0"
   },
   {
    "name": "g3_opaque128_binary_gnutls_srv_openssl_cli",
    "pcap": "pcap/g3_opaque128_binary_gnutls_srv_openssl_cli.pcapng",
    "server": "gnutls",
    "client": "openssl",
-   "address": "127.0.10.64:8444",
+   "address": "127.0.10.64:18444",
    "suite_requested": "PSK-AES128-CBC-SHA256",
    "mfl_requested": 512,
    "hint_state": "none",
@@ -1279,23 +1419,26 @@
     "kind": "binary"
    },
    "observed": {
-    "negotiated_suite": "0x00ae",
-    "server_hello_version": "0x0303",
-    "server_mfl_echo": "1",
+    "negotiated_suite": "00AE",
+    "server_hello_version": "0303",
+    "server_mfl_echo": 1,
     "client_hellos": 1,
     "client_hello_session_id_lengths": [
      0
     ],
     "full_handshakes": 1,
     "resumed_handshakes": 0,
-    "client_hello_session_id_length": "0",
-    "server_hello_session_id_length": "32",
+    "client_hello_session_id_length": 0,
+    "server_hello_session_id_length": 32,
     "hint_sent": false,
     "hint_value": null,
     "psk_identity_sent_hex": "F8731FD3492B9D53262B55CCC471F7E966B75C14BF54A9D9BBF4AB8B2FDF87CB01620F999FB8702BF22B7EF3ADBF057B9E8CB12F59DF58B5DC35072C2E530322F21B876D4DD43C3803B2038E49556539C4D753DC7E71E06352231FF1B07DD9CC77FBDBE546446BEAB4164B269371AF5A5CC0DFA785D9EC17CC39A85BDB654BFA",
     "psk_identity_sent_matches_client": true,
     "alerts": [
-     "2/10"
+     {
+      "level": 2,
+      "description": 10
+     }
     ],
     "decrypts_with_tls_psk": true
    },
@@ -1308,14 +1451,15 @@
     "annexH_mfl_requested": true,
     "no_session_ticket_ext": true
    },
-   "verify_command": "tshark -r pcap/g3_opaque128_binary_gnutls_srv_openssl_cli.pcapng -o tls.psk:7E24067817FAE0D743D6CE1F32539163 -d tcp.port==8444,tls -q -z follow,tls,ascii,0"
+   "pcap_sha256": "31D97853CA1DA7829A05144FC34BD8040806F6C5438DF64AB4AD4A545C411B6D",
+   "verify_command": "tshark -r pcap/g3_opaque128_binary_gnutls_srv_openssl_cli.pcapng -o tls.psk:7E24067817FAE0D743D6CE1F32539163 -d tcp.port==18444,tls -q -z follow,tls,ascii,0"
   },
   {
    "name": "g3_opaque128_text_python_srv_openssl_cli",
    "pcap": "pcap/g3_opaque128_text_python_srv_openssl_cli.pcapng",
    "server": "python",
    "client": "openssl",
-   "address": "127.0.10.64:8443",
+   "address": "127.0.10.64:18443",
    "suite_requested": "PSK-AES128-GCM-SHA256",
    "mfl_requested": null,
    "hint_state": "none",
@@ -1329,8 +1473,8 @@
     "kind": "text"
    },
    "observed": {
-    "negotiated_suite": "0x00a8",
-    "server_hello_version": "0x0303",
+    "negotiated_suite": "00A8",
+    "server_hello_version": "0303",
     "server_mfl_echo": null,
     "client_hellos": 1,
     "client_hello_session_id_lengths": [
@@ -1338,15 +1482,21 @@
     ],
     "full_handshakes": 1,
     "resumed_handshakes": 0,
-    "client_hello_session_id_length": "0",
-    "server_hello_session_id_length": "32",
+    "client_hello_session_id_length": 0,
+    "server_hello_session_id_length": 32,
     "hint_sent": false,
     "hint_value": null,
     "psk_identity_sent_hex": "5D3640386A4C6074474C763129345C4E297A7D3524756C3E7E596E4E50444A302125305C627B334C574C41587024263E614F74507A4479784156284D4F742443573C4A306E395D59247524516A76285A293C7441413445267344405673403E313A60404A67652E4F77376C475634727B7D25446A483E5138315A6B7C40286C5F",
     "psk_identity_sent_matches_client": true,
     "alerts": [
-     "1/0",
-     "1/0"
+     {
+      "level": 1,
+      "description": 0
+     },
+     {
+      "level": 1,
+      "description": 0
+     }
     ],
     "decrypts_with_tls_psk": true
    },
@@ -1358,14 +1508,15 @@
     "annexH_null_compression_only": true,
     "no_session_ticket_ext": true
    },
-   "verify_command": "tshark -r pcap/g3_opaque128_text_python_srv_openssl_cli.pcapng -o tls.psk:7E24067817FAE0D743D6CE1F32539163 -d tcp.port==8443,tls -q -z follow,tls,ascii,0"
+   "pcap_sha256": "8E9B7FFDEBD043CC8D786FF8E660C3711E1EBE3B9A00853635E0DA7AACFB9615",
+   "verify_command": "tshark -r pcap/g3_opaque128_text_python_srv_openssl_cli.pcapng -o tls.psk:7E24067817FAE0D743D6CE1F32539163 -d tcp.port==18443,tls -q -z follow,tls,ascii,0"
   },
   {
    "name": "g8_unknown_identity_py313",
    "pcap": "pcap/g8_unknown_identity_py313.pcapng",
    "server": "python",
    "client": "openssl",
-   "address": "127.0.10.64:8443",
+   "address": "127.0.10.64:18443",
    "suite_requested": "PSK-AES128-CBC-SHA256",
    "mfl_requested": 512,
    "hint_state": "none",
@@ -1376,23 +1527,26 @@
    "client_identity_text": "unknown-identity",
    "negative": "unknown identity",
    "observed": {
-    "negotiated_suite": "0x00ae",
-    "server_hello_version": "0x0303",
-    "server_mfl_echo": "1",
+    "negotiated_suite": "00AE",
+    "server_hello_version": "0303",
+    "server_mfl_echo": 1,
     "client_hellos": 1,
     "client_hello_session_id_lengths": [
      0
     ],
     "full_handshakes": 1,
     "resumed_handshakes": 0,
-    "client_hello_session_id_length": "0",
-    "server_hello_session_id_length": "32",
+    "client_hello_session_id_length": 0,
+    "server_hello_session_id_length": 32,
     "hint_sent": false,
     "hint_value": null,
     "psk_identity_sent_hex": "756E6B6E6F776E2D6964656E74697479",
     "psk_identity_sent_matches_client": true,
     "alerts": [
-     "2/115"
+     {
+      "level": 2,
+      "description": 115
+     }
     ],
     "decrypts_with_tls_psk": false
    },
@@ -1405,14 +1559,15 @@
     "annexH_mfl_requested": true,
     "no_session_ticket_ext": true
    },
-   "verify_command": "tshark -r pcap/g8_unknown_identity_py313.pcapng -o tls.psk:7E24067817FAE0D743D6CE1F32539163 -d tcp.port==8443,tls -q -z follow,tls,ascii,0"
+   "pcap_sha256": "C1654BAC8A2C202C2134157BA6FF7A1AEB47A1A2F2849A159F262BCFFFFFB924",
+   "verify_command": "tshark -r pcap/g8_unknown_identity_py313.pcapng -o tls.psk:7E24067817FAE0D743D6CE1F32539163 -d tcp.port==18443,tls -q -z follow,tls,ascii,0"
   },
   {
    "name": "g8_opaque74_binary_unknown_gnutls",
    "pcap": "pcap/g8_opaque74_binary_unknown_gnutls.pcapng",
    "server": "gnutls",
    "client": "openssl",
-   "address": "127.0.10.64:8444",
+   "address": "127.0.10.64:18444",
    "suite_requested": "PSK-AES128-CBC-SHA256",
    "mfl_requested": null,
    "hint_state": "none",
@@ -1427,8 +1582,8 @@
    },
    "negative": "opaque identity unknown to the server (last octet differs)",
    "observed": {
-    "negotiated_suite": "0x00ae",
-    "server_hello_version": "0x0303",
+    "negotiated_suite": "00AE",
+    "server_hello_version": "0303",
     "server_mfl_echo": null,
     "client_hellos": 1,
     "client_hello_session_id_lengths": [
@@ -1436,14 +1591,17 @@
     ],
     "full_handshakes": 1,
     "resumed_handshakes": 0,
-    "client_hello_session_id_length": "0",
-    "server_hello_session_id_length": "32",
+    "client_hello_session_id_length": 0,
+    "server_hello_session_id_length": 32,
     "hint_sent": false,
     "hint_value": null,
     "psk_identity_sent_hex": "2DC39B18FE21FE358DDEF11AEF68FCDEC029AE1BC329C66E4C645ACA70A5D2B180BA678FA50156D966103BF1EDF3EF69F28A2D245475CDF3F902FCC44324C398E11978AE74643799B00B",
     "psk_identity_sent_matches_client": true,
     "alerts": [
-     "2/20"
+     {
+      "level": 2,
+      "description": 20
+     }
     ],
     "decrypts_with_tls_psk": false
    },
@@ -1455,30 +1613,31 @@
     "annexH_null_compression_only": true,
     "no_session_ticket_ext": true
    },
-   "verify_command": "tshark -r pcap/g8_opaque74_binary_unknown_gnutls.pcapng -o tls.psk:7E24067817FAE0D743D6CE1F32539163 -d tcp.port==8444,tls -q -z follow,tls,ascii,0"
+   "pcap_sha256": "8EE400533D6F0BCBC88B4176369D4B9913B8FD396F05EAC115040665695AAEAC",
+   "verify_command": "tshark -r pcap/g8_opaque74_binary_unknown_gnutls.pcapng -o tls.psk:7E24067817FAE0D743D6CE1F32539163 -d tcp.port==18444,tls -q -z follow,tls,ascii,0"
   },
   {
    "name": "g8_opaque128_text_unknown_py313",
    "pcap": "pcap/g8_opaque128_text_unknown_py313.pcapng",
    "server": "python",
    "client": "openssl",
-   "address": "127.0.10.64:8443",
+   "address": "127.0.10.64:18443",
    "suite_requested": "PSK-AES128-GCM-SHA256",
    "mfl_requested": null,
    "hint_state": "none",
    "psk_hex": "7E24067817FAE0D743D6CE1F32539163",
    "server_identity_hex": "5D3640386A4C6074474C763129345C4E297A7D3524756C3E7E596E4E50444A302125305C627B334C574C41587024263E614F74507A4479784156284D4F742443573C4A306E395D59247524516A76285A293C7441413445267344405673403E313A60404A67652E4F77376C475634727B7D25446A483E5138315A6B7C40286C5F",
-   "client_identity_hex": "4E285E39634263565043563B542B6143254A713C284A2B316D277B2F33683774437D2A526822773E29315C565258542C574D4E45753832585E2361296445285B463A3B713727585C732B",
+   "client_identity_hex": "5D3640386A4C6074474C763129345C4E297A7D3524756C3E7E596E4E50444A302125305C627B334C574C41587024263E614F74507A4479784156284D4F742443573C4A306E395D592475",
    "client_identity_length": 74,
-   "client_identity_text": "N(^9cBcVPCV;T+aC%Jq<(J+1m'{/3h7tC}*Rh\"w>)1\\VRXT,WMNEu82X^#a)dE([F:;q7'X\\s+",
+   "client_identity_text": "]6@8jL`tGLv1)4\\N)z}5$ul>~YnNPDJ0!%0\\b{3LWLAXp$&>aOtPzDyxAV(MOt$CW<J0n9]Y$u",
    "opaque_identity": {
     "length": 128,
     "kind": "text"
    },
-   "negative": "server holds a 128-octet opaque identity, client sends a 74-octet one",
+   "negative": "server holds a 128-octet opaque identity, client sends its first 74 octets (prefix)",
    "observed": {
-    "negotiated_suite": "0x00a8",
-    "server_hello_version": "0x0303",
+    "negotiated_suite": "00A8",
+    "server_hello_version": "0303",
     "server_mfl_echo": null,
     "client_hellos": 1,
     "client_hello_session_id_lengths": [
@@ -1486,14 +1645,17 @@
     ],
     "full_handshakes": 1,
     "resumed_handshakes": 0,
-    "client_hello_session_id_length": "0",
-    "server_hello_session_id_length": "32",
+    "client_hello_session_id_length": 0,
+    "server_hello_session_id_length": 32,
     "hint_sent": false,
     "hint_value": null,
-    "psk_identity_sent_hex": "4E285E39634263565043563B542B6143254A713C284A2B316D277B2F33683774437D2A526822773E29315C565258542C574D4E45753832585E2361296445285B463A3B713727585C732B",
+    "psk_identity_sent_hex": "5D3640386A4C6074474C763129345C4E297A7D3524756C3E7E596E4E50444A302125305C627B334C574C41587024263E614F74507A4479784156284D4F742443573C4A306E395D592475",
     "psk_identity_sent_matches_client": true,
     "alerts": [
-     "2/115"
+     {
+      "level": 2,
+      "description": 115
+     }
     ],
     "decrypts_with_tls_psk": false
    },
@@ -1505,14 +1667,15 @@
     "annexH_null_compression_only": true,
     "no_session_ticket_ext": true
    },
-   "verify_command": "tshark -r pcap/g8_opaque128_text_unknown_py313.pcapng -o tls.psk:7E24067817FAE0D743D6CE1F32539163 -d tcp.port==8443,tls -q -z follow,tls,ascii,0"
+   "pcap_sha256": "37D21E7A869D9F14B586906880666C9C4E32C35569377888CD20DE559805DA41",
+   "verify_command": "tshark -r pcap/g8_opaque128_text_unknown_py313.pcapng -o tls.psk:7E24067817FAE0D743D6CE1F32539163 -d tcp.port==18443,tls -q -z follow,tls,ascii,0"
   },
   {
    "name": "g8_wrong_psk_gnutls",
    "pcap": "pcap/g8_wrong_psk_gnutls.pcapng",
    "server": "gnutls",
    "client": "openssl",
-   "address": "127.0.10.64:8444",
+   "address": "127.0.10.64:18444",
    "suite_requested": "PSK-AES128-GCM-SHA256",
    "mfl_requested": null,
    "hint_state": "none",
@@ -1524,8 +1687,8 @@
    "negative": "wrong PSK (server holds another key)",
    "server_psk_hex": "00000000000000000000000000000000",
    "observed": {
-    "negotiated_suite": "0x00a8",
-    "server_hello_version": "0x0303",
+    "negotiated_suite": "00A8",
+    "server_hello_version": "0303",
     "server_mfl_echo": null,
     "client_hellos": 1,
     "client_hello_session_id_lengths": [
@@ -1533,14 +1696,17 @@
     ],
     "full_handshakes": 1,
     "resumed_handshakes": 0,
-    "client_hello_session_id_length": "0",
-    "server_hello_session_id_length": "32",
+    "client_hello_session_id_length": 0,
+    "server_hello_session_id_length": 32,
     "hint_sent": false,
     "hint_value": null,
     "psk_identity_sent_hex": "3830303130323831313038393939393031303030303030303030303030303030303030303030303939393446303841303030303030313531303030303030383230313031383330313430",
     "psk_identity_sent_matches_client": true,
     "alerts": [
-     "2/20"
+     {
+      "level": 2,
+      "description": 20
+     }
     ],
     "decrypts_with_tls_psk": false
    },
@@ -1552,14 +1718,15 @@
     "annexH_null_compression_only": true,
     "no_session_ticket_ext": true
    },
-   "verify_command": "tshark -r pcap/g8_wrong_psk_gnutls.pcapng -o tls.psk:7E24067817FAE0D743D6CE1F32539163 -d tcp.port==8444,tls -q -z follow,tls,ascii,0"
+   "pcap_sha256": "CE13626F4EEA7FACDECD5A01BC160A9E4ABC76831C8B52002189CE30F10ABE06",
+   "verify_command": "tshark -r pcap/g8_wrong_psk_gnutls.pcapng -o tls.psk:7E24067817FAE0D743D6CE1F32539163 -d tcp.port==18444,tls -q -z follow,tls,ascii,0"
   },
   {
    "name": "g8_tls11_server_hello",
    "pcap": "pcap/g8_tls11_server_hello.pcapng",
    "server": "openssl-tls11",
    "client": "openssl",
-   "address": "127.0.10.64:8443",
+   "address": "127.0.10.64:18443",
    "suite_requested": "PSK-AES128-CBC-SHA256:PSK-AES128-CBC-SHA@SECLEVEL=0",
    "mfl_requested": null,
    "hint_state": "none",
@@ -1570,8 +1737,8 @@
    "client_identity_text": "8001028110899990100000000000000000000009994F08A000000151000000820101830140",
    "negative": "server answers TLS 1.1; a TLS 1.2-only client must send alert 02/46",
    "observed": {
-    "negotiated_suite": "0x008c",
-    "server_hello_version": "0x0302",
+    "negotiated_suite": "008C",
+    "server_hello_version": "0302",
     "server_mfl_echo": null,
     "client_hellos": 1,
     "client_hello_session_id_lengths": [
@@ -1579,14 +1746,17 @@
     ],
     "full_handshakes": 0,
     "resumed_handshakes": 0,
-    "client_hello_session_id_length": "0",
-    "server_hello_session_id_length": "32",
+    "client_hello_session_id_length": 0,
+    "server_hello_session_id_length": 32,
     "hint_sent": false,
     "hint_value": null,
     "psk_identity_sent_hex": null,
     "psk_identity_sent_matches_client": false,
     "alerts": [
-     "2/70"
+     {
+      "level": 2,
+      "description": 70
+     }
     ],
     "decrypts_with_tls_psk": false
    },
@@ -1598,14 +1768,15 @@
     "annexH_null_compression_only": true,
     "no_session_ticket_ext": true
    },
-   "verify_command": "tshark -r pcap/g8_tls11_server_hello.pcapng -o tls.psk:7E24067817FAE0D743D6CE1F32539163 -d tcp.port==8443,tls -q -z follow,tls,ascii,0"
+   "pcap_sha256": "130938250CB53B650ED9CD3CE5637C83A7F5898FC9C8D1A112CC124E2DE812E7",
+   "verify_command": "tshark -r pcap/g8_tls11_server_hello.pcapng -o tls.psk:7E24067817FAE0D743D6CE1F32539163 -d tcp.port==18443,tls -q -z follow,tls,ascii,0"
   },
   {
    "name": "g8_resumption_attempt",
    "pcap": "pcap/g8_resumption_attempt.pcapng",
    "server": "python-twice",
    "client": "openssl-resume",
-   "address": "127.0.10.64:8443",
+   "address": "127.0.10.64:18443",
    "suite_requested": "PSK-AES128-CBC-SHA256",
    "mfl_requested": null,
    "hint_state": "none",
@@ -1616,8 +1787,8 @@
    "client_identity_text": "8001028110899990100000000000000000000009994F08A000000151000000820101830140",
    "negative": "client offers the session of a previous connection; the RAS must do a full handshake (SGP.02 2.4.4.1)",
    "observed": {
-    "negotiated_suite": "0x00ae",
-    "server_hello_version": "0x0303",
+    "negotiated_suite": "00AE",
+    "server_hello_version": "0303",
     "server_mfl_echo": null,
     "client_hellos": 2,
     "client_hello_session_id_lengths": [
@@ -1626,17 +1797,21 @@
     ],
     "full_handshakes": 2,
     "resumed_handshakes": 0,
-    "client_hello_session_id_length": "0",
-    "server_hello_session_id_length": "32",
+    "client_hello_session_id_length": 0,
+    "server_hello_session_id_length": 32,
     "hint_sent": false,
     "hint_value": null,
     "psk_identity_sent_hex": "3830303130323831313038393939393031303030303030303030303030303030303030303030303939393446303841303030303030313531303030303030383230313031383330313430",
     "psk_identity_sent_matches_client": true,
     "alerts": [
-     "1/0",
-     "1/0",
-     "1/0",
-     "1/0"
+     {
+      "level": 1,
+      "description": 0
+     },
+     {
+      "level": 1,
+      "description": 0
+     }
     ],
     "decrypts_with_tls_psk": true
    },
@@ -1648,7 +1823,8 @@
     "annexH_null_compression_only": true,
     "no_session_ticket_ext": true
    },
-   "verify_command": "tshark -r pcap/g8_resumption_attempt.pcapng -o tls.psk:7E24067817FAE0D743D6CE1F32539163 -d tcp.port==8443,tls -q -z follow,tls,ascii,0"
+   "pcap_sha256": "C7540A424832AED908D2F2D7D94038FCB171C5B9AC6170FEC769E2A74B2C6D11",
+   "verify_command": "tshark -r pcap/g8_resumption_attempt.pcapng -o tls.psk:7E24067817FAE0D743D6CE1F32539163 -d tcp.port==18443,tls -q -z follow,tls,ascii,0"
   }
  ]
 }
