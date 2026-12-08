@@ -323,7 +323,7 @@ func safeKVs(in []KV) []KV {
 		v := strings.TrimSpace(kv.Value)
 		n := normSecretName(kv.Key)
 		show := v == "" ||
-			(reSafeName.MatchString(n) && !(reLongHex.MatchString(v) && !isDigits(v))) ||
+			(reSafeName.MatchString(n) && (!reLongHex.MatchString(v) || isDigits(v))) ||
 			(reIndexName.MatchString(n) && len(v) <= 4 && isDigits(v)) ||
 			(reIdentName.MatchString(n) && isDigits(v))
 		if !show {
