@@ -11,7 +11,7 @@ import (
 )
 
 // The synthetic test files in testdata/ are written by this generator
-// (go test ./pkg/persofile -run TestWriteTestdata -update) and checked in.
+// (go test ./pkg/persofile -run TestTestdataCurrent -update) and checked in.
 // Every value is a made-up lab value: test PLMN 001-01, ICCIDs 8999901...,
 // keys from public test vectors or counting patterns.
 
@@ -201,7 +201,7 @@ func TestTestdataCurrent(t *testing.T) {
 			t.Fatalf("%s: %v (run with -update)", name, err)
 		}
 		if string(got) != want {
-			t.Errorf("testdata/%s is stale: run go test ./pkg/persofile -run TestWriteTestdata -update", name)
+			t.Errorf("testdata/%s is stale: run go test ./pkg/persofile -run TestTestdataCurrent -update", name)
 		}
 	}
 }
