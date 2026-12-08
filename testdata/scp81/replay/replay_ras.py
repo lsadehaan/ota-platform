@@ -162,12 +162,14 @@ def main():
                     conn = peer = None
                     return finish(T)
                 msg = R.read_message(peer)
-                req = st["options"][0]
-                probs = R.check_request(msg, req["expect"], sc["profile"], tolerant_body=shape)
-                for p in probs:
-                    T.fail("step %d: %s" % (n, p))
-                if not probs:
-                    T.ok("step %d: card answered (option 1)" % n)
+                reqs = [o for o in st["options"] if o["kind"] == "request"]
+                results = [R.check_request(msg, o["expect"], sc["profile"], tolerant_body=shape) for o in reqs]
+                hit = [i for i, p in enumerate(results) if not p]
+                if hit:
+                    T.ok("step %d: card answered (option %d)" % (n, hit[0] + 1))
+                else:
+                    for p in results[0]:
+                        T.fail("step %d: %s" % (n, p))
             else:
                 T.fail("unknown step %r" % st)
     except (EOFError, OSError, ssl.SSLError, ValueError) as e:

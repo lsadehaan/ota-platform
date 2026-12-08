@@ -267,9 +267,18 @@ def g4():
                       + b"3;ext=1\r\n" + SELECT_MF_SCRIPT[:3] + b"\r\n" + ("%x" % (len(SELECT_MF_SCRIPT) - 3)).encode()
                       + b"\r\n" + SELECT_MF_SCRIPT[3:] + b"\r\n0\r\n\r\n"))),
     ]
+    optional = {"rx_status_line_without_reason", "rx_content_type_space_before_colon"}
     for nm, src, st in tol:
+        if nm in optional:
+            extra = dict(tolerance="optional",
+                         note="receive-only, optional: SGP.02 2.4.4.3 prints this form, but also says the response SHALL "
+                              "strictly follow Amendment B, whose 3.4.2 prints 'HTTP/1.1 200 OK' / 'Content-Type:'. A card "
+                              "that rejects it is not wrong; ours accepts it. Our RAS never sends it")
+        else:
+            extra = dict(tolerance="required",
+                         note="receive-only: the card must accept this RAS response (HTTP or Amendment B rule); our RAS never sends it")
         sc.append(scenario(nm, src, [request(c, U), st, request(c, U2, SELECT_MF_RESPONSE, status="ok"), r204(), card_close()],
-                           receive_only=True, note="receive-only: the card must accept this RAS response; our RAS never sends it"))
+                           receive_only=True, **extra))
     sgp11_literal = ("HTTP/1.1 200\r\nX-Admin-Protocol: %s\r\nContent-Type: %s\r\nX-Admin-Next-URI: /gsma/adminagent\r\n\r\n"
                      % (PROTO, CT_CMD)).encode() + gs
     return doc("G4", "Plaintext HTTP message sequences (inside TLS)", [
@@ -298,34 +307,44 @@ def g6():
         request(c, U2, SELECT_MF_RESPONSE, status="ok", resume=True),
         r204(), card_close(),
     ], expected_server_behaviour="accept the resumed POST on the Next-URI and continue (or restart from the beginning)"))
-    part = h(s1["bytes"])
-    sc.append(scenario("drop_mid_script", B + " (breakdown while the script was being received)", [
-        request(c, U),
-        dict(s1, partial_bytes=len(part) // 2, note="RAS sends only the first half of the response, then the link drops"),
-        {"from": "net", "kind": "drop", "when": "after partial_bytes of the RAS response"},
-        {"from": "card", "kind": "reconnect"},
-        request(c, U, None, resume=True),
-        r200(U2, SELECT_MF_SCRIPT),
-        request(c, U2, SELECT_MF_RESPONSE, status="ok"),
-        r204(), card_close(),
-    ], expected_server_behaviour="the repeated first request carries X-Admin-Resume: true; the RAS resends the script",
-        note="the card repeats its last request (the initial POST) with X-Admin-Resume: true; the header is not used in later POSTs"))
+    def cut(msg_hex, where):
+        """partial_bytes: in the middle of the body ('body') or of the header block ('headers')."""
+        m = h(msg_hex)
+        body_at = m.find(b"\r\n\r\n") + 4
+        return body_at + (len(m) - body_at) // 2 if where == "body" else body_at // 2
+
     req2 = request(c, U2, SELECT_MF_RESPONSE, status="ok")
-    sc.append(scenario("drop_mid_response", B + " (breakdown while the card was sending its response string)", [
-        request(c, U), s1,
-        dict(req2, partial_bytes=len(h(req2["canonical"])) // 2),
-        {"from": "net", "kind": "drop", "when": "after partial_bytes of the card request"},
-        {"from": "card", "kind": "reconnect"},
-        request(c, U2, SELECT_MF_RESPONSE, status="ok", resume=True),
-        r204(), card_close(),
-    ], expected_server_behaviour="treat the resumed POST as the response to the script it sent; do not resend the script"))
+    for where, suffix in (("body", ""), ("headers", "_in_headers")):
+        sc.append(scenario("drop_mid_script" + suffix, B + " (breakdown while the script was being received: %s)" % where, [
+            request(c, U),
+            dict(s1, partial_bytes=cut(s1["bytes"], where),
+                 note="RAS sends the response up to the middle of its %s, then the link drops" % where),
+            {"from": "net", "kind": "drop", "when": "after partial_bytes of the RAS response"},
+            {"from": "card", "kind": "reconnect"},
+            request(c, U, None, resume=True),
+            r200(U2, SELECT_MF_SCRIPT),
+            request(c, U2, SELECT_MF_RESPONSE, status="ok"),
+            r204(), card_close(),
+        ], expected_server_behaviour="the repeated first request carries X-Admin-Resume: true; the RAS resends the script",
+            note="the card repeats its last request (the initial POST) with X-Admin-Resume: true; the header is not used in later POSTs"))
+        sc.append(scenario("drop_mid_response" + suffix, B + " (breakdown while the card was sending its response string: %s)" % where, [
+            request(c, U), s1,
+            dict(req2, partial_bytes=cut(req2["canonical"], where)),
+            {"from": "net", "kind": "drop", "when": "after partial_bytes of the card request"},
+            {"from": "card", "kind": "reconnect"},
+            request(c, U2, SELECT_MF_RESPONSE, status="ok", resume=True),
+            r204(), card_close(),
+        ], expected_server_behaviour="treat the resumed POST as the response to the script it sent; do not resend the script"))
     sc.append(scenario("drop_before_first_response", B + " (breakdown after the first POST, nothing received)", [
         request(c, U),
         {"from": "net", "kind": "drop", "when": "before any RAS response byte"},
         {"from": "card", "kind": "reconnect"},
         request(c, U, None, resume=True),
         r204(), card_close(),
-    ], note="valid requests were exchanged (the first POST was sent), so the resume mode applies"))
+    ], open_question=True,
+        note="our reading: the first POST was sent completely, so 'valid requests have been exchanged' (Amendment B 3.5) "
+             "and the resume mode applies. Another reading requires a RAS response first; then the card would start a "
+             "new session (first POST without X-Admin-Resume). A RAS should accept both"))
     sc.append(scenario("tls_failure_no_retry", B + " (PSK TLS establishment fails for security reasons: discard immediately)", [
         {"from": "card", "kind": "tls_handshake", "result": "fatal alert from the RAS (unknown_psk_identity / decrypt_error / bad_record_mac)"},
         card_close("no retry, no resume: the administration session is discarded"),
@@ -377,18 +396,30 @@ def g8():
         request(c, U2, h("AF 80 90 01 01 00 00"), status="ok"),
         r204(), card_close(),
     ]))
-    bad_len = bytes([0xAE, 0x80]) + h("22 09 00 A4 00 0C 02 3F 00") + b"\x00\x00"
-    sc.append(scenario("malformed_ae_length_overrun", "TS 102 226 5.2.2 (C-APDU length runs into the end-of-contents)", [
+    bad_len = bytes([0xAE, 0x80]) + h("22 0F 00 A4 00 0C 02 3F 00") + b"\x00\x00"
+    sc.append(scenario("malformed_ae_length_overrun", "TS 102 226 5.2.2 (length of Command TLV exceeding end of the template)", [
         request(c, U),
         r200(U2, bad_len),
         request(c, U2, h("AF 80 90 01 02 00 00"), status="ok"),
         r204(), card_close(),
-    ]))
+    ], note="C-APDU length 0F exceeds every remaining byte (including the end-of-contents), as in TS 103 481 TC4"))
+    into_eoc = bytes([0xAE, 0x80]) + h("22 09 00 A4 00 0C 02 3F 00") + b"\x00\x00"
+    sc.append(scenario("malformed_ae_length_into_eoc", "TS 102 226 5.2.1.0 table 5.2a + 5.2.2", [
+        request(c, U),
+        r200(U2, into_eoc),
+        {"from": "card", "kind": "either", "on_close": "end", "options": [
+            request(c, U2, h("AF 80 90 01 02 00 00"), status="ok"),
+            request(c, U2, h("AF 80 90 01 03 00 00"), status="ok"),
+            card_close("closing the session is also acceptable")],
+         "note": "open question: length 09 covers the final 00 00, so a BER parser finds no end-of-contents (03), "
+                 "while stripping the end-of-contents first gives a length overrun (02); our card answers 02"},
+        r204(), card_close(),
+    ], open_question=True))
     no_eoc = bytes([0xAE, 0x80]) + h("22 07 00 A4 00 0C 02 3F 00")
     sc.append(scenario("malformed_ae_missing_eoc", "TS 102 226 5.2.1.0 table 5.2a (end-of-contents missing)", [
         request(c, U),
         r200(U2, no_eoc),
-        {"from": "card", "kind": "either", "options": [
+        {"from": "card", "kind": "either", "on_close": "end", "options": [
             request(c, U2, h("AF 80 90 01 03 00 00"), status="ok"),
             card_close("closing the session is also acceptable")],
          "note": "open question: the spec does not say how a malformed template is reported; our card answers Bad format 03"},
@@ -397,7 +428,7 @@ def g8():
     sc.append(scenario("malformed_not_expanded", "Amendment B 3.4.2 / TS 102 226 5.2 (body is not an AE/AA template)", [
         request(c, U),
         r200(U2, h("00 A4 00 0C 02 3F 00")),
-        {"from": "card", "kind": "either", "options": [
+        {"from": "card", "kind": "either", "on_close": "end", "options": [
             request(c, U2, h("AF 80 90 01 01 00 00"), status="ok"), card_close()],
          "note": "open question; our card treats the first byte as an unknown tag"},
         r204(), card_close(),
@@ -411,7 +442,7 @@ def g8():
          "pcap": "pcap/g8_wrong_psk_gnutls.pcapng"},
         {"name": "tls11_server_hello", "source": "SGP.11 v4.2.2 (TLS_1_1_SERVER_HELLO -> TLS_ALERT_PROTOCOL_VERSION) + SGP.02 2.4.4.1",
          "expect": "card (client) answers a TLS 1.1 ServerHello with alert level 02 description 46 (protocol_version)",
-         "alert_record_plaintext": "15 03 03 00 02 02 46", "pcap": "pcap/g8_tls11_server_hello.pcapng"},
+         "alert_record_plaintext": "15030300020246", "pcap": "pcap/g8_tls11_server_hello.pcapng"},
         {"name": "tls_session_resumption_offer", "source": "SGP.11 Annex H (ClientHello session id length 00) / RFC 5246 7.4.1.2",
          "expect": "the card's ClientHello carries an empty session_id and no session_ticket; if a client offers a session the RAS performs a full handshake",
          "pcap": "pcap/g8_resumption_attempt.pcapng"},
