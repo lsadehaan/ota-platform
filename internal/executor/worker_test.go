@@ -1,0 +1,494 @@
+package executor
+
+import (
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"go.uber.org/zap/zaptest"
+
+	"ota-platform/internal/db"
+	"ota-platform/internal/keystore"
+	"ota-platform/internal/pipeline"
+	redispkg "ota-platform/internal/redis"
+)
+
+// ---- fakes ----
+
+type fakeCoord struct {
+	mu      sync.Mutex
+	status  map[string]string
+	states  map[string]*redispkg.CardState // stands for cache + card_execution_states
+	cmds    map[string][]redispkg.CampaignCommandCache
+	params  map[string]*redispkg.CampaignParams
+	profile db.Profile
+}
+
+func (f *fakeCoord) CheckAndSetDedupe(context.Context, string) (bool, error) { return true, nil }
+func (f *fakeCoord) GetCampaignStatus(_ context.Context, id string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.status[id], nil
+}
+func (f *fakeCoord) SetCampaignStatus(_ context.Context, id, s string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.status[id] = s
+	return nil
+}
+func (f *fakeCoord) AcquireThrottle(context.Context, string, int) (bool, error) { return true, nil }
+func (f *fakeCoord) SetCardState(_ context.Context, campaignID, cardID string, st *redispkg.CardState) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	c := *st
+	f.states[campaignID+"/"+cardID] = &c
+	return nil
+}
+func (f *fakeCoord) GetCardState(_ context.Context, campaignID, cardID string) (*redispkg.CardState, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if st, ok := f.states[campaignID+"/"+cardID]; ok {
+		c := *st
+		return &c, nil
+	}
+	return nil, nil
+}
+func (f *fakeCoord) EvictCardState(string, string) {} // the "database" keeps it
+func (f *fakeCoord) GetCachedProfile(_ context.Context, _ string, out interface{}) error {
+	b, _ := json.Marshal(f.profile)
+	return json.Unmarshal(b, out)
+}
+func (f *fakeCoord) CacheProfile(context.Context, string, interface{}) error { return nil }
+func (f *fakeCoord) GetCachedCampaignParams(_ context.Context, id string) (*redispkg.CampaignParams, error) {
+	return f.params[id], nil
+}
+func (f *fakeCoord) CacheCampaignParams(context.Context, string, *redispkg.CampaignParams) error {
+	return nil
+}
+func (f *fakeCoord) GetCampaignCommands(_ context.Context, id string) ([]redispkg.CampaignCommandCache, error) {
+	return f.cmds[id], nil
+}
+func (f *fakeCoord) CacheCampaignCommands(context.Context, string, []redispkg.CampaignCommandCache) error {
+	return nil
+}
+
+type fakeLeases struct {
+	mu     sync.Mutex
+	holder map[string]string // card -> campaign
+	order  []string          // campaign start order
+	coord  *fakeCoord
+}
+
+func (l *fakeLeases) Acquire(_ context.Context, card, campaign string) (bool, string, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if h, ok := l.holder[card]; ok && h != campaign {
+		return false, h, nil
+	}
+	l.holder[card] = campaign
+	return true, campaign, nil
+}
+func (l *fakeLeases) Release(_ context.Context, card, campaign string) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.holder[card] == campaign {
+		delete(l.holder, card)
+	}
+	return nil
+}
+func (l *fakeLeases) NextQueued(ctx context.Context, card string) (*QueuedCard, error) {
+	for _, c := range l.order {
+		st, _ := l.coord.GetCardState(ctx, c, card)
+		if st != nil && st.Status == "queued" {
+			return &QueuedCard{CampaignID: c, CardID: card, Step: st.CurrentStep, RetryCount: st.RetryCount}, nil
+		}
+	}
+	return nil, nil
+}
+func (l *fakeLeases) ReadyQueued(context.Context) ([]QueuedCard, error) { return nil, nil }
+func (l *fakeLeases) Overdue(context.Context, time.Duration) ([]OverdueCard, error) {
+	return nil, nil
+}
+
+type fakeKeys struct{}
+
+func (fakeKeys) GetKeys(_ context.Context, cardID string) (*keystore.CardKeyMaterial, error) {
+	// Placeholder test keys (not any real card's).
+	k, _ := hex.DecodeString("000102030405060708090a0b0c0d0e0f")
+	return &keystore.CardKeyMaterial{EncKey: k, AuthKey: k, ProfileID: "p1", MSISDN: "msisdn-" + cardID}, nil
+}
+
+type captured struct {
+	mu   sync.Mutex
+	msgs []interface{}
+}
+
+func (c *captured) Publish(_ context.Context, _ string, m interface{}) (*pipeline.PublishFuture, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.msgs = append(c.msgs, m)
+	return nil, nil
+}
+func (c *captured) Close() error { return nil }
+func (c *captured) take() []interface{} {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	m := c.msgs
+	c.msgs = nil
+	return m
+}
+
+type stateLog struct {
+	mu   sync.Mutex
+	rows []pipeline.CardStateChange
+}
+
+func (s *stateLog) WriteCardState(_ context.Context, ev pipeline.CardStateChange) (*pipeline.PublishFuture, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.rows = append(s.rows, ev)
+	return nil, nil
+}
+
+type fakeCounters struct {
+	mu sync.Mutex
+	n  map[string]int64
+}
+
+func (c *fakeCounters) IncrCounter(_ context.Context, card, app string) (int64, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.n[card+app]++
+	return c.n[card+app], nil
+}
+func (c *fakeCounters) EvictCard(string) {}
+
+// ---- harness ----
+
+type harness struct {
+	t       *testing.T
+	w       *CardWorker
+	coord   *fakeCoord
+	leases  *fakeLeases
+	sms     *captured
+	logs    *captured
+	events  *captured
+	states  *stateLog
+	timeout time.Duration
+}
+
+var tar = []byte{0xb0, 0x00, 0x12}
+
+func newHarness(t *testing.T, maxAttempts int, campaigns ...string) *harness {
+	coord := &fakeCoord{
+		status:  map[string]string{},
+		states:  map[string]*redispkg.CardState{},
+		cmds:    map[string][]redispkg.CampaignCommandCache{},
+		params:  map[string]*redispkg.CampaignParams{},
+		profile: db.Profile{Name: "lab", PID: 0x7f, DCS: 0xf6, BufferSize: 140, MaxConcatSMS: 1},
+	}
+	script, _ := hex.DecodeString("00a4000c026f7b00b000000c")
+	for _, c := range campaigns {
+		coord.status[c] = "running"
+		coord.params[c] = &redispkg.CampaignParams{MaxRetries: maxAttempts}
+		coord.cmds[c] = []redispkg.CampaignCommandCache{{
+			Sequence: 1, ApplicationID: "app", Script: script, ExpectResponse: true, TAR: tar,
+			KIcAlgo: "AES", KIcMode: "AES_CBC", KIcKeysetID: 3, KIdAlgo: "AES", KIdMode: "AES_CMAC", KIdKeysetID: 3,
+			CertMode: "CC", Ciphered: true, CounterMode: "COUNTER_MUST_BE_HIGHER",
+			PORMode: "REPLY_ALWAYS", PORProtocol: "SMS_DELIVER_REPORT", PORCertMode: "NO_SECURITY",
+		}}
+	}
+	h := &harness{t: t, coord: coord, sms: &captured{}, logs: &captured{}, events: &captured{}, states: &stateLog{}, timeout: 90 * time.Second}
+	h.leases = &fakeLeases{holder: map[string]string{}, order: campaigns, coord: coord}
+	h.w = NewCardWorker(nil, coord, h.leases, h.timeout, fakeKeys{}, nil, h.sms, h.logs, h.events, h.states,
+		&fakeCounters{n: map[string]int64{}}, nil, zaptest.NewLogger(t))
+	return h
+}
+
+func (h *harness) handle(ev pipeline.CardEvent) {
+	h.t.Helper()
+	if ev.EventID == "" {
+		ev.EventID = fmt.Sprint(time.Now().UnixNano())
+	}
+	if err := h.w.HandleCardEvent(context.Background(), &ev); err != nil {
+		h.t.Fatalf("%s: %v", ev.Type, err)
+	}
+}
+
+func (h *harness) activate(campaign, card string, retry int) {
+	h.handle(pipeline.CardEvent{Type: "card.activate", CampaignID: campaign, CardID: card, Step: 1, RetryCount: retry})
+}
+
+func (h *harness) state(campaign, card string) *redispkg.CardState {
+	st, _ := h.coord.GetCardState(context.Background(), campaign, card)
+	if st == nil {
+		h.t.Fatalf("no state for %s/%s", campaign, card)
+	}
+	return st
+}
+
+// porUD is an unsecured PoR in the SMS-DELIVER-REPORT user data:
+// UDH 027100, RPL, RHL 0a, TAR, CNTR, PCNTR 00, status, data.
+func porUD(status byte, data string) string {
+	d, _ := hex.DecodeString(data)
+	rpl := 1 + 10 + len(d)
+	return fmt.Sprintf("027100%04x0a%x000000000100%02x%s", rpl, tar, status, data)
+}
+
+func (h *harness) activations() []pipeline.CardEvent {
+	var out []pipeline.CardEvent
+	for _, m := range h.events.take() {
+		if ev, ok := m.(pipeline.CardEvent); ok && ev.Type == "card.activate" {
+			out = append(out, ev)
+		}
+	}
+	return out
+}
+
+// ---- tests ----
+
+// A card runs one campaign at a time: the second campaign queues and starts
+// when the first one is done with the card.
+func TestCardQueuesBehindRunningCampaign(t *testing.T) {
+	h := newHarness(t, 1, "campA", "campB")
+	h.activate("campA", "card1", 0)
+	if st := h.state("campA", "card1"); st.Status != "awaiting_dlr" {
+		t.Fatalf("A: %s", st.Status)
+	}
+	h.activate("campB", "card1", 0)
+	if st := h.state("campB", "card1"); st.Status != "queued" {
+		t.Fatalf("B: %s, want queued", st.Status)
+	}
+	if n := len(h.sms.take()); n != 1 {
+		t.Fatalf("%d SMS sent, want 1 (B must wait)", n)
+	}
+
+	msgA := h.state("campA", "card1").LastMsgID
+	h.handle(pipeline.CardEvent{Type: "card.dlr_received", CampaignID: "campA", CardID: "card1", MsgID: msgA, DLRStatus: "DELIVRD", HasPoR: true})
+	if st := h.state("campA", "card1"); st.Status != "awaiting_mo" {
+		t.Fatalf("A after DLR: %s", st.Status)
+	}
+	h.handle(pipeline.CardEvent{Type: "card.mo_received", CampaignID: "campA", CardID: "card1", MsgID: msgA,
+		PayloadHex: porUD(0x00, "019000"), Transport: "deliver_report"})
+	if st := h.state("campA", "card1"); st.Status != "completed" {
+		t.Fatalf("A after PoR: %s", st.Status)
+	}
+	if _, held := h.leases.holder["card1"]; held {
+		t.Fatal("A kept the card")
+	}
+	acts := h.activations()
+	if len(acts) != 1 || acts[0].CampaignID != "campB" {
+		t.Fatalf("wake-up: %+v", acts)
+	}
+	h.handle(acts[0])
+	if st := h.state("campB", "card1"); st.Status != "awaiting_dlr" {
+		t.Fatalf("B after wake-up: %s", st.Status)
+	}
+	if n := len(h.sms.take()); n != 1 {
+		t.Fatalf("B sent %d SMS", n)
+	}
+}
+
+// The PoR in the delivery report is decoded and stored on the MT; the MO row
+// links to the MT.
+func TestPoRDecodedAndLinked(t *testing.T) {
+	h := newHarness(t, 1, "camp")
+	h.activate("camp", "card1", 0)
+	mt := h.state("camp", "card1").LastMsgID
+	h.logs.take()
+	h.handle(pipeline.CardEvent{Type: "card.mo_received", CampaignID: "camp", CardID: "card1", MsgID: mt,
+		PayloadHex: porUD(0x00, "019000ffffffffffffffffffffffff"), Transport: "deliver_report"})
+	var mo *pipeline.MessageLogEntry
+	var mtUpdate map[string]interface{}
+	for _, m := range h.logs.take() {
+		a := m.(pipeline.MessageLogAction)
+		if a.Action == "create" && a.Log.Direction == "MO" {
+			mo = a.Log
+		}
+		if a.Action == "update" && a.ID == mt {
+			mtUpdate = a.Updates
+		}
+	}
+	if mo == nil || mo.MTID != mt || mo.Transport != "deliver_report" || mo.PoR == nil {
+		t.Fatalf("MO row: %+v", mo)
+	}
+	por, _ := mtUpdate["por"].(*pipeline.PoR)
+	if por == nil || !por.OK || por.TAR != "b00012" || por.LastSW != "9000" ||
+		por.ResponseDataHex != "ffffffffffffffffffffffff" || por.CommandsExecuted == nil || *por.CommandsExecuted != 1 {
+		t.Fatalf("MT PoR: %+v", por)
+	}
+	if mtUpdate["mo_id"] != mo.ID {
+		t.Fatal("MT not linked to MO")
+	}
+	if st := h.state("camp", "card1"); st.Status != "completed" {
+		t.Fatalf("state %s", st.Status)
+	}
+	// The final state row carries the PoR, so a finished card always has it.
+	last := h.states.rows[len(h.states.rows)-1]
+	if last.Status != "completed" || last.PoR == nil || last.PoR.LastSW != "9000" {
+		t.Fatalf("final state row: %+v", last)
+	}
+}
+
+// A receipt that carries the PoR (network path) completes the card in one
+// event: report first, then the PoR.
+func TestReceiptWithPoR(t *testing.T) {
+	h := newHarness(t, 1, "camp")
+	h.activate("camp", "card1", 0)
+	mt := h.state("camp", "card1").LastMsgID
+	h.handle(pipeline.CardEvent{Type: "card.dlr_received", CampaignID: "camp", CardID: "card1", MsgID: mt,
+		DLRStatus: "DELIVRD", HasPoR: true, PayloadHex: porUD(0x00, "019000")})
+	if st := h.state("camp", "card1"); st.Status != "completed" {
+		t.Fatalf("state %s", st.Status)
+	}
+	var seq []string
+	for _, r := range h.states.rows {
+		seq = append(seq, fmt.Sprintf("%d:%s", r.TransitionSeq, r.Status))
+	}
+	if fmt.Sprint(seq) != "[1:awaiting_dlr 2:awaiting_mo 3:completed]" {
+		t.Fatalf("transitions %v", seq)
+	}
+	if por := h.states.rows[2].PoR; por == nil || por.Transport != "deliver_report" {
+		t.Fatalf("PoR %+v", por)
+	}
+}
+
+// A failed delivery whose report carries the card's PoR is decided by the
+// PoR: no resend (a resent packet would be rejected the same way).
+func TestFailedReportWithPoRDoesNotResend(t *testing.T) {
+	h := newHarness(t, 3, "camp")
+	h.activate("camp", "card1", 0)
+	mt := h.state("camp", "card1").LastMsgID
+	h.handle(pipeline.CardEvent{Type: "card.dlr_received", CampaignID: "camp", CardID: "card1", MsgID: mt,
+		DLRStatus: "UNDELIV", ErrorCode: "032", HasPoR: true, DeliverReportHex: "40d4077ff60e" + porUD(0x02, "")})
+	if st := h.state("camp", "card1"); st.Status != "awaiting_dlr" {
+		t.Fatalf("after report: %s", st.Status)
+	}
+	h.handle(pipeline.CardEvent{Type: "card.mo_received", CampaignID: "camp", CardID: "card1", MsgID: mt,
+		PayloadHex: porUD(0x02, ""), Transport: "deliver_report"})
+	st := h.state("camp", "card1")
+	if st.Status != "failed" {
+		t.Fatalf("after PoR: %s", st.Status)
+	}
+	last := h.states.rows[len(h.states.rows)-1]
+	if !strings.Contains(last.LastError, "status 02") {
+		t.Fatalf("error text: %q", last.LastError)
+	}
+	if acts := h.activations(); len(acts) != 0 {
+		t.Fatalf("resent: %+v", acts)
+	}
+}
+
+// A failed delivery without a PoR is resent while attempts are left.
+func TestFailedReportResendsThenFails(t *testing.T) {
+	h := newHarness(t, 2, "camp")
+	h.activate("camp", "card1", 0)
+	mt1 := h.state("camp", "card1").LastMsgID
+	h.handle(pipeline.CardEvent{Type: "card.dlr_received", CampaignID: "camp", CardID: "card1", MsgID: mt1,
+		DLRStatus: "UNDELIV", DeliverReportHex: "00d500"})
+	acts := h.activations()
+	if len(acts) != 1 || acts[0].RetryCount != 1 {
+		t.Fatalf("resend: %+v", acts)
+	}
+	if st := h.state("camp", "card1"); st.Status != "pending" || st.RetryCount != 1 {
+		t.Fatalf("before resend: %+v", st)
+	}
+	h.handle(acts[0])
+	mt2 := h.state("camp", "card1").LastMsgID
+	if mt2 == mt1 {
+		t.Fatal("same MT id on resend")
+	}
+	// A late report for the first attempt changes nothing.
+	h.handle(pipeline.CardEvent{Type: "card.dlr_received", CampaignID: "camp", CardID: "card1", MsgID: mt1, DLRStatus: "UNDELIV"})
+	if st := h.state("camp", "card1"); st.Status != "awaiting_dlr" || st.LastMsgID != mt2 {
+		t.Fatalf("stale report applied: %+v", st)
+	}
+	h.handle(pipeline.CardEvent{Type: "card.dlr_received", CampaignID: "camp", CardID: "card1", MsgID: mt2,
+		DLRStatus: "UNDELIV", DeliverReportHex: "00d500"})
+	if st := h.state("camp", "card1"); st.Status != "failed" {
+		t.Fatalf("after 2 attempts: %s", st.Status)
+	}
+	last := h.states.rows[len(h.states.rows)-1]
+	if !strings.Contains(last.LastError, "TP-FCS D5 (SIM data download error)") {
+		t.Fatalf("error text: %q", last.LastError)
+	}
+}
+
+// No answer in time: resend, then fail; a timeout for an older MT is ignored.
+func TestResponseTimeout(t *testing.T) {
+	h := newHarness(t, 2, "camp")
+	h.activate("camp", "card1", 0)
+	mt1 := h.state("camp", "card1").LastMsgID
+	h.handle(pipeline.CardEvent{Type: "card.response_timeout", CampaignID: "camp", CardID: "card1", MsgID: mt1})
+	acts := h.activations()
+	if len(acts) != 1 {
+		t.Fatalf("no resend after timeout")
+	}
+	h.handle(acts[0])
+	h.handle(pipeline.CardEvent{Type: "card.response_timeout", CampaignID: "camp", CardID: "card1", MsgID: mt1})
+	if st := h.state("camp", "card1"); st.Status != "awaiting_dlr" {
+		t.Fatalf("old timeout applied: %s", st.Status)
+	}
+	mt2 := h.state("camp", "card1").LastMsgID
+	h.handle(pipeline.CardEvent{Type: "card.dlr_received", CampaignID: "camp", CardID: "card1", MsgID: mt2, DLRStatus: "DELIVRD"})
+	h.handle(pipeline.CardEvent{Type: "card.response_timeout", CampaignID: "camp", CardID: "card1", MsgID: mt2})
+	if st := h.state("camp", "card1"); st.Status != "failed" {
+		t.Fatalf("after timeout: %s", st.Status)
+	}
+	last := h.states.rows[len(h.states.rows)-1]
+	if !strings.Contains(last.LastError, "no proof of receipt") {
+		t.Fatalf("error text: %q", last.LastError)
+	}
+}
+
+// Transition numbers continue from the persisted state (e.g. the pending
+// row the campaign start wrote), so every change is a new row.
+func TestTransitionSeqContinues(t *testing.T) {
+	h := newHarness(t, 1, "camp")
+	h.coord.states["camp/card1"] = &redispkg.CardState{CampaignID: "camp", CurrentStep: 1, Status: "pending", TransitionSeq: 4}
+	h.activate("camp", "card1", 0)
+	mt := h.state("camp", "card1").LastMsgID
+	h.handle(pipeline.CardEvent{Type: "card.dlr_received", CampaignID: "camp", CardID: "card1", MsgID: mt, DLRStatus: "DELIVRD"})
+	var seqs []int64
+	for _, r := range h.states.rows {
+		seqs = append(seqs, r.TransitionSeq)
+	}
+	if fmt.Sprint(seqs) != "[5 6]" {
+		t.Fatalf("seqs %v", seqs)
+	}
+}
+
+// A repeated activation (e.g. after a restart) does not send twice.
+func TestRepeatedActivationIgnored(t *testing.T) {
+	h := newHarness(t, 1, "camp")
+	h.activate("camp", "card1", 0)
+	h.activate("camp", "card1", 0)
+	if n := len(h.sms.take()); n != 1 {
+		t.Fatalf("%d SMS", n)
+	}
+}
+
+// Paused campaigns do not send; aborted ones ignore late answers.
+func TestPausedAndAborted(t *testing.T) {
+	h := newHarness(t, 1, "camp")
+	h.coord.status["camp"] = "paused"
+	h.activate("camp", "card1", 0)
+	if n := len(h.sms.take()); n != 0 {
+		t.Fatalf("paused campaign sent %d", n)
+	}
+	h.coord.status["camp"] = "running"
+	h.w.InvalidateCampaignCache("camp")
+	h.activate("camp", "card1", 0)
+	mt := h.state("camp", "card1").LastMsgID
+	h.coord.status["camp"] = "aborted"
+	h.w.InvalidateCampaignCache("camp")
+	h.handle(pipeline.CardEvent{Type: "card.dlr_received", CampaignID: "camp", CardID: "card1", MsgID: mt, DLRStatus: "UNDELIV"})
+	if st := h.state("camp", "card1"); st.Status != "awaiting_dlr" {
+		t.Fatalf("aborted campaign changed: %s", st.Status)
+	}
+}

@@ -3,6 +3,8 @@ package pgstore
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -15,6 +17,11 @@ import (
 )
 
 // QueryStore implements controlplane.QueryStore backed by Postgres/TimescaleDB.
+//
+// card_execution_states is append-only: the latest row per (campaign, card)
+// is the card's state (view campaign_card_latest) and campaign_stats is a view
+// over it, so the store only ever inserts state rows. Methods that take a tx
+// run in the caller's transaction (nil = their own statement).
 type QueryStore struct {
 	db *gorm.DB
 }
@@ -24,26 +31,39 @@ func NewQueryStore(database *gorm.DB) *QueryStore {
 	return &QueryStore{db: database}
 }
 
-// CampaignStats reads aggregate counters from the campaign_stats table (O(1)).
-func (s *QueryStore) CampaignStats(ctx context.Context, campaignID uuid.UUID) (store.CampaignStats, error) {
-	var row db.CampaignStatsRow
-	if err := s.db.WithContext(ctx).Where("campaign_id = ?", campaignID).First(&row).Error; err != nil {
-		if err == gorm.ErrRecordNotFound {
-			return store.CampaignStats{}, nil
-		}
-		return store.CampaignStats{}, fmt.Errorf("read campaign stats: %w", err)
+func (s *QueryStore) conn(ctx context.Context, tx *gorm.DB) *gorm.DB {
+	if tx != nil {
+		return tx.WithContext(ctx)
 	}
+	return s.db.WithContext(ctx)
+}
+
+func statsFromRow(row db.CampaignStatsRow) store.CampaignStats {
 	return store.CampaignStats{
 		Total:      row.Total,
 		Pending:    row.Pending,
+		Queued:     row.Queued,
 		InProgress: row.InProgress,
 		Completed:  row.Completed,
 		Failed:     row.Failed,
 		Skipped:    row.Skipped,
-	}, nil
+	}
 }
 
-// CampaignStatsBatch reads stats for multiple campaigns in a single query.
+// CampaignStats reads the campaign_stats view for one campaign (zero if the
+// campaign has no card states yet).
+func (s *QueryStore) CampaignStats(ctx context.Context, campaignID uuid.UUID) (store.CampaignStats, error) {
+	var rows []db.CampaignStatsRow
+	if err := s.db.WithContext(ctx).Where("campaign_id = ?", campaignID).Limit(1).Find(&rows).Error; err != nil {
+		return store.CampaignStats{}, fmt.Errorf("read campaign stats: %w", err)
+	}
+	if len(rows) == 0 {
+		return store.CampaignStats{}, nil
+	}
+	return statsFromRow(rows[0]), nil
+}
+
+// CampaignStatsBatch reads stats for several campaigns in one query.
 func (s *QueryStore) CampaignStatsBatch(ctx context.Context, campaignIDs []uuid.UUID) (map[uuid.UUID]store.CampaignStats, error) {
 	out := make(map[uuid.UUID]store.CampaignStats, len(campaignIDs))
 	if len(campaignIDs) == 0 {
@@ -54,302 +74,291 @@ func (s *QueryStore) CampaignStatsBatch(ctx context.Context, campaignIDs []uuid.
 		return nil, fmt.Errorf("batch read campaign stats: %w", err)
 	}
 	for _, row := range rows {
-		out[row.CampaignID] = store.CampaignStats{
-			Total:      row.Total,
-			Pending:    row.Pending,
-			InProgress: row.InProgress,
-			Completed:  row.Completed,
-			Failed:     row.Failed,
-			Skipped:    row.Skipped,
-		}
+		out[row.CampaignID] = statsFromRow(row)
 	}
 	return out, nil
 }
 
-// ListCampaignCards returns the latest card execution state per card for a campaign,
-// optionally filtered by status. Uses DISTINCT ON to read from append-only table.
-func (s *QueryStore) ListCampaignCards(ctx context.Context, campaignID uuid.UUID, statusFilter string) ([]store.CampaignCardView, error) {
-	// Subquery: get latest row per card_id (highest transition_seq).
-	subquery := `
-		SELECT DISTINCT ON (card_id) *
-		FROM card_execution_states
-		WHERE campaign_id = ?
-		ORDER BY card_id, transition_seq DESC`
+type campaignCardRow struct {
+	CardID      uuid.UUID  `gorm:"column:card_id"`
+	ICCID       string     `gorm:"column:iccid"`
+	IMSI        string     `gorm:"column:imsi"`
+	MSISDN      string     `gorm:"column:msisdn"`
+	Status      string     `gorm:"column:status"`
+	CurrentStep int        `gorm:"column:current_step"`
+	RetryCount  int        `gorm:"column:retry_count"`
+	LastMsgID   *uuid.UUID `gorm:"column:last_msg_id"`
+	LastError   string     `gorm:"column:last_error"`
+	UpdatedAt   time.Time  `gorm:"column:updated_at"`
+	PoR         []byte     `gorm:"column:por"`
+}
 
-	query := s.db.WithContext(ctx).
-		Table("(?) AS latest", gorm.Expr(subquery, campaignID))
-	if statusFilter != "" {
-		query = query.Where("status = ?", statusFilter)
+// ListCampaignCards returns one page of the latest card states of a
+// campaign, ordered by ICCID, with the PoR of each card's last message.
+func (s *QueryStore) ListCampaignCards(ctx context.Context, filter store.CampaignCardFilter) ([]store.CampaignCardView, int64, error) {
+	if filter.Page <= 0 {
+		filter.Page = 1
 	}
-	query = query.Order("updated_at DESC")
-
-	var rows []db.CardExecutionState
-	if err := query.Find(&rows).Error; err != nil {
-		return nil, fmt.Errorf("list campaign cards: %w", err)
+	if filter.PageSize <= 0 {
+		filter.PageSize = 20
+	}
+	where := "l.campaign_id = ?"
+	args := []any{filter.CampaignID}
+	if len(filter.Statuses) > 0 {
+		where += " AND l.status IN ?"
+		args = append(args, filter.Statuses)
 	}
 
-	views := make([]store.CampaignCardView, 0, len(rows))
+	var total int64
+	if err := s.db.WithContext(ctx).Raw(
+		"SELECT count(*) FROM campaign_card_latest l JOIN cards c ON c.id = l.card_id WHERE "+where, args...,
+	).Scan(&total).Error; err != nil {
+		return nil, 0, fmt.Errorf("count campaign cards: %w", err)
+	}
+
+	var rows []campaignCardRow
+	q := `
+		SELECT l.card_id, c.iccid, c.imsi, c.msisdn, l.status, l.current_step, l.retry_count,
+		       l.last_msg_id, COALESCE(l.last_error, '') AS last_error, l.updated_at, COALESCE(l.por, m.por) AS por
+		FROM campaign_card_latest l
+		JOIN cards c ON c.id = l.card_id
+		LEFT JOIN LATERAL (
+			SELECT mh.por FROM message_history mh WHERE mh.id = l.last_msg_id LIMIT 1
+		) m ON l.last_msg_id IS NOT NULL
+		WHERE ` + where + `
+		ORDER BY c.iccid
+		LIMIT ? OFFSET ?`
+	args = append(args, filter.PageSize, (filter.Page-1)*filter.PageSize)
+	if err := s.db.WithContext(ctx).Raw(q, args...).Scan(&rows).Error; err != nil {
+		return nil, 0, fmt.Errorf("list campaign cards: %w", err)
+	}
+
+	out := make([]store.CampaignCardView, 0, len(rows))
 	for _, r := range rows {
-		var lastMsgID string
-		if r.LastMsgID != nil {
-			lastMsgID = r.LastMsgID.String()
-		}
-		views = append(views, store.CampaignCardView{
-			CardID:      r.CardID.String(),
+		v := store.CampaignCardView{
+			CardID:      r.CardID,
+			ICCID:       r.ICCID,
+			IMSI:        r.IMSI,
+			MSISDN:      r.MSISDN,
 			Status:      r.Status,
 			CurrentStep: r.CurrentStep,
 			RetryCount:  r.RetryCount,
-			LastMsgID:   lastMsgID,
+			LastMsgID:   r.LastMsgID,
 			LastError:   r.LastError,
 			UpdatedAt:   r.UpdatedAt,
-		})
+		}
+		if len(r.PoR) > 0 {
+			v.PoR = json.RawMessage(r.PoR)
+		}
+		out = append(out, v)
 	}
-	return views, nil
+	return out, total, nil
 }
 
-// ListFailedCardIDs returns IDs of all cards whose latest state is 'failed'.
-func (s *QueryStore) ListFailedCardIDs(ctx context.Context, campaignID uuid.UUID) ([]uuid.UUID, error) {
-	var cardIDs []uuid.UUID
-	if err := s.db.WithContext(ctx).Raw(`
-		SELECT card_id FROM (
-			SELECT DISTINCT ON (card_id) card_id, status
-			FROM card_execution_states
-			WHERE campaign_id = ?
-			ORDER BY card_id, transition_seq DESC
-		) latest WHERE status = 'failed'`, campaignID).Pluck("card_id", &cardIDs).Error; err != nil {
-		return nil, fmt.Errorf("list failed card IDs: %w", err)
+// ListCardStates returns the latest state of the cards of a campaign whose
+// persisted status is one of statuses.
+func (s *QueryStore) ListCardStates(ctx context.Context, tx *gorm.DB, campaignID uuid.UUID, statuses []string) ([]store.CardStateView, error) {
+	var rows []struct {
+		CardID      uuid.UUID `gorm:"column:card_id"`
+		Status      string    `gorm:"column:status"`
+		CurrentStep int       `gorm:"column:current_step"`
+		RetryCount  int       `gorm:"column:retry_count"`
 	}
-	return cardIDs, nil
+	if err := s.conn(ctx, tx).Raw(`
+		SELECT card_id, status, current_step, retry_count
+		FROM campaign_card_latest
+		WHERE campaign_id = ? AND status IN ?
+		ORDER BY card_id`, campaignID, statuses).Scan(&rows).Error; err != nil {
+		return nil, fmt.Errorf("list card states: %w", err)
+	}
+	out := make([]store.CardStateView, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, store.CardStateView{CardID: r.CardID, Status: r.Status, CurrentStep: r.CurrentStep, RetryCount: r.RetryCount})
+	}
+	return out, nil
 }
 
-// ResetFailedCards appends new 'pending' rows for failed cards and updates campaign_stats.
-func (s *QueryStore) ResetFailedCards(ctx context.Context, campaignID uuid.UUID, cardIDs []uuid.UUID, step int, updatedAt time.Time) error {
-	if len(cardIDs) == 0 {
-		return nil
-	}
-	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		// Append-only: INSERT a new row with status='pending' and transition_seq+1
-		// for each card whose latest state is 'failed'.
-		result := tx.Exec(`
-			INSERT INTO card_execution_states
-				(card_id, campaign_id, status, current_step, retry_count, last_error, transition_seq, updated_at)
-			SELECT card_id, campaign_id, 'pending', ?, 0, '', transition_seq + 1, ?
-			FROM (
-				SELECT DISTINCT ON (card_id) card_id, campaign_id, transition_seq
-				FROM card_execution_states
-				WHERE campaign_id = ? AND card_id IN ?
-				ORDER BY card_id, transition_seq DESC
-			) latest`,
-			step, updatedAt, campaignID, cardIDs,
-		)
-		if result.Error != nil {
-			return fmt.Errorf("reset card states: %w", result.Error)
-		}
-		resetCount := result.RowsAffected
-		if resetCount == 0 {
-			return nil
-		}
-		// Adjust campaign_stats: failed -= N, pending += N
-		if err := tx.Exec(
-			`UPDATE campaign_stats SET failed = failed - ?, pending = pending + ? WHERE campaign_id = ?`,
-			resetCount, resetCount, campaignID,
-		).Error; err != nil {
-			return fmt.Errorf("update campaign stats for reset: %w", err)
-		}
-		return nil
-	})
-}
-
-// InitializeCampaign batch-inserts card_execution_states rows and creates a campaign_stats row.
-func (s *QueryStore) InitializeCampaign(ctx context.Context, campaignID uuid.UUID, cardIDs []uuid.UUID, initialStep int, updatedAt time.Time) error {
-	if len(cardIDs) == 0 {
-		return nil
-	}
-	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		const batchSize = 500
-		for i := 0; i < len(cardIDs); i += batchSize {
-			end := i + batchSize
-			if end > len(cardIDs) {
-				end = len(cardIDs)
+// InitializeCampaign appends the first state row (pending, transition_seq 0,
+// current_step = initialStep) for each card. Existing rows are left alone, so
+// it is idempotent.
+func (s *QueryStore) InitializeCampaign(ctx context.Context, tx *gorm.DB, campaignID uuid.UUID, cardIDs []uuid.UUID, initialStep int, updatedAt time.Time) error {
+	const batchSize = 500
+	conn := s.conn(ctx, tx)
+	for i := 0; i < len(cardIDs); i += batchSize {
+		chunk := cardIDs[i:min(i+batchSize, len(cardIDs))]
+		var values strings.Builder
+		args := make([]any, 0, len(chunk)*4)
+		for j, cardID := range chunk {
+			if j > 0 {
+				values.WriteString(",")
 			}
-			// Append-only: INSERT initial pending rows with transition_seq=0.
-		// ON CONFLICT DO NOTHING handles duplicate inserts safely (e.g. retry after crash).
-			chunk := cardIDs[i:end]
-			valueSQL := strings.Builder{}
-			args := make([]interface{}, 0, len(chunk)*6)
-			for j, cardID := range chunk {
-				if j > 0 {
-					valueSQL.WriteString(",")
-				}
-				valueSQL.WriteString("(?,?,?,?,?,?)")
-				args = append(args, cardID, campaignID, "pending", initialStep, 0, updatedAt)
-			}
-			if err := tx.Exec(
-				"INSERT INTO card_execution_states (card_id, campaign_id, status, current_step, transition_seq, updated_at) VALUES "+
-					valueSQL.String()+" ON CONFLICT (card_id, campaign_id, transition_seq) DO NOTHING",
-				args...,
-			).Error; err != nil {
-				return fmt.Errorf("batch insert card execution states: %w", err)
-			}
+			values.WriteString("(?,?,'pending',?,0,0,?)")
+			args = append(args, cardID, campaignID, initialStep, updatedAt)
 		}
-		// Upsert campaign_stats: count actual pending rows to stay idempotent on retry.
-		if err := tx.Exec(`
-			INSERT INTO campaign_stats (campaign_id, total, pending)
-			SELECT ?, COUNT(*), COUNT(*)
-			FROM card_execution_states
-			WHERE campaign_id = ? AND transition_seq = 0
-			ON CONFLICT (campaign_id) DO UPDATE SET
-				total = EXCLUDED.total,
-				pending = EXCLUDED.pending`,
-			campaignID, campaignID,
+		if err := conn.Exec(
+			"INSERT INTO card_execution_states (card_id, campaign_id, status, current_step, retry_count, transition_seq, updated_at) VALUES "+
+				values.String()+" ON CONFLICT (card_id, campaign_id, transition_seq) DO NOTHING",
+			args...,
 		).Error; err != nil {
-			return fmt.Errorf("upsert campaign stats: %w", err)
+			return fmt.Errorf("insert initial card states: %w", err)
 		}
-		return nil
-	})
+	}
+	return nil
 }
 
-// AbortCampaign appends 'skipped' rows for all non-terminal cards and updates campaign_stats.
-// Returns the number of cards that were skipped.
-func (s *QueryStore) AbortCampaign(ctx context.Context, campaignID uuid.UUID, updatedAt time.Time) (int, error) {
-	var skipped int64
-	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		// Append-only: INSERT new rows with status='skipped' for non-terminal cards.
-		result := tx.Exec(`
-			INSERT INTO card_execution_states
-				(card_id, campaign_id, status, current_step, retry_count, transition_seq, updated_at)
-			SELECT card_id, campaign_id, 'skipped', current_step, retry_count, transition_seq + 1, ?
-			FROM (
-				SELECT DISTINCT ON (card_id) card_id, campaign_id, current_step, retry_count, transition_seq, status
-				FROM card_execution_states
-				WHERE campaign_id = ?
-				ORDER BY card_id, transition_seq DESC
-			) latest
-			WHERE status NOT IN ('completed', 'failed', 'skipped')`,
-			updatedAt, campaignID,
-		)
-		if result.Error != nil {
-			return fmt.Errorf("abort card states: %w", result.Error)
-		}
-		skipped = result.RowsAffected
-		if skipped == 0 {
-			return nil
-		}
-		// Set pending=0, in_progress=0, skipped += skipped count.
-		if err := tx.Exec(
-			`UPDATE campaign_stats SET skipped = skipped + pending + in_progress, pending = 0, in_progress = 0 WHERE campaign_id = ?`,
-			campaignID,
-		).Error; err != nil {
-			return fmt.Errorf("update campaign stats for abort: %w", err)
-		}
-		return nil
-	})
-	return int(skipped), err
+// AbortCampaign appends a skipped row (last_error "aborted") for every card
+// that is not completed, failed or skipped, and releases the campaign's card
+// leases. It returns the number of skipped cards.
+func (s *QueryStore) AbortCampaign(ctx context.Context, tx *gorm.DB, campaignID uuid.UUID, updatedAt time.Time) (int, error) {
+	conn := s.conn(ctx, tx)
+	res := conn.Exec(`
+		INSERT INTO card_execution_states
+			(card_id, campaign_id, status, current_step, retry_count, last_msg_id, last_smpp_id, last_error, transition_seq, updated_at)
+		SELECT card_id, campaign_id, 'skipped', current_step, retry_count, last_msg_id, last_smpp_id, 'aborted', transition_seq + 1, ?
+		FROM campaign_card_latest
+		WHERE campaign_id = ? AND status NOT IN ('completed', 'failed', 'skipped')`,
+		updatedAt, campaignID)
+	if res.Error != nil {
+		return 0, fmt.Errorf("skip card states: %w", res.Error)
+	}
+	if err := conn.Exec("DELETE FROM card_leases WHERE campaign_id = ?", campaignID).Error; err != nil {
+		return 0, fmt.Errorf("release card leases: %w", err)
+	}
+	return int(res.RowsAffected), nil
 }
 
-// ---------- Message queries (message_history TimescaleDB hypertable) ----------
+// ResetFailedCards appends a pending row (retry_count 0, no error) at step
+// for every card whose latest state is failed, and returns their IDs.
+func (s *QueryStore) ResetFailedCards(ctx context.Context, tx *gorm.DB, campaignID uuid.UUID, step int, updatedAt time.Time) ([]uuid.UUID, error) {
+	var rows []struct {
+		CardID uuid.UUID `gorm:"column:card_id"`
+	}
+	if err := s.conn(ctx, tx).Raw(`
+		INSERT INTO card_execution_states
+			(card_id, campaign_id, status, current_step, retry_count, last_msg_id, last_smpp_id, last_error, transition_seq, updated_at)
+		SELECT card_id, campaign_id, 'pending', ?, 0, NULL, '', '', transition_seq + 1, ?
+		FROM campaign_card_latest
+		WHERE campaign_id = ? AND status = 'failed'
+		RETURNING card_id`, step, updatedAt, campaignID).Scan(&rows).Error; err != nil {
+		return nil, fmt.Errorf("reset failed cards: %w", err)
+	}
+	ids := make([]uuid.UUID, 0, len(rows))
+	for _, r := range rows {
+		ids = append(ids, r.CardID)
+	}
+	return ids, nil
+}
 
-// messageHistoryRow is an internal scan target for message_history queries.
-type messageHistoryRow struct {
+// GetCardState reads the latest execution state of a card in any campaign.
+func (s *QueryStore) GetCardState(ctx context.Context, cardID uuid.UUID) (*store.CardStateRecord, error) {
+	var rows []db.CardExecutionState
+	if err := s.db.WithContext(ctx).
+		Where("card_id = ?", cardID).
+		Order("updated_at DESC, transition_seq DESC").
+		Limit(1).
+		Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("get card state: %w", err)
+	}
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	row := rows[0]
+	return &store.CardStateRecord{
+		CardID:            row.CardID,
+		CampaignID:        &row.CampaignID,
+		Status:            row.Status,
+		CurrentStep:       row.CurrentStep,
+		RetryCount:        row.RetryCount,
+		LastMsgID:         row.LastMsgID,
+		LastSMPPMessageID: row.LastSMPPID,
+		LastErrorText:     row.LastError,
+		UpdatedAt:         row.UpdatedAt,
+	}, nil
+}
+
+// ---------- Message queries (message_history hypertable) ----------
+
+type messageRow struct {
 	ID             uuid.UUID  `gorm:"column:id"`
 	CampaignID     *uuid.UUID `gorm:"column:campaign_id"`
 	CardID         uuid.UUID  `gorm:"column:card_id"`
+	MSISDN         string     `gorm:"column:msisdn"`
+	ICCID          string     `gorm:"column:iccid"`
 	Direction      string     `gorm:"column:direction"`
 	Status         string     `gorm:"column:status"`
 	SMPPMessageID  *string    `gorm:"column:smpp_message_id"`
 	DLRStatus      *string    `gorm:"column:dlr_status"`
 	CounterHex     *string    `gorm:"column:counter_hex"`
-	PORStatusCode  *int16     `gorm:"column:por_status_code"`
 	RawPayload     []byte     `gorm:"column:raw_payload"`
 	SecuredPayload []byte     `gorm:"column:secured_payload"`
-	PORData        []byte     `gorm:"column:por_data"`
+	DeliverReport  []byte     `gorm:"column:deliver_report"`
+	ErrorCode      *string    `gorm:"column:error_code"`
+	MTID           *uuid.UUID `gorm:"column:mt_id"`
+	MOID           *uuid.UUID `gorm:"column:mo_id"`
+	Transport      *string    `gorm:"column:transport"`
+	PoR            []byte     `gorm:"column:por"`
 	CreatedAt      time.Time  `gorm:"column:created_at"`
 	UpdatedAt      time.Time  `gorm:"column:updated_at"`
 }
 
-func (messageHistoryRow) TableName() string { return "message_history" }
+const messageSelect = `
+	SELECT m.id, m.campaign_id, m.card_id, COALESCE(m.msisdn, c.msisdn, '') AS msisdn,
+	       COALESCE(c.iccid, '') AS iccid, m.direction, m.status, m.smpp_message_id,
+	       m.dlr_status, m.counter_hex, m.raw_payload, m.secured_payload, m.deliver_report,
+	       m.error_code, m.mt_id, m.mo_id, m.transport, m.por, m.created_at, m.updated_at
+	FROM message_history m
+	LEFT JOIN cards c ON c.id = m.card_id`
 
-func toMessageRecord(r messageHistoryRow) store.MessageRecord {
-	return store.MessageRecord{
+func (r messageRow) record() store.MessageRecord {
+	rec := store.MessageRecord{
 		ID:             r.ID,
 		CampaignID:     r.CampaignID,
 		CardID:         r.CardID,
+		MSISDN:         r.MSISDN,
+		ICCID:          r.ICCID,
 		Direction:      r.Direction,
 		Status:         r.Status,
 		SMPPMessageID:  r.SMPPMessageID,
 		DLRStatus:      r.DLRStatus,
 		CounterHex:     r.CounterHex,
-		PORStatusCode:  r.PORStatusCode,
 		RawPayload:     r.RawPayload,
 		SecuredPayload: r.SecuredPayload,
-		PORData:        r.PORData,
+		DeliverReport:  r.DeliverReport,
+		ErrorCode:      r.ErrorCode,
+		MTID:           r.MTID,
+		MOID:           r.MOID,
+		Transport:      r.Transport,
 		CreatedAt:      r.CreatedAt,
 		UpdatedAt:      r.UpdatedAt,
 	}
+	if len(r.PoR) > 0 {
+		rec.PoR = json.RawMessage(r.PoR)
+	}
+	return rec
 }
 
-// GetMessage retrieves a single message by ID.
+func records(rows []messageRow) []store.MessageRecord {
+	out := make([]store.MessageRecord, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, r.record())
+	}
+	return out
+}
+
+// GetMessage retrieves a single message by ID (nil if unknown).
 func (s *QueryStore) GetMessage(ctx context.Context, msgID uuid.UUID) (*store.MessageRecord, error) {
-	var row messageHistoryRow
-	if err := s.db.WithContext(ctx).Where("id = ?", msgID).First(&row).Error; err != nil {
-		if err == gorm.ErrRecordNotFound {
-			return nil, nil
-		}
+	var rows []messageRow
+	if err := s.db.WithContext(ctx).Raw(messageSelect+" WHERE m.id = ? LIMIT 1", msgID).Scan(&rows).Error; err != nil {
 		return nil, fmt.Errorf("get message: %w", err)
 	}
-	rec := toMessageRecord(row)
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	rec := rows[0].record()
 	return &rec, nil
 }
 
-// GetCardState reads the latest execution state for a card (highest transition_seq).
-func (s *QueryStore) GetCardState(ctx context.Context, cardID uuid.UUID) (*store.CardStateRecord, error) {
-	var row db.CardExecutionState
-	if err := s.db.WithContext(ctx).
-		Where("card_id = ?", cardID).
-		Order("transition_seq DESC").
-		First(&row).Error; err != nil {
-		if err == gorm.ErrRecordNotFound {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("get card state: %w", err)
-	}
-	state := &store.CardStateRecord{
-		CardID:      row.CardID,
-		CampaignID:  &row.CampaignID,
-		Status:      row.Status,
-		CurrentStep: row.CurrentStep,
-		RetryCount:  row.RetryCount,
-		LastSMPPMessageID: row.LastSMPPID,
-		LastErrorText:     row.LastError,
-		UpdatedAt:         row.UpdatedAt,
-	}
-	if row.LastMsgID != nil {
-		state.LastMsgID = row.LastMsgID
-	}
-	return state, nil
-}
-
-// ListCardMessages returns recent messages for a specific card.
-func (s *QueryStore) ListCardMessages(ctx context.Context, cardID uuid.UUID, limit int) ([]store.MessageRecord, error) {
-	if limit <= 0 {
-		limit = 10
-	}
-	var rows []messageHistoryRow
-	if err := s.db.WithContext(ctx).
-		Where("card_id = ?", cardID).
-		Order("created_at DESC").
-		Limit(limit).
-		Find(&rows).Error; err != nil {
-		return nil, fmt.Errorf("list card messages: %w", err)
-	}
-	out := make([]store.MessageRecord, 0, len(rows))
-	for _, r := range rows {
-		out = append(out, toMessageRecord(r))
-	}
-	return out, nil
-}
-
-// ListMessages returns paginated messages matching the given filter.
+// ListMessages returns one page of messages matching the filter, newest first.
 func (s *QueryStore) ListMessages(ctx context.Context, filter store.MessageFilter) ([]store.MessageRecord, int64, error) {
 	if filter.Page <= 0 {
 		filter.Page = 1
@@ -357,156 +366,120 @@ func (s *QueryStore) ListMessages(ctx context.Context, filter store.MessageFilte
 	if filter.PageSize <= 0 {
 		filter.PageSize = 20
 	}
-	if filter.To.IsZero() {
-		filter.To = time.Now().UTC()
-	}
-	if filter.From.IsZero() {
-		filter.From = filter.To.Add(-24 * time.Hour)
-	}
-
-	query := s.db.WithContext(ctx).Table("message_history").
-		Where("created_at >= ? AND created_at <= ?", filter.From, filter.To)
-
+	conds := []string{"TRUE"}
+	var args []any
 	if filter.CampaignID != nil {
-		query = query.Where("campaign_id = ?", *filter.CampaignID)
+		conds = append(conds, "m.campaign_id = ?")
+		args = append(args, *filter.CampaignID)
 	}
 	if filter.CardID != nil {
-		query = query.Where("card_id = ?", *filter.CardID)
+		conds = append(conds, "m.card_id = ?")
+		args = append(args, *filter.CardID)
+	}
+	if filter.MSISDN != "" {
+		conds = append(conds, "(m.msisdn = ? OR m.card_id IN (SELECT id FROM cards WHERE msisdn = ?))")
+		args = append(args, filter.MSISDN, filter.MSISDN)
 	}
 	if filter.Direction != "" {
-		query = query.Where("direction = ?", filter.Direction)
+		conds = append(conds, "m.direction = ?")
+		args = append(args, filter.Direction)
 	}
 	if filter.Status != "" {
-		query = query.Where("status = ?", filter.Status)
+		conds = append(conds, "m.status = ?")
+		args = append(args, filter.Status)
 	}
+	if !filter.From.IsZero() {
+		conds = append(conds, "m.created_at >= ?")
+		args = append(args, filter.From)
+	}
+	if !filter.To.IsZero() {
+		conds = append(conds, "m.created_at <= ?")
+		args = append(args, filter.To)
+	}
+	where := " WHERE " + strings.Join(conds, " AND ")
 
 	var total int64
-	if err := query.Count(&total).Error; err != nil {
+	if err := s.db.WithContext(ctx).Raw("SELECT count(*) FROM message_history m"+where, args...).Scan(&total).Error; err != nil {
 		return nil, 0, fmt.Errorf("count messages: %w", err)
 	}
-
-	offset := (filter.Page - 1) * filter.PageSize
-	var rows []messageHistoryRow
-	if err := query.
-		Order("created_at DESC").
-		Offset(offset).
-		Limit(filter.PageSize).
-		Find(&rows).Error; err != nil {
+	var rows []messageRow
+	pageArgs := append(append([]any{}, args...), filter.PageSize, (filter.Page-1)*filter.PageSize)
+	if err := s.db.WithContext(ctx).Raw(messageSelect+where+" ORDER BY m.created_at DESC, m.id DESC LIMIT ? OFFSET ?", pageArgs...).
+		Scan(&rows).Error; err != nil {
 		return nil, 0, fmt.Errorf("list messages: %w", err)
 	}
-
-	out := make([]store.MessageRecord, 0, len(rows))
-	for _, r := range rows {
-		out = append(out, toMessageRecord(r))
-	}
-	return out, total, nil
+	return records(rows), total, nil
 }
 
-// RecentActivity returns the most recent messages across all campaigns.
+// RecentActivity returns the most recent messages.
 func (s *QueryStore) RecentActivity(ctx context.Context, limit int) ([]store.MessageRecord, error) {
 	if limit <= 0 {
 		limit = 50
 	}
-	var rows []messageHistoryRow
-	if err := s.db.WithContext(ctx).
-		Order("created_at DESC").
-		Limit(limit).
-		Find(&rows).Error; err != nil {
+	var rows []messageRow
+	if err := s.db.WithContext(ctx).Raw(messageSelect+" ORDER BY m.created_at DESC, m.id DESC LIMIT ?", limit).Scan(&rows).Error; err != nil {
 		return nil, fmt.Errorf("recent activity: %w", err)
 	}
-	out := make([]store.MessageRecord, 0, len(rows))
-	for _, r := range rows {
-		out = append(out, toMessageRecord(r))
-	}
-	return out, nil
+	return records(rows), nil
 }
 
 // MessageMetrics returns aggregate message counts since the given time.
 func (s *QueryStore) MessageMetrics(ctx context.Context, since time.Time) (store.MessageMetrics, error) {
-	return s.messageMetrics(ctx, since, nil)
-}
-
-// CampaignMessageMetrics returns aggregate message counts for a specific campaign.
-func (s *QueryStore) CampaignMessageMetrics(ctx context.Context, campaignID uuid.UUID, since time.Time) (store.MessageMetrics, error) {
-	return s.messageMetrics(ctx, since, &campaignID)
-}
-
-func (s *QueryStore) messageMetrics(ctx context.Context, since time.Time, campaignID *uuid.UUID) (store.MessageMetrics, error) {
-	query := s.db.WithContext(ctx).Table("message_history").
-		Where("created_at >= ?", since)
-	if campaignID != nil {
-		query = query.Where("campaign_id = ?", *campaignID)
-	}
-
-	var metrics store.MessageMetrics
-	row := query.Select(`
-		COUNT(*) AS total,
-		COUNT(*) FILTER (WHERE direction = 'MT') AS mt,
-		COUNT(*) FILTER (WHERE direction = 'MO') AS mo,
-		COUNT(*) FILTER (WHERE dlr_status = 'DELIVRD' OR status = 'delivered') AS delivered,
-		COUNT(*) FILTER (WHERE dlr_status IS NOT NULL AND dlr_status != 'DELIVRD' AND dlr_status != '') AS undelivered
-	`).Row()
-	if err := row.Scan(&metrics.Total, &metrics.MT, &metrics.MO, &metrics.Delivered, &metrics.Undelivered); err != nil {
-		if err == sql.ErrNoRows {
+	var m store.MessageMetrics
+	row := s.db.WithContext(ctx).Raw(`
+		SELECT count(*),
+		       count(*) FILTER (WHERE direction = 'MT'),
+		       count(*) FILTER (WHERE direction = 'MO'),
+		       count(*) FILTER (WHERE dlr_status = 'DELIVRD' OR status = 'delivered'),
+		       count(*) FILTER (WHERE dlr_status IS NOT NULL AND dlr_status NOT IN ('', 'DELIVRD'))
+		FROM message_history WHERE created_at >= ?`, since).Row()
+	if err := row.Scan(&m.Total, &m.MT, &m.MO, &m.Delivered, &m.Undelivered); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
 			return store.MessageMetrics{}, nil
 		}
 		return store.MessageMetrics{}, fmt.Errorf("message metrics: %w", err)
 	}
-	return metrics, nil
+	return m, nil
 }
 
-// Throughput returns hourly throughput points since the given time.
-func (s *QueryStore) Throughput(ctx context.Context, since time.Time) ([]store.ThroughputPoint, error) {
-	return s.throughput(ctx, since, nil, "1 hour")
-}
-
-// CampaignThroughput returns hourly throughput for a specific campaign.
+// CampaignThroughput returns hourly MT/delivered/failed counts of a campaign.
 func (s *QueryStore) CampaignThroughput(ctx context.Context, campaignID uuid.UUID, since time.Time) ([]store.ThroughputPoint, error) {
 	return s.throughput(ctx, since, &campaignID, "1 hour")
 }
 
-// MinuteThroughput returns per-minute average TPS for the last hour.
+// MinuteThroughput returns per-minute average rates per second for the last hour.
 func (s *QueryStore) MinuteThroughput(ctx context.Context) ([]store.ThroughputPoint, error) {
-	since := time.Now().UTC().Add(-1 * time.Hour)
-	points, err := s.throughput(ctx, since, nil, "1 minute")
+	points, err := s.throughput(ctx, time.Now().UTC().Add(-time.Hour), nil, "1 minute")
 	if err != nil {
 		return nil, err
 	}
-	// Convert counts to per-second rates (divide by 60).
 	for i := range points {
-		points[i].Sent /= 60.0
-		points[i].Delivered /= 60.0
-		points[i].Failed /= 60.0
+		points[i].Sent /= 60
+		points[i].Delivered /= 60
+		points[i].Failed /= 60
 	}
 	return points, nil
 }
 
 func (s *QueryStore) throughput(ctx context.Context, since time.Time, campaignID *uuid.UUID, bucket string) ([]store.ThroughputPoint, error) {
-	query := fmt.Sprintf(`
-		SELECT
-			time_bucket('%s', created_at) AS bucket,
-			COUNT(*) FILTER (WHERE direction = 'MT') AS sent,
-			COUNT(*) FILTER (WHERE dlr_status = 'DELIVRD' OR status = 'delivered') AS delivered,
-			COUNT(*) FILTER (WHERE dlr_status IS NOT NULL AND dlr_status != 'DELIVRD' AND dlr_status != '') AS failed
-		FROM message_history
-		WHERE created_at >= @since
-	`, bucket)
-	args := map[string]interface{}{"since": since}
-
+	q := `
+		SELECT time_bucket(?::interval, created_at) AS bucket,
+		       count(*) FILTER (WHERE direction = 'MT'),
+		       count(*) FILTER (WHERE dlr_status = 'DELIVRD' OR status = 'delivered'),
+		       count(*) FILTER (WHERE dlr_status IS NOT NULL AND dlr_status NOT IN ('', 'DELIVRD'))
+		FROM message_history WHERE created_at >= ?`
+	args := []any{bucket, since}
 	if campaignID != nil {
-		query += " AND campaign_id = @campaign_id"
-		args["campaign_id"] = *campaignID
+		q += " AND campaign_id = ?"
+		args = append(args, *campaignID)
 	}
-
-	query += fmt.Sprintf(" GROUP BY time_bucket('%s', created_at) ORDER BY bucket ASC", bucket)
-
-	rows, err := s.db.WithContext(ctx).Raw(query, args).Rows()
+	q += " GROUP BY bucket ORDER BY bucket"
+	rows, err := s.db.WithContext(ctx).Raw(q, args...).Rows()
 	if err != nil {
 		return nil, fmt.Errorf("throughput query: %w", err)
 	}
 	defer rows.Close()
-
-	var points []store.ThroughputPoint
+	points := []store.ThroughputPoint{}
 	for rows.Next() {
 		var p store.ThroughputPoint
 		if err := rows.Scan(&p.Timestamp, &p.Sent, &p.Delivered, &p.Failed); err != nil {
@@ -514,117 +487,56 @@ func (s *QueryStore) throughput(ctx context.Context, since time.Time, campaignID
 		}
 		points = append(points, p)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("throughput rows: %w", err)
-	}
-	return points, nil
+	return points, rows.Err()
 }
 
-// ErrorSummary returns error counts grouped by status, DLR status, and POR status.
-func (s *QueryStore) ErrorSummary(ctx context.Context, since time.Time) ([]store.ErrorCount, []store.ErrorCount, []store.ErrorCount, error) {
-	return s.errorSummary(ctx, since, nil)
-}
-
-// CampaignErrorSummary returns error counts for a specific campaign.
-func (s *QueryStore) CampaignErrorSummary(ctx context.Context, campaignID uuid.UUID, since time.Time) ([]store.ErrorCount, []store.ErrorCount, []store.ErrorCount, error) {
-	return s.errorSummary(ctx, since, &campaignID)
-}
-
-func (s *QueryStore) errorSummary(ctx context.Context, since time.Time, campaignID *uuid.UUID) ([]store.ErrorCount, []store.ErrorCount, []store.ErrorCount, error) {
-	baseWhere := "created_at >= ?"
-	baseArgs := []interface{}{since}
+// ErrorSummary groups message errors since the given time (optionally of one
+// campaign) and lists the campaigns with the most failed cards.
+func (s *QueryStore) ErrorSummary(ctx context.Context, since time.Time, campaignID *uuid.UUID) (store.ErrorSummary, error) {
+	where := "created_at >= ?"
+	args := []any{since}
 	if campaignID != nil {
-		baseWhere += " AND campaign_id = ?"
-		baseArgs = append(baseArgs, *campaignID)
+		where += " AND campaign_id = ?"
+		args = append(args, *campaignID)
+	}
+	var out store.ErrorSummary
+	var err error
+	if out.StatusErrors, err = s.errorCounts(ctx,
+		"COALESCE(NULLIF(error_code, ''), status)", where+" AND status = 'failed'", args); err != nil {
+		return out, fmt.Errorf("status error summary: %w", err)
+	}
+	if out.DLRErrors, err = s.errorCounts(ctx,
+		"dlr_status", where+" AND dlr_status IS NOT NULL AND dlr_status NOT IN ('', 'DELIVRD')", args); err != nil {
+		return out, fmt.Errorf("DLR error summary: %w", err)
+	}
+	if out.PoRErrors, err = s.errorCounts(ctx,
+		"COALESCE(por->>'status_text', por->>'status_code')",
+		where+" AND por IS NOT NULL AND COALESCE((por->>'status_code')::int, 0) <> 0", args); err != nil {
+		return out, fmt.Errorf("PoR error summary: %w", err)
 	}
 
-	// Status errors.
-	statusErrors, err := s.groupedErrorCounts(ctx, "status", baseWhere, baseArgs,
-		"status NOT IN ('created', 'delivered', 'submitted')")
-	if err != nil {
-		return nil, nil, nil, fmt.Errorf("status error summary: %w", err)
+	cq := `
+		SELECT s.campaign_id, c.name AS campaign_name, s.failed AS failed_count
+		FROM campaign_stats s JOIN campaigns c ON c.id = s.campaign_id
+		WHERE s.failed > 0`
+	var cargs []any
+	if campaignID != nil {
+		cq += " AND s.campaign_id = ?"
+		cargs = append(cargs, *campaignID)
 	}
-
-	// DLR status errors.
-	dlrErrors, err := s.groupedErrorCounts(ctx, "dlr_status", baseWhere, baseArgs,
-		"dlr_status IS NOT NULL AND dlr_status != '' AND dlr_status != 'DELIVRD'")
-	if err != nil {
-		return nil, nil, nil, fmt.Errorf("DLR error summary: %w", err)
+	cq += " ORDER BY s.failed DESC, c.name LIMIT 20"
+	out.CampaignErrors = []store.CampaignErrorCount{}
+	if err := s.db.WithContext(ctx).Raw(cq, cargs...).Scan(&out.CampaignErrors).Error; err != nil {
+		return out, fmt.Errorf("campaign error summary: %w", err)
 	}
-
-	// POR status errors.
-	porErrors, err := s.groupedPORErrorCounts(ctx, baseWhere, baseArgs)
-	if err != nil {
-		return nil, nil, nil, fmt.Errorf("POR error summary: %w", err)
-	}
-
-	return statusErrors, dlrErrors, porErrors, nil
+	return out, nil
 }
 
-func (s *QueryStore) groupedErrorCounts(ctx context.Context, column, baseWhere string, baseArgs []interface{}, extraWhere string) ([]store.ErrorCount, error) {
-	query := fmt.Sprintf(
-		`SELECT %s AS key, COUNT(*) AS count FROM message_history WHERE %s AND %s GROUP BY %s ORDER BY count DESC`,
-		column, baseWhere, extraWhere, column,
-	)
-	rows, err := s.db.WithContext(ctx).Raw(query, baseArgs...).Rows()
-	if err != nil {
+func (s *QueryStore) errorCounts(ctx context.Context, keyExpr, where string, args []any) ([]store.ErrorCount, error) {
+	out := []store.ErrorCount{}
+	q := fmt.Sprintf(`SELECT %s AS key, count(*) AS count FROM message_history WHERE %s GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 50`, keyExpr, where)
+	if err := s.db.WithContext(ctx).Raw(q, args...).Scan(&out).Error; err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-
-	var out []store.ErrorCount
-	for rows.Next() {
-		var ec store.ErrorCount
-		if err := rows.Scan(&ec.Key, &ec.Count); err != nil {
-			return nil, err
-		}
-		out = append(out, ec)
-	}
-	return out, rows.Err()
+	return out, nil
 }
-
-func (s *QueryStore) groupedPORErrorCounts(ctx context.Context, baseWhere string, baseArgs []interface{}) ([]store.ErrorCount, error) {
-	query := fmt.Sprintf(
-		`SELECT por_status_code::text AS key, COUNT(*) AS count FROM message_history WHERE %s AND por_status_code IS NOT NULL AND por_status_code != 0 GROUP BY por_status_code ORDER BY count DESC`,
-		baseWhere,
-	)
-	rows, err := s.db.WithContext(ctx).Raw(query, baseArgs...).Rows()
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var out []store.ErrorCount
-	for rows.Next() {
-		var ec store.ErrorCount
-		if err := rows.Scan(&ec.Key, &ec.Count); err != nil {
-			return nil, err
-		}
-		out = append(out, ec)
-	}
-	return out, rows.Err()
-}
-
-// Compile-time interface check.
-var _ interface {
-	CampaignStats(context.Context, uuid.UUID) (store.CampaignStats, error)
-	CampaignStatsBatch(context.Context, []uuid.UUID) (map[uuid.UUID]store.CampaignStats, error)
-	ListCampaignCards(context.Context, uuid.UUID, string) ([]store.CampaignCardView, error)
-	ListFailedCardIDs(context.Context, uuid.UUID) ([]uuid.UUID, error)
-	ResetFailedCards(context.Context, uuid.UUID, []uuid.UUID, int, time.Time) error
-	InitializeCampaign(context.Context, uuid.UUID, []uuid.UUID, int, time.Time) error
-	AbortCampaign(context.Context, uuid.UUID, time.Time) (int, error)
-	GetMessage(context.Context, uuid.UUID) (*store.MessageRecord, error)
-	GetCardState(context.Context, uuid.UUID) (*store.CardStateRecord, error)
-	ListCardMessages(context.Context, uuid.UUID, int) ([]store.MessageRecord, error)
-	ListMessages(context.Context, store.MessageFilter) ([]store.MessageRecord, int64, error)
-	RecentActivity(context.Context, int) ([]store.MessageRecord, error)
-	MessageMetrics(context.Context, time.Time) (store.MessageMetrics, error)
-	CampaignMessageMetrics(context.Context, uuid.UUID, time.Time) (store.MessageMetrics, error)
-	Throughput(context.Context, time.Time) ([]store.ThroughputPoint, error)
-	CampaignThroughput(context.Context, uuid.UUID, time.Time) ([]store.ThroughputPoint, error)
-	MinuteThroughput(context.Context) ([]store.ThroughputPoint, error)
-	ErrorSummary(context.Context, time.Time) ([]store.ErrorCount, []store.ErrorCount, []store.ErrorCount, error)
-	CampaignErrorSummary(context.Context, uuid.UUID, time.Time) ([]store.ErrorCount, []store.ErrorCount, []store.ErrorCount, error)
-} = (*QueryStore)(nil)
-

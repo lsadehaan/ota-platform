@@ -1,187 +1,82 @@
 "use client"
 
 import React from "react"
+import Link from "next/link"
 import { useQuery } from "@tanstack/react-query"
-import { dashboardAPI } from "@/lib/api"
-import { KPICard } from "@/components/kpi-cards/kpi-card"
-import { ActivityFeed } from "@/components/live-feed/activity-feed"
+import { Plus } from "lucide-react"
+import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts"
+import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
-import { Skeleton } from "@/components/ui/skeleton"
-import {
-  CreditCard,
-  Rocket,
-  MessageSquare,
-  CalendarDays,
-  CheckCircle,
-  XCircle,
-} from "lucide-react"
-import {
-  BarChart,
-  Bar,
-  XAxis,
-  YAxis,
-  CartesianGrid,
-  Tooltip,
-  ResponsiveContainer,
-  Legend,
-} from "recharts"
-import type { DashboardKPIs, SMSThroughputPoint } from "@/lib/types"
+import { Progress } from "@/components/ui/progress"
+import { ErrorBox, Loading, Notice, PageHeader, StatusPill } from "@/components/common"
+import { campaignsAPI, dashboardAPI } from "@/lib/api"
+import { useAuth } from "@/lib/auth"
+import { CAMPAIGN_STATUS_LABEL, campaignTone, formatClock, formatDateTime, isCampaignActive } from "@/lib/format"
 
-function KPISection() {
-  const { data: kpis, isLoading } = useQuery<DashboardKPIs>({
-    queryKey: ["dashboard", "kpis"],
-    queryFn: dashboardAPI.getKPIs,
-    refetchInterval: 30000,
-  })
-
-  if (isLoading) {
-    return (
-      <div className="grid gap-4 grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
-        {Array.from({ length: 6 }).map((_, i) => (
-          <Card key={i}>
-            <CardContent className="p-6">
-              <Skeleton className="h-4 w-24 mb-2" />
-              <Skeleton className="h-8 w-16" />
-            </CardContent>
-          </Card>
-        ))}
-      </div>
-    )
-  }
-
-  const deliveryRate = kpis?.success_rate ?? 0
-  const messagesToday = kpis?.messages_today ?? 0
-  const totalCards = kpis?.total_cards ?? 0
-  const activeCampaigns = kpis?.active_campaigns ?? 0
-
-  const campaignsByStatus = kpis?.campaigns_by_status ?? {}
-  const failedCampaigns = campaignsByStatus["failed"] ?? 0
-  const messagesThisWeek = messagesToday * 7
-
+function Kpi({ label, value, help }: { label: string; value: React.ReactNode; help: string }) {
   return (
-    <div className="grid gap-4 grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
-      <KPICard
-        title="Total Cards"
-        value={totalCards.toLocaleString()}
-        description="Registered SIM cards"
-        icon={<CreditCard className="h-5 w-5" />}
-      />
-      <KPICard
-        title="Active Campaigns"
-        value={activeCampaigns}
-        description="Currently running"
-        icon={<Rocket className="h-5 w-5" />}
-      />
-      <KPICard
-        title="SMS Today"
-        value={messagesToday.toLocaleString()}
-        description="Messages sent today"
-        icon={<MessageSquare className="h-5 w-5" />}
-      />
-      <KPICard
-        title="SMS This Week"
-        value={messagesThisWeek.toLocaleString()}
-        description="Messages this week"
-        icon={<CalendarDays className="h-5 w-5" />}
-      />
-      <KPICard
-        title="Delivery Rate"
-        value={`${deliveryRate.toFixed(1)}%`}
-        description="Successful deliveries"
-        icon={<CheckCircle className="h-5 w-5" />}
-        trend={
-          deliveryRate >= 95
-            ? { value: deliveryRate - 95, positive: true }
-            : deliveryRate > 0
-            ? { value: 95 - deliveryRate, positive: false }
-            : undefined
-        }
-      />
-      <KPICard
-        title="Failed Campaigns"
-        value={failedCampaigns}
-        description="Need attention"
-        icon={<XCircle className="h-5 w-5" />}
+    <Card>
+      <CardContent className="p-5">
+        <p className="text-sm text-muted-foreground">{label}</p>
+        <p className="mt-1 text-2xl font-semibold tabular-nums">{value}</p>
+        <p className="mt-1 text-xs text-muted-foreground">{help}</p>
+      </CardContent>
+    </Card>
+  )
+}
+
+function Kpis() {
+  const q = useQuery({ queryKey: ["dashboard", "kpis"], queryFn: dashboardAPI.kpis, refetchInterval: 10_000 })
+  if (q.isLoading) return <Loading />
+  if (q.error) return <ErrorBox error={q.error} />
+  const k = q.data!
+  return (
+    <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+      <Kpi label="Cards" value={k.total_cards.toLocaleString()} help="Registered SIM cards" />
+      <Kpi label="Running campaigns" value={k.active_campaigns} help={`${k.total_campaigns} campaigns in total`} />
+      <Kpi label="SMS to cards today" value={k.messages_today.toLocaleString()} help="Since midnight UTC" />
+      <Kpi
+        label="Delivered"
+        value={k.mt_messages > 0 ? `${k.success_rate.toFixed(1)}%` : "—"}
+        help={`${k.delivered_messages.toLocaleString()} of ${k.mt_messages.toLocaleString()} SMS in the last 24 hours`}
       />
     </div>
   )
 }
 
-function SMSThroughputChart() {
-  const { data: throughput, isLoading } = useQuery<SMSThroughputPoint[]>({
-    queryKey: ["dashboard", "sms-throughput"],
-    queryFn: dashboardAPI.getSMSThroughput,
-    refetchInterval: 15000,
-  })
-
-  const chartData = (throughput || []).map((point) => ({
-    time: new Date(point.timestamp).toLocaleTimeString("en-US", {
-      hour: "2-digit",
-      minute: "2-digit",
-      hour12: false,
-    }),
-    sent: Math.round(point.sent * 100) / 100,
-    delivered: Math.round(point.delivered * 100) / 100,
-    failed: Math.round(point.failed * 100) / 100,
+function Throughput() {
+  const q = useQuery({ queryKey: ["dashboard", "throughput"], queryFn: dashboardAPI.throughput, refetchInterval: 15_000 })
+  const data = (q.data ?? []).map((p) => ({
+    time: formatClock(p.timestamp).slice(0, 5),
+    sent: Math.round(p.sent * 100) / 100,
+    delivered: Math.round(p.delivered * 100) / 100,
+    failed: Math.round(p.failed * 100) / 100,
   }))
-
   return (
-    <Card className="col-span-2">
+    <Card>
       <CardHeader>
-        <CardTitle className="text-base">SMS Throughput — avg msg/s (Last Hour)</CardTitle>
+        <CardTitle className="text-base">SMS per second, last hour</CardTitle>
       </CardHeader>
       <CardContent>
-        {isLoading ? (
-          <Skeleton className="h-[300px] w-full" />
-        ) : chartData.length === 0 ? (
-          <div className="flex h-[300px] items-center justify-center text-sm text-muted-foreground">
-            No throughput data available
-          </div>
+        {q.isLoading ? (
+          <Loading />
+        ) : q.error ? (
+          <ErrorBox error={q.error} />
+        ) : data.length === 0 ? (
+          <p className="flex h-[260px] items-center justify-center text-sm text-muted-foreground">No SMS in the last hour.</p>
         ) : (
-          <ResponsiveContainer width="100%" height={300}>
-            <BarChart data={chartData}>
+          <ResponsiveContainer width="100%" height={260}>
+            <BarChart data={data}>
               <CartesianGrid strokeDasharray="3 3" className="stroke-muted" />
-              <XAxis
-                dataKey="time"
-                tick={{ fontSize: 11 }}
-                tickLine={false}
-                axisLine={false}
-                interval="preserveStartEnd"
-              />
-              <YAxis
-                tick={{ fontSize: 11 }}
-                tickLine={false}
-                axisLine={false}
-                label={{ value: "msg/s", angle: -90, position: "insideLeft", style: { fontSize: 11 } }}
-              />
+              <XAxis dataKey="time" tick={{ fontSize: 11 }} tickLine={false} axisLine={false} interval="preserveStartEnd" />
+              <YAxis tick={{ fontSize: 11 }} tickLine={false} axisLine={false} />
               <Tooltip
-                contentStyle={{
-                  backgroundColor: "hsl(var(--card))",
-                  border: "1px solid hsl(var(--border))",
-                  borderRadius: "var(--radius)",
-                  fontSize: 12,
-                }}
-                formatter={(value: number) => [`${value.toFixed(2)} msg/s`]}
+                contentStyle={{ backgroundColor: "hsl(var(--card))", border: "1px solid hsl(var(--border))", borderRadius: "var(--radius)", fontSize: 12 }}
               />
               <Legend />
-              <Bar
-                dataKey="sent"
-                fill="hsl(221.2, 83.2%, 53.3%)"
-                radius={[2, 2, 0, 0]}
-                name="Sent"
-              />
-              <Bar
-                dataKey="delivered"
-                fill="hsl(142, 71%, 45%)"
-                radius={[2, 2, 0, 0]}
-                name="Delivered"
-              />
-              <Bar
-                dataKey="failed"
-                fill="hsl(0, 84.2%, 60.2%)"
-                radius={[2, 2, 0, 0]}
-                name="Failed"
-              />
+              <Bar dataKey="sent" fill="hsl(221.2, 83.2%, 53.3%)" name="Sent" />
+              <Bar dataKey="delivered" fill="hsl(142, 71%, 45%)" name="Delivered" />
+              <Bar dataKey="failed" fill="hsl(0, 84.2%, 60.2%)" name="Failed" />
             </BarChart>
           </ResponsiveContainer>
         )}
@@ -190,26 +85,112 @@ function SMSThroughputChart() {
   )
 }
 
-export default function DashboardPage() {
+function RecentCampaigns() {
+  const q = useQuery({
+    queryKey: ["campaigns", "recent"],
+    queryFn: () => campaignsAPI.list({ page_size: 6 }),
+    refetchInterval: (query) => (query.state.data?.data.some((c) => isCampaignActive(c.status)) ? 2000 : 10_000),
+  })
   return (
-    <div className="space-y-8">
-      <div>
-        <h1 className="text-3xl font-bold tracking-tight">Dashboard</h1>
-        <p className="text-muted-foreground mt-1">
-          OTA platform overview and real-time activity
-        </p>
-      </div>
+    <Card>
+      <CardHeader>
+        <CardTitle className="text-base">Recent campaigns</CardTitle>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        {q.isLoading ? (
+          <Loading />
+        ) : q.error ? (
+          <ErrorBox error={q.error} />
+        ) : (q.data?.data.length ?? 0) === 0 ? (
+          <Notice>No campaigns yet.</Notice>
+        ) : (
+          q.data!.data.map((c) => (
+            <Link key={c.id} href={`/campaigns/view/?id=${c.id}`} className="block rounded-md border p-3 hover:bg-muted/50">
+              <div className="flex items-center justify-between gap-2">
+                <span className="truncate font-medium">{c.name}</span>
+                <StatusPill tone={campaignTone(c.status)}>{CAMPAIGN_STATUS_LABEL[c.status] ?? c.status}</StatusPill>
+              </div>
+              <div className="mt-2 flex items-center gap-2">
+                <Progress value={c.stats?.progress_percent ?? 0} className="h-1.5" aria-label="Progress" />
+                <span className="text-xs tabular-nums text-muted-foreground">
+                  {c.stats?.completed ?? 0}/{c.stats?.total ?? 0}
+                </span>
+              </div>
+            </Link>
+          ))
+        )}
+      </CardContent>
+    </Card>
+  )
+}
 
-      <KPISection />
+function Activity() {
+  const q = useQuery({ queryKey: ["dashboard", "activity"], queryFn: dashboardAPI.activity, refetchInterval: 5000 })
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="text-base">Latest messages</CardTitle>
+      </CardHeader>
+      <CardContent>
+        {q.isLoading ? (
+          <Loading />
+        ) : q.error ? (
+          <ErrorBox error={q.error} />
+        ) : (q.data?.length ?? 0) === 0 ? (
+          <Notice>No messages yet.</Notice>
+        ) : (
+          <ul className="divide-y text-sm">
+            {q.data!.slice(0, 12).map((a) => (
+              <li key={a.id} className="flex items-center justify-between gap-3 py-2">
+                <span>
+                  <span className="text-muted-foreground">{a.direction === "MT" ? "To" : "From"}</span>{" "}
+                  <Link href={`/cards/view/?id=${a.card_id}`} className="font-mono text-xs hover:underline">
+                    {a.msisdn || a.iccid}
+                  </Link>
+                </span>
+                <span className="text-xs text-muted-foreground">
+                  {a.dlr_status || a.status} · {formatDateTime(a.created_at)}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </CardContent>
+    </Card>
+  )
+}
 
-      <div className="grid gap-4 grid-cols-1 lg:grid-cols-3">
-        <div className="lg:col-span-2">
-          <SMSThroughputChart />
+export default function DashboardPage() {
+  const { can } = useAuth()
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title="Dashboard"
+        description="Send commands to SIM cards over SMS (OTA) and follow each card's answer."
+        actions={
+          can("operate") && (
+            <>
+              <Button variant="outline" asChild>
+                <Link href="/cards/new/">
+                  <Plus className="mr-2 h-4 w-4" /> Register a card
+                </Link>
+              </Button>
+              <Button asChild>
+                <Link href="/campaigns/new/">
+                  <Plus className="mr-2 h-4 w-4" /> New campaign
+                </Link>
+              </Button>
+            </>
+          )
+        }
+      />
+      <Kpis />
+      <div className="grid gap-6 lg:grid-cols-3">
+        <div className="space-y-6 lg:col-span-2">
+          <Throughput />
+          <Activity />
         </div>
-
-        <div className="lg:col-span-1">
-          <ActivityFeed />
-        </div>
+        <RecentCampaigns />
       </div>
     </div>
   )

@@ -10,7 +10,6 @@ import (
 var (
 	_ executor.CoordinationStore     = (*CoordinationStore)(nil)
 	_ executor.CounterStore          = (*CounterStore)(nil)
-	_ executor.ExecutionStore        = (*ExecutionStore)(nil)
 	_ controlplane.QueryStore        = (*QueryStore)(nil)
 	_ controlplane.CardKeyWriter     = (*CardKeyStore)(nil)
 	_ controlplane.CounterReader     = (*CardKeyStore)(nil)

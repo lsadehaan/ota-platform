@@ -76,7 +76,7 @@ func main() {
 		SubmitTimeout:    30 * time.Second,
 	}
 
-	pool := smpp.NewPool(smppCfg, poolCfg, dlrHandler, logger.Named("pool"))
+	pool := smpp.NewPool(smppCfg, poolCfg, func(d *smpp.Deliver) error { return dlrHandler(d.SourceAddr, d.DestAddr, d.ESMClass, d.Payload) }, logger.Named("pool"))
 	ctx := context.Background()
 
 	if err := pool.Connect(ctx); err != nil {

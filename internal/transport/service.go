@@ -3,18 +3,18 @@ package transport
 import (
 	"context"
 
+	"github.com/idnteq/go-smsc/smpp"
 	"ota-platform/internal/pipeline"
 	redispkg "ota-platform/internal/redis"
-	"github.com/idnteq/go-smsc/smpp"
 )
 
 // CoordinationStore captures the transport coordination operations.
 type CoordinationStore interface {
-	StoreSMPPCorrelation(ctx context.Context, smppMsgID string, mapping *redispkg.SMPPMapping) error
-	LoadSMPPCorrelation(ctx context.Context, smppMsgID string) (*redispkg.SMPPMapping, error)
-	GetCardState(ctx context.Context, cardID string) (*redispkg.CardState, error)
-	InitMultipartTracking(ctx context.Context, msgID string, totalParts int) error
-	RecordPartDLR(ctx context.Context, msgID string, delivered bool) (allResolved bool, anyFailed bool, err error)
+	// FindMT returns the MT submitted with this SMSC message id (from
+	// message_history), or nil.
+	FindMT(ctx context.Context, smppMsgID string) (*redispkg.SMPPMapping, error)
+	// ActiveCampaign returns the campaign that currently holds the card, or "".
+	ActiveCampaign(ctx context.Context, cardID string) (string, error)
 }
 
 // MSISDNResolver resolves an MSISDN to a card ID for MO correlation.

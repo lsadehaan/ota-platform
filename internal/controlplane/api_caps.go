@@ -2,228 +2,205 @@ package controlplane
 
 import (
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
-	"fmt"
+	"errors"
 	"io"
 	"net/http"
+	"strconv"
+	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
-	"go.uber.org/zap"
+	"github.com/google/uuid"
 	"gorm.io/gorm"
 
 	"ota-platform/internal/db"
 	"ota-platform/pkg/globalplatform"
-	"ota-platform/pkg/hexutil"
 )
 
-// ListCAPFiles handles GET /api/v1/caps.
-func (a *API) ListCAPFiles(c *gin.Context) {
-	var caps []db.CAPFile
-	if err := a.db.
-		Order("created_at DESC").
-		Find(&caps).Error; err != nil {
-		a.logger.Error("failed to list CAP files", zap.Error(err))
-		errorResponse(c, http.StatusInternalServerError, "failed to list CAP files")
-		return
-	}
+const maxCAPSize = 10 << 20
 
-	c.JSON(http.StatusOK, gin.H{"data": caps})
+type capFileView struct {
+	ID          uuid.UUID       `json:"id"`
+	Filename    string          `json:"filename"`
+	AID         string          `json:"aid"`
+	FileSize    int             `json:"file_size"`
+	SHA256Hash  string          `json:"sha256_hash"`
+	LoadFileHex string          `json:"load_file_hex"`
+	Sections    json.RawMessage `json:"sections"`
+	UploadedBy  *string         `json:"uploaded_by"`
+	CreatedAt   time.Time       `json:"created_at"`
 }
 
-// UploadCAPFile handles POST /api/v1/caps/upload with multipart file upload.
-func (a *API) UploadCAPFile(c *gin.Context) {
+func capView(f db.CAPFile) capFileView {
+	sections := f.Sections
+	if len(sections) == 0 {
+		sections = json.RawMessage("{}")
+	}
+	return capFileView{ID: f.ID, Filename: f.Filename, AID: strings.ToLower(f.AID), FileSize: f.FileSize,
+		SHA256Hash: f.SHA256Hash, LoadFileHex: strings.ToLower(f.LoadFileHex), Sections: sections,
+		UploadedBy: f.UploadedBy, CreatedAt: f.CreatedAt.UTC()}
+}
+
+func (a *API) loadCAP(c *gin.Context, withData bool) (db.CAPFile, error) {
+	var f db.CAPFile
+	id, err := pathUUID(c, "id")
+	if err != nil {
+		return f, err
+	}
+	q := a.db.WithContext(c.Request.Context())
+	if !withData {
+		q = q.Omit("file_data")
+	}
+	if err := q.First(&f, "id = ?", id).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return f, errNotFound("No CAP file with this ID.")
+		}
+		return f, err
+	}
+	return f, nil
+}
+
+func (a *API) listCAPFiles(c *gin.Context) {
+	p, err := paging(c)
+	if err != nil {
+		a.fail(c, err)
+		return
+	}
+	q := a.db.WithContext(c.Request.Context()).Model(&db.CAPFile{})
+	var total int64
+	if err := q.Count(&total).Error; err != nil {
+		a.fail(c, err)
+		return
+	}
+	var files []db.CAPFile
+	if err := q.Omit("file_data").Order("created_at DESC").Offset(p.offset()).Limit(p.Size).Find(&files).Error; err != nil {
+		a.fail(c, err)
+		return
+	}
+	out := make([]capFileView, 0, len(files))
+	for _, f := range files {
+		out = append(out, capView(f))
+	}
+	listResponse(c, out, total, p)
+}
+
+func (a *API) uploadCAPFile(c *gin.Context) {
 	file, header, err := c.Request.FormFile("file")
 	if err != nil {
-		errorResponse(c, http.StatusBadRequest, "file is required")
+		a.fail(c, errBadRequest("Send the CAP file as the multipart field \"file\"."))
 		return
 	}
 	defer file.Close()
-
-	const maxCAPSize = 10 * 1024 * 1024 // 10 MB
-	limitedReader := io.LimitReader(file, maxCAPSize+1)
-	fileData, err := io.ReadAll(limitedReader)
+	data, err := io.ReadAll(io.LimitReader(file, maxCAPSize+1))
 	if err != nil {
-		a.logger.Error("failed to read uploaded file", zap.Error(err))
-		errorResponse(c, http.StatusInternalServerError, "failed to read uploaded file")
+		a.fail(c, err)
 		return
 	}
-	if len(fileData) > maxCAPSize {
-		errorResponse(c, http.StatusRequestEntityTooLarge, "CAP file exceeds 10 MB size limit")
+	if len(data) > maxCAPSize {
+		a.fail(c, errInvalid("The CAP file is larger than 10 MB."))
 		return
 	}
-
-	// Parse the CAP file
-	parsed, err := globalplatform.ParseCAPFile(fileData, header.Filename)
+	parsed, err := globalplatform.ParseCAPFile(data, header.Filename)
 	if err != nil {
-		errorResponse(c, http.StatusBadRequest, "failed to parse CAP file: "+err.Error())
+		a.fail(c, errInvalid("This is not a valid CAP file: %v", err))
 		return
 	}
-
-	// Compute SHA-256 hash
-	hash := sha256.Sum256(fileData)
-	hashHex := fmt.Sprintf("%x", hash)
-
-	// Build section sizes for metadata
-	sectionSizes := parsed.SectionSizes()
-	sectionsJSON, err := json.Marshal(sectionSizes)
+	sections, err := json.Marshal(parsed.SectionSizes())
 	if err != nil {
-		a.logger.Error("failed to marshal sections", zap.Error(err))
-		errorResponse(c, http.StatusInternalServerError, "failed to marshal section metadata")
+		a.fail(c, err)
 		return
 	}
-
-	capRecord := db.CAPFile{
-		Filename:    header.Filename,
-		AID:         hexutil.Encode(parsed.AID),
-		FileData:    fileData,
-		FileSize:    len(fileData),
-		SHA256Hash:  hashHex,
-		LoadFileHex: hexutil.Encode(parsed.LoadFile),
-		Sections:    sectionsJSON,
+	sum := sha256.Sum256(data)
+	uploader := currentPrincipal(c).Name
+	rec := db.CAPFile{
+		ID: uuid.New(), Filename: header.Filename, AID: hex.EncodeToString(parsed.AID), FileData: data,
+		FileSize: len(data), SHA256Hash: hex.EncodeToString(sum[:]), LoadFileHex: hex.EncodeToString(parsed.LoadFile),
+		Sections: sections, UploadedBy: &uploader,
 	}
-
-	if err := a.db.Create(&capRecord).Error; err != nil {
-		a.logger.Error("failed to store CAP file", zap.Error(err))
-		errorResponse(c, http.StatusInternalServerError, "failed to store CAP file")
+	if err := a.db.WithContext(c.Request.Context()).Create(&rec).Error; err != nil {
+		a.fail(c, err)
 		return
 	}
-
-	c.JSON(http.StatusCreated, gin.H{"data": capRecord})
+	single(c, http.StatusCreated, capView(rec))
 }
 
-// GetCAPFile handles GET /api/v1/caps/:id.
-func (a *API) GetCAPFile(c *gin.Context) {
-	id, ok := parseUUID(c, "id")
-	if !ok {
+func (a *API) getCAPFile(c *gin.Context) {
+	f, err := a.loadCAP(c, false)
+	if err != nil {
+		a.fail(c, err)
 		return
 	}
-
-	var capFile db.CAPFile
-	if err := a.db.First(&capFile, "id = ?", id).Error; err != nil {
-		if err == gorm.ErrRecordNotFound {
-			errorResponse(c, http.StatusNotFound, "CAP file not found")
-			return
-		}
-		a.logger.Error("failed to get CAP file", zap.Error(err))
-		errorResponse(c, http.StatusInternalServerError, "failed to get CAP file")
-		return
-	}
-
-	c.JSON(http.StatusOK, gin.H{"data": capFile})
+	single(c, http.StatusOK, capView(f))
 }
 
-// DeleteCAPFile handles DELETE /api/v1/caps/:id.
-func (a *API) DeleteCAPFile(c *gin.Context) {
-	id, ok := parseUUID(c, "id")
-	if !ok {
+func (a *API) deleteCAPFile(c *gin.Context) {
+	f, err := a.loadCAP(c, false)
+	if err != nil {
+		a.fail(c, err)
 		return
 	}
-
-	// Check if any campaigns reference this CAP file
-	var campaignCount int64
-	a.db.Model(&db.Campaign{}).Where("cap_file_id = ?", id).Count(&campaignCount)
-	if campaignCount > 0 {
-		errorResponse(c, http.StatusConflict, "cannot delete CAP file referenced by campaigns")
+	ctx := c.Request.Context()
+	var n int64
+	if err := a.db.WithContext(ctx).Model(&db.Campaign{}).Where("cap_file_id = ?", f.ID).Count(&n).Error; err != nil {
+		a.fail(c, err)
 		return
 	}
-
-	result := a.db.Delete(&db.CAPFile{}, "id = ?", id)
-	if result.Error != nil {
-		a.logger.Error("failed to delete CAP file", zap.Error(result.Error))
-		errorResponse(c, http.StatusInternalServerError, "failed to delete CAP file")
+	if n > 0 {
+		a.fail(c, errConflict("Campaigns use this CAP file."))
 		return
 	}
-	if result.RowsAffected == 0 {
-		errorResponse(c, http.StatusNotFound, "CAP file not found")
+	if err := a.db.WithContext(ctx).Delete(&db.CAPFile{}, "id = ?", f.ID).Error; err != nil {
+		a.fail(c, err)
 		return
 	}
-
-	c.JSON(http.StatusOK, gin.H{"message": "CAP file deleted"})
+	single(c, http.StatusOK, gin.H{"id": f.ID})
 }
 
-// PreviewCAPAPDUs handles GET /api/v1/caps/:id/apdu-preview.
-func (a *API) PreviewCAPAPDUs(c *gin.Context) {
-	id, ok := parseUUID(c, "id")
-	if !ok {
+func (a *API) previewCAPAPDUs(c *gin.Context) {
+	f, err := a.loadCAP(c, false)
+	if err != nil {
+		a.fail(c, err)
 		return
 	}
-
-	var capFile db.CAPFile
-	if err := a.db.First(&capFile, "id = ?", id).Error; err != nil {
-		if err == gorm.ErrRecordNotFound {
-			errorResponse(c, http.StatusNotFound, "CAP file not found")
-			return
-		}
-		a.logger.Error("failed to get CAP file", zap.Error(err))
-		errorResponse(c, http.StatusInternalServerError, "failed to get CAP file")
-		return
-	}
-
-	// Default max block size is 0xD8 (216) if not specified
-	maxBlockSize := 0xD8
+	maxBlock := 0xD8
 	if v := c.Query("max_block_size"); v != "" {
-		if p := parseInt(v); p > 0 {
-			maxBlockSize = p
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 || n > 255 {
+			a.fail(c, errBadRequest("max_block_size must be 1–255."))
+			return
 		}
+		maxBlock = n
 	}
-
-	// Decode the load file hex
-	loadFileData, err := hexutil.Decode(capFile.LoadFileHex)
+	loadFile, err := hex.DecodeString(f.LoadFileHex)
 	if err != nil {
-		a.logger.Error("failed to decode load file hex", zap.Error(err))
-		errorResponse(c, http.StatusInternalServerError, "failed to decode load file")
+		a.fail(c, err)
 		return
 	}
-
-	// Decode the AID
-	aidBytes, err := hexutil.Decode(capFile.AID)
+	aid, err := hex.DecodeString(f.AID)
 	if err != nil {
-		a.logger.Error("failed to decode AID", zap.Error(err))
-		errorResponse(c, http.StatusInternalServerError, "failed to decode AID")
+		a.fail(c, err)
 		return
 	}
-
-	// ISD AID (default Issuer Security Domain)
-	isdAID := hexutil.MustDecode("A000000003000000")
-
-	// Build INSTALL [for LOAD] APDU
-	installForLoad := globalplatform.BuildInstallForLoadAPDU(aidBytes, isdAID)
-
-	// Build LOAD block APDUs
-	loadBlocks := globalplatform.BuildLoadBlockAPDUs(loadFileData, maxBlockSize)
-
-	// Build DELETE APDU
-	deleteAPDU := globalplatform.BuildDeleteAPDU(aidBytes, true)
-
-	// Format APDUs as hex strings
-	apdus := make([]map[string]string, 0, 2+len(loadBlocks))
-
-	apdus = append(apdus, map[string]string{
-		"type": "INSTALL_FOR_LOAD",
-		"apdu": hexutil.Encode(installForLoad),
-	})
-
-	for i, block := range loadBlocks {
-		label := "LOAD_BLOCK"
-		if i == len(loadBlocks)-1 {
-			label = "LOAD_BLOCK_LAST"
-		}
-		apdus = append(apdus, map[string]string{
-			"type": label,
-			"apdu": hexutil.Encode(block),
-		})
+	isd, _ := hex.DecodeString("a000000003000000")
+	type apdu struct {
+		Type string `json:"type"`
+		APDU string `json:"apdu"`
 	}
-
-	apdus = append(apdus, map[string]string{
-		"type": "DELETE",
-		"apdu": hexutil.Encode(deleteAPDU),
-	})
-
-	c.JSON(http.StatusOK, gin.H{
-		"cap_file_id":    capFile.ID,
-		"aid":            capFile.AID,
-		"max_block_size": maxBlockSize,
-		"total_apdus":    len(apdus),
-		"apdus":          apdus,
+	blocks := globalplatform.BuildLoadBlockAPDUs(loadFile, maxBlock)
+	apdus := make([]apdu, 0, len(blocks)+2)
+	apdus = append(apdus, apdu{"INSTALL_FOR_LOAD", lowerHex(globalplatform.BuildInstallForLoadAPDU(aid, isd))})
+	for i, b := range blocks {
+		t := "LOAD_BLOCK"
+		if i == len(blocks)-1 {
+			t = "LOAD_BLOCK_LAST"
+		}
+		apdus = append(apdus, apdu{t, lowerHex(b)})
+	}
+	apdus = append(apdus, apdu{"DELETE", lowerHex(globalplatform.BuildDeleteAPDU(aid, true))})
+	single(c, http.StatusOK, gin.H{
+		"cap_file_id": f.ID, "aid": strings.ToLower(f.AID), "max_block_size": maxBlock,
+		"total_apdus": len(apdus), "apdus": apdus,
 	})
 }

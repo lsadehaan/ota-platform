@@ -2,6 +2,7 @@ package pgstore
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"time"
 
@@ -165,7 +166,57 @@ func RunMessageWriter(ctx context.Context, ch <-chan pipeline.MessageLogAction, 
 		case <-ticker.C:
 			flush()
 		case <-ctx.Done():
+			// Shutdown: take what is still queued, then write it with a
+			// fresh context (ctx is cancelled and would fail every query).
+			drainMessageActions(ch, creates, updates)
+			ctx = context.Background()
+			flushCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			ctx = flushCtx
 			flush()
+			cancel()
+			return
+		}
+	}
+}
+
+// drainMessageActions moves the actions still in the channel into the
+// pending creates/updates without blocking.
+func drainMessageActions(ch <-chan pipeline.MessageLogAction, creates map[string]*msgWriterRow, updates map[string]map[string]interface{}) {
+	for {
+		select {
+		case action, ok := <-ch:
+			if !ok {
+				return
+			}
+			switch action.Action {
+			case "create":
+				if action.Log == nil {
+					continue
+				}
+				row, err := convertLogEntry(action.Log)
+				if err != nil {
+					continue
+				}
+				if pending, ok := updates[action.Log.ID]; ok {
+					applyUpdatesToRow(row, pending)
+					delete(updates, action.Log.ID)
+				}
+				creates[action.Log.ID] = row
+			case "update":
+				if create, ok := creates[action.ID]; ok {
+					applyUpdatesToRow(create, action.Updates)
+					continue
+				}
+				existing, ok := updates[action.ID]
+				if !ok {
+					existing = make(map[string]interface{})
+				}
+				for k, v := range action.Updates {
+					existing[k] = v
+				}
+				updates[action.ID] = existing
+			}
+		default:
 			return
 		}
 	}
@@ -185,6 +236,13 @@ type msgWriterRow struct {
 	DLRStatus      *string
 	PORStatusCode  *int16
 	PORData        []byte
+	ErrorCode      *string
+	MSISDN         *string
+	MTID           *uuid.UUID
+	MOID           *uuid.UUID
+	Transport      *string
+	DeliverReport  []byte
+	PoR            []byte // JSON
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
 }
@@ -234,6 +292,30 @@ func convertLogEntry(entry *pipeline.MessageLogEntry) (*msgWriterRow, error) {
 	if entry.SMPPMessageID != "" {
 		row.SMPPMessageID = &entry.SMPPMessageID
 	}
+	if entry.MSISDN != "" {
+		row.MSISDN = &entry.MSISDN
+	}
+	if entry.MTID != "" {
+		if mt, err := uuid.Parse(entry.MTID); err == nil {
+			row.MTID = &mt
+		}
+	}
+	if entry.Transport != "" {
+		row.Transport = &entry.Transport
+	}
+	if entry.ErrorCode != "" {
+		row.ErrorCode = &entry.ErrorCode
+	}
+	row.DeliverReport = entry.DeliverReport
+	if entry.PoR != nil {
+		b, err := json.Marshal(entry.PoR)
+		if err != nil {
+			return nil, fmt.Errorf("marshal por: %w", err)
+		}
+		row.PoR = b
+		code := int16(entry.PoR.StatusCode)
+		row.PORStatusCode = &code
+	}
 
 	return row, nil
 }
@@ -250,6 +332,7 @@ func flushMessageCreates(ctx context.Context, database *gorm.DB, rows map[string
 		"id", "campaign_id", "card_id", "direction", "status",
 		"raw_payload", "secured_payload", "counter_hex", "smpp_message_id",
 		"dlr_status", "por_status_code", "por_data",
+		"error_code", "msisdn", "mt_id", "mo_id", "transport", "deliver_report", "por",
 		"created_at", "updated_at",
 	}
 
@@ -291,8 +374,8 @@ func flushMessageCreates(ctx context.Context, database *gorm.DB, rows map[string
 // flushMessageCreatesFallback uses bulk INSERT when pgx COPY is unavailable.
 // Chunks rows to stay under PostgreSQL's 65,535 bind parameter limit.
 func flushMessageCreatesFallback(ctx context.Context, database *gorm.DB, rows map[string]*msgWriterRow) error {
-	const cols = 14
-	const maxRows = 65535 / cols // 5957 rows per chunk
+	const cols = 21
+	const maxRows = 65535 / cols
 
 	// Collect into a slice for chunking.
 	allRows := make([]*msgWriterRow, 0, len(rows))
@@ -323,6 +406,7 @@ func flushMessageCreatesFallback(ctx context.Context, database *gorm.DB, rows ma
 			(id, campaign_id, card_id, direction, status,
 			 raw_payload, secured_payload, counter_hex, smpp_message_id,
 			 dlr_status, por_status_code, por_data,
+			 error_code, msisdn, mt_id, mo_id, transport, deliver_report, por,
 			 created_at, updated_at)
 			VALUES %s
 			ON CONFLICT (id, created_at) DO NOTHING`, strings.Join(placeholders, ","))
@@ -352,6 +436,7 @@ func flushMessageUpdates(ctx context.Context, database *gorm.DB, updates map[str
 		"status": true, "smpp_message_id": true, "dlr_status": true,
 		"counter_hex": true, "por_status_code": true, "por_data": true,
 		"error_code": true, "updated_at": true,
+		"mo_id": true, "transport": true, "deliver_report": true, "por": true,
 	}
 
 	for idStr, fields := range updates {
@@ -369,6 +454,14 @@ func flushMessageUpdates(ctx context.Context, database *gorm.DB, updates map[str
 		}
 		if len(filtered) == 0 {
 			continue
+		}
+		if v, ok := filtered["por"].(*pipeline.PoR); ok {
+			b, err := json.Marshal(v)
+			if err != nil {
+				continue
+			}
+			filtered["por"] = string(b)
+			filtered["por_status_code"] = int16(v.StatusCode)
 		}
 		if _, ok := filtered["updated_at"]; !ok {
 			filtered["updated_at"] = time.Now().UTC()
@@ -402,10 +495,24 @@ func (row *msgWriterRow) values() []interface{} {
 	if row.PORStatusCode != nil {
 		porStatus = *row.PORStatusCode
 	}
+	var errorCode, msisdn, transport, por interface{}
+	if row.ErrorCode != nil {
+		errorCode = *row.ErrorCode
+	}
+	if row.MSISDN != nil {
+		msisdn = *row.MSISDN
+	}
+	if row.Transport != nil {
+		transport = *row.Transport
+	}
+	if row.PoR != nil {
+		por = string(row.PoR)
+	}
 	return []interface{}{
 		row.ID, row.CampaignID, row.CardID, row.Direction, row.Status,
 		row.RawPayload, row.SecuredPayload, counterHex, smppMsgID,
 		dlrStatus, porStatus, row.PORData,
+		errorCode, msisdn, row.MTID, row.MOID, transport, row.DeliverReport, por,
 		row.CreatedAt, row.UpdatedAt,
 	}
 }
@@ -431,5 +538,26 @@ func applyUpdatesToRow(row *msgWriterRow, updates map[string]interface{}) {
 	}
 	if v, ok := updates["por_data"].([]byte); ok {
 		row.PORData = v
+	}
+	if v, ok := updates["error_code"].(string); ok && v != "" {
+		row.ErrorCode = &v
+	}
+	if v, ok := updates["transport"].(string); ok && v != "" {
+		row.Transport = &v
+	}
+	if v, ok := updates["deliver_report"].([]byte); ok {
+		row.DeliverReport = v
+	}
+	if v, ok := updates["mo_id"].(string); ok && v != "" {
+		if id, err := uuid.Parse(v); err == nil {
+			row.MOID = &id
+		}
+	}
+	if v, ok := updates["por"].(*pipeline.PoR); ok && v != nil {
+		if b, err := json.Marshal(v); err == nil {
+			row.PoR = b
+			code := int16(v.StatusCode)
+			row.PORStatusCode = &code
+		}
 	}
 }

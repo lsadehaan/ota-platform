@@ -9,16 +9,15 @@ import (
 
 // Profile represents an OTA card profile with transport-level settings.
 type Profile struct {
-	ID                uuid.UUID     `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
-	Name              string        `gorm:"uniqueIndex;not null" json:"name"`
-	MaxConcatSMS      int           `gorm:"not null;default:7" json:"max_concat_sms"`
-	BufferSize        int           `gorm:"not null;default:180" json:"buffer_size"`
-	PID               int16         `gorm:"column:pid;not null;default:0" json:"pid"`
-	DCS               int16         `gorm:"not null;default:0" json:"dcs"`
-	SecurityBytesType string        `gorm:"not null;default:'WITH_LENGTHS_AND_UDHL'" json:"security_bytes_type"`
-	CreatedAt         time.Time     `json:"created_at"`
-	Applications      []Application `gorm:"foreignKey:ProfileID" json:"applications,omitempty"`
-	Cards             []Card        `gorm:"foreignKey:ProfileID" json:"cards,omitempty"`
+	ID           uuid.UUID     `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
+	Name         string        `gorm:"uniqueIndex;not null" json:"name"`
+	MaxConcatSMS int           `gorm:"not null;default:7" json:"max_concat_sms"`
+	BufferSize   int           `gorm:"not null;default:180" json:"buffer_size"`
+	PID          int16         `gorm:"column:pid;not null;default:0" json:"pid"`
+	DCS          int16         `gorm:"not null;default:0" json:"dcs"`
+	CreatedAt    time.Time     `json:"created_at"`
+	Applications []Application `gorm:"foreignKey:ProfileID" json:"applications,omitempty"`
+	Cards        []Card        `gorm:"foreignKey:ProfileID" json:"cards,omitempty"`
 }
 
 // Application represents a TAR-addressed application within a profile, with its security configuration.
@@ -47,7 +46,7 @@ type Application struct {
 type Card struct {
 	ID        uuid.UUID `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
 	ICCID     string    `gorm:"column:iccid;uniqueIndex;not null" json:"iccid"`
-	IMSI      string    `gorm:"uniqueIndex;not null" json:"imsi"`
+	IMSI      string    `gorm:"index;not null" json:"imsi"` // not unique: several cards may share an IMSI
 	MSISDN    string    `gorm:"uniqueIndex;not null" json:"msisdn"`
 	ProfileID uuid.UUID `gorm:"type:uuid;not null;index" json:"profile_id"`
 	EncKey    []byte    `gorm:"type:bytea;not null" json:"-"`
@@ -71,12 +70,15 @@ type CardCounter struct {
 type Campaign struct {
 	ID                uuid.UUID         `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
 	Name              string            `gorm:"not null" json:"name"`
-	Status            string            `gorm:"not null;default:'pending'" json:"status"`
-	CampaignType      string            `gorm:"column:campaign_type;not null;default:'script'" json:"campaign_type"`
+	Status            string            `gorm:"not null;default:'draft'" json:"status"`
+	CampaignType      string            `gorm:"column:campaign_type;not null;default:'script'" json:"campaign_type"` // rfm | script | ram
+	TemplateID        *string           `gorm:"column:template_id" json:"template_id"`
+	TemplateParams    json.RawMessage   `gorm:"column:template_params;type:jsonb" json:"template_params"`
+	Summary           string            `gorm:"not null;default:''" json:"summary"`
 	CAPFileID         *uuid.UUID        `gorm:"type:uuid;column:cap_file_id" json:"cap_file_id,omitempty"`
 	ScriptID          *uuid.UUID        `gorm:"type:uuid;column:script_id" json:"script_id,omitempty"`
 	ScheduledAt       *time.Time        `json:"scheduled_at,omitempty"`
-	MaxRetries        int               `gorm:"not null" json:"max_retries"`
+	MaxAttempts       int               `gorm:"column:max_attempts;not null;default:1" json:"max_attempts"` // sends per card and step
 	ThrottleSMSPerSec *int              `gorm:"column:throttle_sms_per_sec" json:"throttle_sms_per_sec,omitempty"`
 	MaxConcatOverride *int              `json:"max_concat_override,omitempty"`
 	StartedAt         *time.Time        `json:"started_at,omitempty"`
@@ -199,34 +201,60 @@ type CardExecutionState struct {
 	LastMsgID     *uuid.UUID `gorm:"type:uuid" json:"last_msg_id,omitempty"`
 	LastSMPPID    string     `gorm:"column:last_smpp_id" json:"last_smpp_id"`
 	LastError     string     `json:"last_error"`
-	TransitionSeq int64     `gorm:"not null;default:0" json:"transition_seq"`
+	TransitionSeq int64      `gorm:"not null;default:0" json:"transition_seq"`
 	UpdatedAt     time.Time  `gorm:"not null" json:"updated_at"`
 }
 
-// CampaignStatsRow tracks aggregate card status counters per campaign (Postgres).
+// CampaignStatsRow is a row of the campaign_stats view: counts of the latest
+// state of each card in a campaign (read-only).
 type CampaignStatsRow struct {
 	CampaignID uuid.UUID `gorm:"type:uuid;primaryKey" json:"campaign_id"`
 	Total      int64     `gorm:"not null;default:0" json:"total"`
 	Pending    int64     `gorm:"not null;default:0" json:"pending"`
+	Queued     int64     `gorm:"not null;default:0" json:"queued"`
 	InProgress int64     `gorm:"not null;default:0" json:"in_progress"`
 	Completed  int64     `gorm:"not null;default:0" json:"completed"`
 	Failed     int64     `gorm:"not null;default:0" json:"failed"`
 	Skipped    int64     `gorm:"not null;default:0" json:"skipped"`
 }
 
+// CardLease records the campaign that currently exchanges with a card. A card
+// runs one campaign at a time; other campaigns' cards wait in status "queued".
+type CardLease struct {
+	CardID     uuid.UUID `gorm:"type:uuid;primaryKey" json:"card_id"`
+	CampaignID uuid.UUID `gorm:"type:uuid;not null;index" json:"campaign_id"`
+	AcquiredAt time.Time `gorm:"not null" json:"acquired_at"`
+}
+
+// APIKey is a named API key with a scope: read < operate < admin. Only the
+// SHA-256 of the key is stored; the key itself is shown once at creation.
+type APIKey struct {
+	ID         uuid.UUID  `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
+	Name       string     `gorm:"uniqueIndex;not null" json:"name"`
+	Prefix     string     `gorm:"not null" json:"prefix"`
+	KeyHash    []byte     `gorm:"type:bytea;uniqueIndex;not null" json:"-"`
+	Scope      string     `gorm:"not null" json:"scope"`
+	CreatedBy  *string    `json:"created_by"`
+	CreatedAt  time.Time  `json:"created_at"`
+	LastUsedAt *time.Time `json:"last_used_at"`
+	RevokedAt  *time.Time `json:"revoked_at"`
+}
+
 // TableName overrides for GORM table name resolution.
 
-func (Profile) TableName() string                 { return "profiles" }
-func (Application) TableName() string             { return "applications" }
-func (Card) TableName() string                    { return "cards" }
-func (CardCounter) TableName() string             { return "card_counters" }
-func (Campaign) TableName() string                { return "campaigns" }
-func (CampaignCommand) TableName() string         { return "campaign_commands" }
-func (CampaignTarget) TableName() string          { return "campaign_targets" }
-func (CampaignShard) TableName() string           { return "campaign_shards" }
-func (CAPFile) TableName() string                 { return "cap_files" }
-func (Script) TableName() string                  { return "scripts" }
-func (CardGroup) TableName() string               { return "card_groups" }
-func (CardGroupMember) TableName() string         { return "card_group_members" }
-func (CardExecutionState) TableName() string      { return "card_execution_states" }
-func (CampaignStatsRow) TableName() string        { return "campaign_stats" }
+func (Profile) TableName() string            { return "profiles" }
+func (Application) TableName() string        { return "applications" }
+func (Card) TableName() string               { return "cards" }
+func (CardCounter) TableName() string        { return "card_counters" }
+func (Campaign) TableName() string           { return "campaigns" }
+func (CampaignCommand) TableName() string    { return "campaign_commands" }
+func (CampaignTarget) TableName() string     { return "campaign_targets" }
+func (CampaignShard) TableName() string      { return "campaign_shards" }
+func (CAPFile) TableName() string            { return "cap_files" }
+func (Script) TableName() string             { return "scripts" }
+func (CardGroup) TableName() string          { return "card_groups" }
+func (CardGroupMember) TableName() string    { return "card_group_members" }
+func (CardExecutionState) TableName() string { return "card_execution_states" }
+func (CampaignStatsRow) TableName() string   { return "campaign_stats" }
+func (CardLease) TableName() string          { return "card_leases" }
+func (APIKey) TableName() string             { return "api_keys" }

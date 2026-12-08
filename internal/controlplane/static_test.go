@@ -1,0 +1,99 @@
+package controlplane_test
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"go.uber.org/zap"
+
+	"ota-platform/internal/controlplane"
+)
+
+// The console and /config.json need no database.
+func staticRouter(t *testing.T, webDir string) *env {
+	t.Helper()
+	t.Setenv("API_KEY", bootstrapKey)
+	t.Setenv("OTA_WEB_DIR", webDir)
+	log := zap.NewNop()
+	api := controlplane.NewAPI(nil, nil, nil, nil, nil, controlplane.NewWSHub(log), log)
+	return &env{t: t, router: api.SetupRouter()}
+}
+
+func writeFile(t *testing.T, dir, rel, content string) {
+	t.Helper()
+	p := filepath.Join(dir, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestStaticConsole(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "index.html", "home")
+	writeFile(t, dir, "cards/index.html", "cards page")
+	writeFile(t, dir, "_next/static/app.js", "js")
+	writeFile(t, dir, "404.html", "not here")
+	writeFile(t, filepath.Dir(dir), "secret.txt", "secret")
+	e := staticRouter(t, dir)
+
+	for path, want := range map[string]struct {
+		status int
+		body   string
+	}{
+		"/":                    {200, "home"},
+		"/index.html":          {301, ""},
+		"/cards/":              {200, "cards page"},
+		"/cards":               {200, "cards page"},
+		"/cards/?id=1":         {200, "cards page"},
+		"/_next/static/app.js": {200, "js"},
+		"/nope/":               {404, "not here"},
+		"/_next":               {404, "not here"},
+		"/../secret.txt":       {404, "not here"},
+	} {
+		r := e.serve(httptest.NewRequest("GET", path, nil))
+		if r.Status != want.status || (want.body != "" && string(r.Raw) != want.body) {
+			t.Errorf("GET %s: %d %q, want %d %q", path, r.Status, r.Raw, want.status, want.body)
+		}
+	}
+	// API paths never fall back to the console.
+	if r := e.serve(httptest.NewRequest("GET", "/api/v1/nope", nil)); r.Status != 404 || r.errText() == "" {
+		t.Errorf("unknown API path: %d %s", r.Status, r.Raw)
+	}
+	if r := e.serve(httptest.NewRequest("POST", "/cards/", nil)); r.Status != 404 {
+		t.Errorf("POST console path: %d", r.Status)
+	}
+	if r := e.serve(httptest.NewRequest("GET", "/healthz", nil)); r.Status != 200 {
+		t.Errorf("healthz: %d", r.Status)
+	}
+	if r := e.serve(httptest.NewRequest("GET", "/api/v1/me", nil)); r.Status != http.StatusUnauthorized {
+		t.Errorf("API without key: %d", r.Status)
+	}
+}
+
+func TestRuntimeConfig(t *testing.T) {
+	t.Setenv("OTA_PRODUCT_NAME", "")
+	os.Unsetenv("OTA_PRODUCT_NAME")
+	os.Unsetenv("OTA_SIM_VIEW_URL")
+	os.Unsetenv("OTA_LAB")
+	cfg := staticRouter(t, "").serve(httptest.NewRequest("GET", "/config.json", nil))
+	if cfg.Status != 200 || cfg.Body["product_name"] != "OTA Platform" || cfg.Body["sim_view_url"] != ":8811" || cfg.Body["lab"] != false {
+		t.Fatalf("defaults: %d %s", cfg.Status, cfg.Raw)
+	}
+	t.Setenv("OTA_PRODUCT_NAME", "Lab OTA")
+	t.Setenv("OTA_SIM_VIEW_URL", "")
+	t.Setenv("OTA_LAB", "true")
+	cfg = staticRouter(t, "").serve(httptest.NewRequest("GET", "/config.json", nil))
+	if cfg.Body["product_name"] != "Lab OTA" || cfg.Body["sim_view_url"] != "" || cfg.Body["lab"] != true {
+		t.Fatalf("from env: %s", cfg.Raw)
+	}
+	// Without OTA_WEB_DIR unknown paths are a JSON 404.
+	if r := staticRouter(t, "").serve(httptest.NewRequest("GET", "/cards/", nil)); r.Status != 404 || r.errText() == "" {
+		t.Fatalf("no web dir: %d %s", r.Status, r.Raw)
+	}
+}
