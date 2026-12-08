@@ -1,6 +1,6 @@
-# Codex review: SCP81 server side (feat/scp81 at dc94f94)
+# Codex review: SCP81 server side (feat/scp81 at c47014d)
 
-Run: `codex exec -s read-only --skip-git-repo-check` (local Windows codex, default model) over cmd/scp81-tlsd, internal/scp81, internal/keystore, internal/migrate, pkg/scp81, pkg/globalplatform/putkey.go, pkg/expanded, the SCP81 API and executor parts, docs, with the spec texts (GP Amendment B v1.1.1, SGP.02, SGP.11, ETSI TS 102 225/102 226/102 223/103 481, 3GPP TS 31.111/31.124). Output verbatim below; the fixes are listed in scp81-server-codex-rereview.md.
+Run: `codex exec -s read-only --skip-git-repo-check` (local Windows codex, default model) over cmd/scp81-tlsd, internal/scp81, internal/keystore, internal/migrate, pkg/scp81, pkg/globalplatform/putkey.go, pkg/expanded, the SCP81 API and executor parts, docs, with the spec texts (GP Amendment B v1.1.1, SGP.02, SGP.11, ETSI TS 102 225/102 226/102 223/103 481, 3GPP TS 31.111/31.124). Output verbatim below; the fixes are in commit 22ecffd and the residuals in [scp81-server-codex-rereview.md](scp81-server-codex-rereview.md).
 
 ---
 

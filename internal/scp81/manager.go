@@ -41,6 +41,8 @@ type Manager struct {
 
 	tickets ticketTable
 
+	// mu guards the maps. Lock order: session.mu, then mu; mu is never held
+	// while waiting for a session's lock.
 	mu       sync.Mutex
 	pending  map[string]*pending   // trigger sent, by card ID
 	sessions map[string]*session   // connected or interrupted, by card ID
@@ -200,15 +202,20 @@ func (m *Manager) PrepareTrigger(ctx context.Context, campaignID, cardID, msgID 
 		return nil, err
 	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	if old := m.sessions[cardID]; old != nil {
-		old.abandon("replaced by a new trigger")
-		delete(m.sessions, cardID)
-	}
+	old := m.sessions[cardID]
+	delete(m.sessions, cardID)
 	if _, ok := m.pending[cardID]; !ok && len(m.pending)+len(m.sessions) >= m.cfg.MaxSessions {
+		m.mu.Unlock()
+		if old != nil {
+			old.abandon("replaced by a new trigger")
+		}
 		return nil, fmt.Errorf("scp81: %d admin sessions already pending or open", m.cfg.MaxSessions)
 	}
 	m.pending[cardID] = &pending{campaignID: campaignID, cardID: cardID, msgID: msgID, attempt: attempt + 1, plan: plan, created: time.Now()}
+	m.mu.Unlock()
+	if old != nil {
+		old.abandon("replaced by a new trigger")
+	}
 	return trig, nil
 }
 
@@ -216,13 +223,18 @@ func (m *Manager) PrepareTrigger(ctx context.Context, campaignID, cardID, msgID 
 // campaign (or the campaign stopped), so its pending or open session goes.
 func (m *Manager) Release(campaignID, cardID string) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	if p := m.pending[cardID]; p != nil && p.campaignID == campaignID {
 		delete(m.pending, cardID)
 	}
-	if s := m.sessions[cardID]; s != nil && s.p.campaignID == campaignID {
-		s.abandon("released by the campaign")
+	s := m.sessions[cardID]
+	if s != nil && s.p.campaignID == campaignID {
 		delete(m.sessions, cardID)
+	} else {
+		s = nil
+	}
+	m.mu.Unlock()
+	if s != nil {
+		s.abandon("released by the campaign")
 	}
 }
 
@@ -252,6 +264,9 @@ func (m *Manager) handshakeFailed(ref keystore.KeyRef, reason string) {
 // trigger runs a new session). The report comes from the terminator's uid
 // over key.sock, for a ticket of an established connection.
 func (m *Manager) connTLSFailed(ci *ConnInfo, reason string) {
+	// Sticky first: a session this connection would attach to later
+	// (buffered plaintext) or its close are checked against it.
+	ci.setTLSFailure(reason)
 	m.mu.Lock()
 	s := m.sessions[ci.Ref.CardID]
 	m.mu.Unlock()
@@ -282,16 +297,27 @@ func (m *Manager) connClosed(ci *ConnInfo) {
 		return
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.connID != ci.ID || s.done {
+		s.mu.Unlock()
 		return
 	}
+	if reason := ci.tlsFailure(); reason != "" {
+		// Not a transport loss: no resume (Amendment B 3.3.1, 3.3.4).
+		detail := "the TLS connection failed (" + reason + ")"
+		done := s.markDone("failed", detail)
+		s.mu.Unlock()
+		if done {
+			s.afterFinish("failed", detail, true)
+		}
+		return
+	}
+	defer s.mu.Unlock()
 	s.connID, s.lastConnID = 0, ci.ID
 	s.state = "interrupted"
 	s.interruption++
 	gen := s.interruption
 	s.resumeTimer = time.AfterFunc(m.cfg.ResumeWindow, func() { s.resumeExpired(gen) })
-	go s.persist(false)
+	go s.persist()
 	m.logger.Info("scp81: session interrupted", zap.String("session_id", s.id), zap.String("card_id", s.p.cardID))
 }
 
@@ -353,6 +379,10 @@ type session struct {
 	errText      string
 	resumeTimer  *time.Timer
 	deadline     *time.Timer
+	persistSeq   uint64 // snapshots taken, in state order
+
+	writeMu sync.Mutex // serializes session row writes
+	written uint64     // the latest snapshot written
 }
 
 // putKeyExpect is what a PUT KEY script delivered: the pending key set's
@@ -361,6 +391,7 @@ type putKeyExpect struct {
 	kvn      byte
 	revision string
 	kcvs     []byte // KCV of each key, in order
+	kids     []byte // the key identifiers sent
 }
 
 type cachedResponse struct {
@@ -438,7 +469,7 @@ func (s *session) afterFinish(status, errText string, retryable bool) {
 		delete(m.sessions, s.p.cardID)
 	}
 	m.mu.Unlock()
-	s.persist(true)
+	s.persist()
 	m.publish(s.p, s.id, EventSessionFinished, status == "completed", retryable && status != "completed", errText)
 	lvl := m.logger.Info
 	if status != "completed" {
@@ -449,16 +480,22 @@ func (s *session) afterFinish(status, errText string, retryable bool) {
 }
 
 // abandon ends the session without an executor event (the executor already
-// moved on). Called with Manager.mu held.
+// moved on). The caller has removed it from Manager.sessions and does not
+// hold Manager.mu.
 func (s *session) abandon(reason string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.abandonLocked(reason)
+}
+
+// abandonLocked is abandon with s.mu held.
+func (s *session) abandonLocked(reason string) {
 	if s.done {
 		return
 	}
 	s.done, s.state, s.errText = true, "failed", reason
 	s.stopTimers()
-	go s.persist(true)
+	go s.persist()
 }
 
 func (s *session) stopTimers() {
@@ -470,11 +507,22 @@ func (s *session) stopTimers() {
 	}
 }
 
-func (s *session) persist(finished bool) {
+// persist writes the session row from a snapshot of its state. Snapshots
+// are numbered under s.mu and written in order: one taken earlier that
+// arrives late (an "interrupted" after the final state) is skipped.
+func (s *session) persist() {
 	s.mu.Lock()
-	status, resumes, errText := s.state, s.resumes, s.errText
+	s.persistSeq++
+	seq := s.persistSeq
+	status, resumes, errText, finished := s.state, s.resumes, s.errText, s.done
 	results := append([]StepResult(nil), s.results...)
 	s.mu.Unlock()
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	if seq < s.written {
+		return
+	}
+	s.written = seq
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := s.m.store.updateSession(ctx, s.id, status, resumes, results, errText, finished); err != nil {

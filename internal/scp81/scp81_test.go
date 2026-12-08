@@ -542,7 +542,8 @@ func TestRotatePSK(t *testing.T) {
 	if !bytes.Equal(clearPSK[:pk.Keys[0].KeyLength], labPSK41) || !bytes.Equal(pk.Keys[0].KCV, mustHex("c55b06")) {
 		t.Fatal("PSK not ciphered under the session DEK")
 	}
-	h, b := results(scp81.ContentTypeRAMResp, expanded.RAPDU{Data: []byte{0x41}, SW: 0x9000})
+	kcvs := append(globalplatform.KCVPSK(labPSK41), mustKCV(t, labDEK40)...)
+	h, b := results(scp81.ContentTypeRAMResp, expanded.RAPDU{Data: append([]byte{0x41}, kcvs...), SW: 0x9000})
 	if r := c.mustPost(r.header.Get("X-Admin-Next-URI"), h, b); r.status != 204 {
 		t.Fatalf("%d", r.status)
 	}

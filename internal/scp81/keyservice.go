@@ -61,15 +61,33 @@ type ticket struct {
 }
 
 // ticketTable holds issued tickets until claimed or expired, and the
-// tickets of established connections (claimed by admin.sock) until they
-// close, so the terminator can report how a connection ended.
+// tickets of established connections (claimed by admin.sock), so the
+// terminator can report how a connection ended (END). key.sock and
+// admin.sock are separate sockets, so an END can arrive before the admin
+// connection is bound (kept in early, applied at bind) or after it closed
+// (closed connections stay known for ticketTTL).
 type ticketTable struct {
-	mu   sync.Mutex
-	m    map[string]ticket
-	live map[string]*ConnInfo
+	mu     sync.Mutex
+	m      map[string]ticket
+	live   map[string]*ConnInfo
+	closed map[string]closedConn
+	early  map[string]earlyEnd
 }
 
-// bind records the connection a claimed ticket belongs to.
+type closedConn struct {
+	ci *ConnInfo
+	at time.Time
+}
+
+type earlyEnd struct {
+	reason string
+	at     time.Time
+}
+
+var ticketRE = regexp.MustCompile(`^[0-9a-f]{32}$`)
+
+// bind records the connection a claimed ticket belongs to, and applies an
+// END that came first.
 func (t *ticketTable) bind(id string, ci *ConnInfo) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -77,22 +95,66 @@ func (t *ticketTable) bind(id string, ci *ConnInfo) {
 		t.live = map[string]*ConnInfo{}
 	}
 	t.live[id] = ci
-}
-
-// unbind forgets a closed connection's ticket.
-func (t *ticketTable) unbind(ci *ConnInfo) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if ci.ticket != "" && t.live[ci.ticket] == ci {
-		delete(t.live, ci.ticket)
+	if e, ok := t.early[id]; ok {
+		delete(t.early, id)
+		ci.setTLSFailure(e.reason)
 	}
 }
 
-// conn returns the established connection of a ticket.
-func (t *ticketTable) conn(id string) *ConnInfo {
+// unbind moves a closed connection's ticket to the closed set.
+func (t *ticketTable) unbind(ci *ConnInfo) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.live[id]
+	if ci.ticket == "" || t.live[ci.ticket] != ci {
+		return
+	}
+	delete(t.live, ci.ticket)
+	now := time.Now()
+	if t.closed == nil {
+		t.closed = map[string]closedConn{}
+	}
+	if len(t.closed) >= maxTickets {
+		for k, c := range t.closed {
+			if now.Sub(c.at) > ticketTTL {
+				delete(t.closed, k)
+			}
+		}
+	}
+	if len(t.closed) < maxTickets {
+		t.closed[ci.ticket] = closedConn{ci: ci, at: now}
+	}
+}
+
+// end resolves an END report: the connection of the ticket, live or closed
+// recently. An END for a ticket not bound yet is kept for bind (bounded,
+// expiring); then nil is returned.
+func (t *ticketTable) end(id, reason string) *ConnInfo {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if ci := t.live[id]; ci != nil {
+		return ci
+	}
+	if c, ok := t.closed[id]; ok && time.Since(c.at) <= ticketTTL {
+		return c.ci
+	}
+	if !ticketRE.MatchString(id) {
+		return nil
+	}
+	now := time.Now()
+	if t.early == nil {
+		t.early = map[string]earlyEnd{}
+	}
+	if len(t.early) >= maxTickets {
+		for k, e := range t.early {
+			if now.Sub(e.at) > ticketTTL {
+				delete(t.early, k)
+			}
+		}
+	}
+	if len(t.early) < maxTickets {
+		t.early[id] = earlyEnd{reason: reason, at: now}
+	}
+	return nil
 }
 
 func (t *ticketTable) issue(ref keystore.KeyRef, identity []byte) (string, error) {
@@ -215,7 +277,7 @@ func (k *KeyService) handle(ctx context.Context, c net.Conn) {
 		if !reasonRE.MatchString(reason) {
 			reason = "unspecified"
 		}
-		if ci := k.tickets.conn(tid); ci != nil {
+		if ci := k.tickets.end(tid, reason); ci != nil {
 			k.logger.Info("scp81: TLS connection failed", zap.String("key", ci.Ref.String()), zap.Uint64("conn", ci.ID), zap.String("reason", reason))
 			if k.onConnFailure != nil {
 				k.onConnFailure(ci, reason)

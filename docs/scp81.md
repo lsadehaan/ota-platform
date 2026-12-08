@@ -28,8 +28,14 @@ engine executor --SMPP (go-smsc)--> trigger SMS (SCP80, TAR B20100) --> card
   telemetry only, since the peer never proved the key (see below).
 - An established connection that ends with a fatal TLS error (bad record MAC, decode
   error, a fatal alert from the card) is reported as `END <ticket> <reason>` before the
-  terminator closes its side of `admin.sock`. A close_notify, a TCP close or reset and
-  an unexpected EOF are transport ends, not reported.
+  terminator closes its side of `admin.sock`; a report the engine does not acknowledge
+  is logged. A close_notify (answered with one), a TCP close or reset and an unexpected
+  EOF are transport ends, not reported; after a fatal TLS or system error no further
+  TLS I/O is done (no `SSL_shutdown`). The engine marks the connection failed for good:
+  an `END` that arrives before the connection is bound to `admin.sock` is applied when
+  it binds, one that arrives after it closed still ends its session (tickets of closed
+  connections stay known for two minutes), and a request still buffered on a failed
+  connection gets 400.
 - Plaintext goes to `admin.sock` behind a header line
   `SCP81/1 <ticket> <cipher> <version> <peer> <mfl>\r\n`. The ticket is one-time
   (2 minutes, at most 4096 outstanding) and ties the connection to the identity that
@@ -116,14 +122,21 @@ Failures and recovery:
 - A fatal TLS error on an authenticated connection (`END` from the terminator) ends the
   session at once (Amendment B 3.3.1, 3.3.4: a TLS failure ends administration),
   retryable with a new trigger.
+- Requests must name exactly a URI the server handed out: the admin path or a
+  Next-URI, no query and no escaped variants (else 400).
 - A dropped connection (transport) leaves the session interrupted for
   `SCP81_RESUME_WINDOW_SEC`. The card resumes with `X-Admin-Resume: true` on the first
   request of a new connection (Amendment B 3.5), either repeating its last request
   (same URI, body, `Content-Type` and `X-Admin-Script-Status`), which gets the same
   response again, or posting the results of the last script to its Next-URI. Only the
-  last exchange can be repeated: an older URI or a different body is refused (400)
-  without touching the session, so no script runs twice through a resume. A valid
-  resume takes the session over from the old connection, whose requests then get 409.
+  last exchange can be repeated: an older URI, a different body or a bad
+  `X-Admin-Protocol` is refused (400) without touching the session, so no script runs
+  twice through a resume. A valid resume takes the session over from the old
+  connection, whose requests then get 409.
+- A resume for a session the server no longer holds (ended, expired, lost) gets 204:
+  Amendment B 3.5 lets the server restart a resumed session from its beginning, and
+  with no state left there is nothing to run. A continuation URI without
+  `X-Admin-Resume` and no session gets 400 (Amendment B 3.4.2).
 - A fresh first POST (no resume) to the admin path on an interrupted session restarts
   the plan from its first script. This is a recovery extension for cards that do not
   resume, with the same effect as the retry trigger: scripts that ran already run
@@ -132,8 +145,16 @@ Failures and recovery:
   adds a key set, which then exists); the key set
   stays pending and the old one active.
 
-Scripts for SGP.02 cards (`identity_format` `sgp02`) always go in the indefinite length
-coding SGP.02 2.4.4.4 requires; a custom plan's definite length script is re-encoded.
+Scripts always go in the indefinite length coding, whatever the card: SGP.02 2.4.4.4
+requires it and TS 102 226 recommends it for RAM/RFM over HTTPS (the identity format
+says nothing about the card's profile). A custom plan's definite length script is
+re-encoded.
+
+Locking: a session's lock is held while its request is handled, including the key
+store, HSM and database work, which is bounded to 15 seconds per request; the
+manager's lock is never held while waiting for a session's, so a slow session does
+not hold up other cards. Session rows are written in the order their states were
+taken (a late snapshot never overwrites a later state).
 
 `GET /api/v1/scp81/sessions` lists sessions (TLS cipher, version, max fragment length,
 scripts and responses, error); the console shows them on the card page.
@@ -324,13 +345,15 @@ ciphered under the session key set's DEK (GlobalPlatform Amendment B 3.8). Check
 
 - before sending: the pending set holds the PSK at the card's `psk_kid` and its DEK at
   `psk_kid + 1` (consecutive key identifiers); the card's PSK is stored, not derived;
-- the card's answer: the new KVN, optionally followed by the key check values of the
-  keys sent (GP Card Specification 11.8.3); anything else leaves the old set active;
+- the card's answer: status 9000 and the new KVN followed by the key check value of
+  every key sent (GP Card Specification 11.8.3); anything else (a warning status, a
+  KVN without KCVs) leaves the old set active;
 - activation: the pending set's revision (a hash of its wrapped rows, taken in the same
   snapshot as the keys PUT KEY carried) must be unchanged; if an import replaced the
   set meanwhile, nothing is activated, the session fails and says so. Then, in one
-  transaction, the new set becomes active, the old one retired, the card's KVN moves
-  and its identities are rebuilt.
+  transaction, exactly the rows sent become active (a pending row inserted meanwhile
+  stays pending), the old set is retired, the card's KVN moves and its identities are
+  rebuilt.
 
 ## Interop tests
 
@@ -365,7 +388,8 @@ Cases:
   `cmd/scp81-tlsd/interop/replay_adaptive.py`. It is the vectors' `replay_client.py`
   with two changes: requests follow the Next-URIs the RAS sends (the vectors' RAS
   uses `?cmd=N`, ours per-session unguessable paths; Amendment B leaves the URI to
-  the RAS), and a RAS response the vector cuts short (`partial_bytes`, a simulated
+  the RAS; a vector URI this RAS never sent, such as A.4's resume, becomes a
+  continuation URI of ours it did not hand out), and a RAS response the vector cuts short (`partial_bytes`, a simulated
   link drop) is read whole before the client drops the link.
 
 Scenarios that test how a card handles unusual RAS responses (G4 `rx_*`, G8 4xx/5xx,

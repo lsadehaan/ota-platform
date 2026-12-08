@@ -40,7 +40,18 @@ type ConnInfo struct {
 	Peer     string
 	MFL      int // negotiated max fragment length, 0 = none
 
-	ticket string // the key service ticket of its handshake
+	ticket  string                 // the key service ticket of its handshake
+	failure atomic.Pointer[string] // set when the terminator reported a fatal TLS error
+}
+
+func (ci *ConnInfo) setTLSFailure(reason string) { ci.failure.CompareAndSwap(nil, &reason) }
+
+// tlsFailure is the reason of a fatal TLS error on the connection, or "".
+func (ci *ConnInfo) tlsFailure() string {
+	if r := ci.failure.Load(); r != nil {
+		return *r
+	}
+	return ""
 }
 
 type connInfoKey struct{}

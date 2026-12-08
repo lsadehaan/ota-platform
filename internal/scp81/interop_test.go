@@ -481,11 +481,12 @@ func TestInterop(t *testing.T) {
 // card arrives with nothing to do.
 func (e *env) dropPending() {
 	e.m.mu.Lock()
-	defer e.m.mu.Unlock()
 	delete(e.m.pending, e.cardID)
-	if s := e.m.sessions[e.cardID]; s != nil {
+	s := e.m.sessions[e.cardID]
+	delete(e.m.sessions, e.cardID)
+	e.m.mu.Unlock()
+	if s != nil {
 		s.abandon("interop: reset")
-		delete(e.m.sessions, e.cardID)
 	}
 }
 

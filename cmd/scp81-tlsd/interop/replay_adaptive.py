@@ -27,10 +27,19 @@ import scp81replay as R  # noqa: E402
 
 
 def rewrite_uri(raw, uri_map):
+    """Maps a vector URI to the RAS's. A vector Next-URI this RAS never sent
+    ('/scp81/admin?cmd=N' of a session it does not hold, e.g. A.4's resume)
+    becomes a continuation URI in this RAS's form that it did not hand out:
+    what a card resuming a session the RAS lost would send."""
     line, _, rest = raw.partition(b"\r\n")
     parts = line.split(b" ")
-    if len(parts) == 3 and parts[1].decode() in uri_map:
-        parts[1] = uri_map[parts[1].decode()].encode()
+    if len(parts) == 3:
+        uri = parts[1].decode()
+        if uri in uri_map:
+            parts[1] = uri_map[uri].encode()
+        elif "?cmd=" in uri:
+            base, _, n = uri.partition("?cmd=")
+            parts[1] = ("%s/00000000/%s-000000000000" % (base, n)).encode()
     return b" ".join(parts) + b"\r\n" + rest
 
 

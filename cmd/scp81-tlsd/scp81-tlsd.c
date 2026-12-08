@@ -318,28 +318,42 @@ static int mfl_bytes(SSL *ssl)
 	return 0;
 }
 
+/* How a relayed connection ended. */
+enum relay_end {
+	END_LOCAL,     /* idle timeout, admin.sock closed: send close_notify */
+	END_CLEAN,     /* close_notify from the card: answer it */
+	END_TRANSPORT, /* TCP close/reset, unexpected EOF: no more TLS I/O */
+	END_TLS_FAIL,  /* fatal TLS error: report, no more TLS I/O */
+};
+
 /*
- * tls_failed classifies an SSL_read/SSL_write failure: 1 for a fatal TLS
- * error on an established connection (bad record MAC, decode error, a fatal
- * alert from the peer), 0 for the end of the transport (close_notify, TCP
- * close or reset, unexpected EOF), which Amendment B 3.5 lets the card
- * resume. On 1 the reason token is in reason.
+ * tls_end classifies an SSL_read/SSL_write failure. A close_notify is a clean
+ * end. SSL_ERROR_SYSCALL and an unexpected EOF are the end of the transport,
+ * which Amendment B 3.5 lets the card resume. Any other SSL_ERROR_SSL (bad
+ * record MAC, decode error, a fatal alert from the peer) is a TLS failure;
+ * the reason token goes to reason. After SYSCALL or SSL errors OpenSSL allows
+ * no further I/O on the connection, SSL_shutdown included.
  */
-static int tls_failed(SSL *ssl, int r, char *reason, size_t reasonsz)
+static enum relay_end tls_end(SSL *ssl, int r, char *reason, size_t reasonsz)
 {
-	int e = SSL_get_error(ssl, r);
-	if (e != SSL_ERROR_SSL)
-		return 0;
-	unsigned long err = ERR_peek_last_error();
-	if (ERR_GET_LIB(err) == ERR_LIB_SSL && ERR_GET_REASON(err) == SSL_R_UNEXPECTED_EOF_WHILE_READING)
-		return 0;
-	reason_token(reason, reasonsz, err);
-	return 1;
+	switch (SSL_get_error(ssl, r)) {
+	case SSL_ERROR_ZERO_RETURN:
+		return END_CLEAN;
+	case SSL_ERROR_SSL: {
+		unsigned long err = ERR_peek_last_error();
+		if (ERR_GET_LIB(err) == ERR_LIB_SSL && ERR_GET_REASON(err) == SSL_R_UNEXPECTED_EOF_WHILE_READING)
+			return END_TRANSPORT;
+		reason_token(reason, reasonsz, err);
+		return END_TLS_FAIL;
+	}
+	default:
+		return END_TRANSPORT;
+	}
 }
 
-/* relay copies between the card's TLS connection and admin.sock. It returns
- * 1 if the connection ended with a fatal TLS error (reason set), else 0. */
-static int relay(SSL *ssl, int tcp, int adm, char *reason, size_t reasonsz)
+/* relay copies between the card's TLS connection and admin.sock until one
+ * side ends; it says how (reason set for END_TLS_FAIL). */
+static enum relay_end relay(SSL *ssl, int tcp, int adm, char *reason, size_t reasonsz)
 {
 	unsigned char buf[16384];
 	struct pollfd p[2] = {{.fd = tcp, .events = POLLIN}, {.fd = adm, .events = POLLIN}};
@@ -349,11 +363,11 @@ static int relay(SSL *ssl, int tcp, int adm, char *reason, size_t reasonsz)
 		if (r < 0) {
 			if (errno == EINTR)
 				continue;
-			return 0;
+			return END_LOCAL;
 		}
 		if (r == 0 && !pending) {
 			logf_("idle timeout");
-			return 0;
+			return END_LOCAL;
 		}
 		if (pending || (p[0].revents & (POLLIN | POLLHUP | POLLERR))) {
 			ERR_clear_error();
@@ -361,22 +375,22 @@ static int relay(SSL *ssl, int tcp, int adm, char *reason, size_t reasonsz)
 			if (n <= 0) {
 				if (SSL_get_error(ssl, n) == SSL_ERROR_WANT_READ)
 					continue;
-				return tls_failed(ssl, n, reason, reasonsz);
+				return tls_end(ssl, n, reason, reasonsz);
 			}
 			if (write_all(adm, buf, (size_t)n) < 0)
-				return 0;
+				return END_LOCAL;
 		}
 		if (p[1].revents & (POLLIN | POLLHUP | POLLERR)) {
 			ssize_t n = read(adm, buf, sizeof buf);
 			if (n < 0 && errno == EINTR)
 				continue;
 			if (n <= 0)
-				return 0;
+				return END_LOCAL;
 			for (ssize_t off = 0; off < n;) {
 				ERR_clear_error();
 				int w = SSL_write(ssl, buf + off, (int)(n - off));
 				if (w <= 0)
-					return tls_failed(ssl, w, reason, reasonsz);
+					return tls_end(ssl, w, reason, reasonsz);
 				off += w;
 			}
 		}
@@ -420,17 +434,26 @@ static void *serve(void *arg)
 	set_timeouts(adm, cfg.idle_ms);
 	set_timeouts(c->fd, cfg.idle_ms);
 	char why[80];
-	if (relay(ssl, c->fd, adm, why, sizeof why)) {
+	switch (relay(ssl, c->fd, adm, why, sizeof why)) {
+	case END_TLS_FAIL: {
 		/* Tell the engine before closing admin.sock, so the session ends
 		 * instead of waiting for a resume (Amendment B 3.3.1, 3.3.4). */
 		logf_("peer=%s identity=%s TLS failure: %s", c->peer, c->ident, why);
 		char req[8 + TICKET_LEN + 80];
 		int n = snprintf(req, sizeof req, "END %s %s\n", c->ticket, why);
 		char resp[16];
-		keysvc(req, (size_t)n, resp, sizeof resp);
-	} else {
+		if (n <= 0 || (size_t)n >= sizeof req || keysvc(req, (size_t)n, resp, sizeof resp) < 0 || strncmp(resp, "OK", 2) != 0)
+			logf_("peer=%s identity=%s TLS failure NOT reported to the engine: the session waits for a resume", c->peer, c->ident);
+		break;
+	}
+	case END_TRANSPORT:
+		logf_("peer=%s identity=%s connection lost", c->peer, c->ident);
+		break;
+	case END_CLEAN:
+	case END_LOCAL:
 		SSL_shutdown(ssl);
 		logf_("peer=%s identity=%s closed", c->peer, c->ident);
+		break;
 	}
 done:
 	OPENSSL_cleanse(c->ticket, sizeof c->ticket);
