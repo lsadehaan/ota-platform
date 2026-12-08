@@ -1,0 +1,5 @@
+# Tests that may skip in the fast tier (tools/testreport). Any other skipped
+# test fails CI: a test that skips proves nothing.
+#
+# Format: <package> <test>  # <reason>
+# Example: ota-platform/pkg/foo TestNeedsCardReader  # needs a PC/SC reader; runs in the release tier
