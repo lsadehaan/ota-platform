@@ -140,16 +140,6 @@ type MessageMetrics struct {
 	Undelivered int64
 }
 
-// CardKeyRecord holds cryptographic key material for a SIM card.
-type CardKeyRecord struct {
-	CardID    string
-	EncKey    []byte
-	AuthKey   []byte
-	KEK       []byte
-	ProfileID string
-	MSISDN    string
-}
-
 // CardCounterRecord holds a counter value for a (card, application) pair.
 type CardCounterRecord struct {
 	CardID        string

@@ -18,6 +18,7 @@ import (
 	"gorm.io/gorm"
 
 	"ota-platform/internal/db"
+	"ota-platform/internal/keystore"
 	"ota-platform/internal/store"
 )
 
@@ -153,10 +154,34 @@ type cardFields struct {
 	Status    *string `json:"status"`
 }
 
+// cardKeyInput are the SCP80 keys given with a card write (nil = not given).
+type cardKeyInput struct {
+	kic, kid, kek []byte
+	clearKEK      bool
+}
+
+func (k *cardKeyInput) any() bool { return k.kic != nil || k.kid != nil || k.kek != nil || k.clearKEK }
+
+func (k *cardKeyInput) wipe() {
+	clear(k.kic)
+	clear(k.kid)
+	clear(k.kek)
+}
+
 // applyCard copies the given fields onto card and validates the result
-// (keys against the profile's algorithms). On create every field except kek
-// and status is required.
-func (a *API) applyCard(ctx context.Context, card *db.Card, f cardFields, create bool) error {
+// (given keys against the profile's algorithms). On create every field
+// except kek and status is required.
+func (a *API) applyCard(ctx context.Context, card *db.Card, f cardFields, create bool) (*cardKeyInput, error) {
+	keys := &cardKeyInput{}
+	err := a.applyCardFields(ctx, card, f, create, keys)
+	if err != nil {
+		keys.wipe()
+		return nil, err
+	}
+	return keys, nil
+}
+
+func (a *API) applyCardFields(ctx context.Context, card *db.Card, f cardFields, create bool, keys *cardKeyInput) error {
 	if create {
 		for _, r := range []struct {
 			name    string
@@ -202,19 +227,19 @@ func (a *API) applyCard(ctx context.Context, card *db.Card, f cardFields, create
 		card.ProfileID = pid
 	}
 	if f.KIc != nil {
-		if card.EncKey, err = parseKey("kic", *f.KIc); err != nil {
+		if keys.kic, err = parseKey("kic", *f.KIc); err != nil {
 			return err
 		}
 	}
 	if f.KID != nil {
-		if card.AuthKey, err = parseKey("kid", *f.KID); err != nil {
+		if keys.kid, err = parseKey("kid", *f.KID); err != nil {
 			return err
 		}
 	}
 	if f.KEK != nil {
 		if strings.TrimSpace(*f.KEK) == "" {
-			card.KEK = nil
-		} else if card.KEK, err = parseKey("kek", *f.KEK); err != nil {
+			keys.clearKEK = true
+		} else if keys.kek, err = parseKey("kek", *f.KEK); err != nil {
 			return err
 		}
 	}
@@ -229,10 +254,41 @@ func (a *API) applyCard(ctx context.Context, card *db.Card, f cardFields, create
 	if err != nil {
 		return err
 	}
-	if err := checkKey("kic", card.EncKey, kicAlgos); err != nil {
+	if keys.kic != nil {
+		if err := checkKey("kic", keys.kic, kicAlgos); err != nil {
+			return err
+		}
+	}
+	if keys.kek != nil {
+		if err := checkKey("kek", keys.kek, kicAlgos); err != nil {
+			return err
+		}
+	}
+	if keys.kid != nil {
+		return checkKey("kid", keys.kid, kidAlgos)
+	}
+	return nil
+}
+
+// writeCardKeys stores the given SCP80 keys in the key store, inside tx,
+// over the key sets the card's profile uses; a cleared KEK is removed.
+func (a *API) writeCardKeys(ctx context.Context, tx *gorm.DB, card db.Card, keys *cardKeyInput) error {
+	if keys.clearKEK {
+		if err := a.keys.DeleteKeys(ctx, tx, card.ID, keystore.TypeKIK); err != nil {
+			return err
+		}
+	}
+	if keys.kic == nil && keys.kid == nil && keys.kek == nil {
+		return nil
+	}
+	sets, err := keystore.ProfileKeysets(ctx, tx, card.ProfileID)
+	if err != nil {
 		return err
 	}
-	return checkKey("kid", card.AuthKey, kidAlgos)
+	if err := a.keys.PutKeys(ctx, tx, card.ID, "api:cards", keystore.SCP80Keys(sets, keys.kic, keys.kid, keys.kek)); err != nil {
+		return errInvalid("%s", strings.TrimPrefix(err.Error(), "keystore: "))
+	}
+	return nil
 }
 
 // cardWriteError maps the unique constraints of cards to 409s.
@@ -299,15 +355,18 @@ func (a *API) createCard(c *gin.Context) {
 	}
 	ctx := c.Request.Context()
 	card := db.Card{ID: uuid.New()}
-	if err := a.applyCard(ctx, &card, req, true); err != nil {
+	keys, err := a.applyCard(ctx, &card, req, true)
+	if err != nil {
 		a.fail(c, err)
 		return
 	}
-	if err := a.db.WithContext(ctx).Omit("Profile").Create(&card).Error; err != nil {
-		a.fail(c, cardWriteError(err, card))
-		return
-	}
-	if err := a.writeCardKeys(ctx, card); err != nil {
+	defer keys.wipe()
+	if err := a.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Omit("Profile").Create(&card).Error; err != nil {
+			return cardWriteError(err, card)
+		}
+		return a.writeCardKeys(ctx, tx, card, keys)
+	}); err != nil {
 		a.fail(c, err)
 		return
 	}
@@ -317,19 +376,6 @@ func (a *API) createCard(c *gin.Context) {
 		return
 	}
 	single(c, http.StatusCreated, v)
-}
-
-// writeCardKeys hands the stored card's keys to the key writer (which may keep
-// them elsewhere, e.g. an HSM-backed store). It runs after the card row is
-// committed: the Postgres writer updates that same row.
-func (a *API) writeCardKeys(ctx context.Context, card db.Card) error {
-	if a.cardKeys == nil {
-		return nil
-	}
-	if err := a.cardKeys.WriteCardKeys(ctx, card.ID.String(), card.EncKey, card.AuthKey, card.KEK, card.ProfileID.String(), card.MSISDN); err != nil {
-		return fmt.Errorf("write card keys: %w", err)
-	}
-	return nil
 }
 
 func (a *API) getCard(c *gin.Context) {
@@ -374,23 +420,25 @@ func (a *API) updateCard(c *gin.Context) {
 		a.fail(c, err)
 		return
 	}
-	if err := a.applyCard(ctx, &card, req, false); err != nil {
+	keys, err := a.applyCard(ctx, &card, req, false)
+	if err != nil {
 		a.fail(c, err)
 		return
 	}
-	keysChanged := req.KIc != nil || req.KID != nil || req.KEK != nil || req.MSISDN != nil || req.ProfileID != nil
-	if err := a.db.WithContext(ctx).Model(&db.Card{}).Where("id = ?", id).Updates(map[string]any{
-		"iccid": card.ICCID, "imsi": card.IMSI, "msisdn": card.MSISDN, "profile_id": card.ProfileID,
-		"enc_key": card.EncKey, "auth_key": card.AuthKey, "kek": card.KEK, "status": card.Status,
-	}).Error; err != nil {
-		a.fail(c, cardWriteError(err, card))
-		return
-	}
-	if keysChanged {
-		if err := a.writeCardKeys(ctx, card); err != nil {
-			a.fail(c, err)
-			return
+	defer keys.wipe()
+	if err := a.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(&db.Card{}).Where("id = ?", id).Updates(map[string]any{
+			"iccid": card.ICCID, "imsi": card.IMSI, "msisdn": card.MSISDN, "profile_id": card.ProfileID, "status": card.Status,
+		}).Error; err != nil {
+			return cardWriteError(err, card)
 		}
+		if keys.any() {
+			return a.writeCardKeys(ctx, tx, card, keys)
+		}
+		return nil
+	}); err != nil {
+		a.fail(c, err)
+		return
 	}
 	v, err := a.cardView(ctx, id)
 	if err != nil {
@@ -407,8 +455,7 @@ func (a *API) deleteCard(c *gin.Context) {
 		return
 	}
 	ctx := c.Request.Context()
-	card, err := a.loadCard(ctx, id)
-	if err != nil {
+	if _, err := a.loadCard(ctx, id); err != nil {
 		a.fail(c, err)
 		return
 	}
@@ -428,10 +475,6 @@ func (a *API) deleteCard(c *gin.Context) {
 	if err := a.db.WithContext(ctx).Delete(&db.Card{}, "id = ?", id).Error; err != nil {
 		a.fail(c, err)
 		return
-	}
-	if a.cardKeys != nil {
-		_ = a.cardKeys.DeleteCardKeys(ctx, id.String())
-		_ = a.cardKeys.DeleteMSISDNMapping(ctx, card.MSISDN)
 	}
 	single(c, http.StatusOK, gin.H{"id": id})
 }
@@ -531,6 +574,7 @@ func (a *API) importCards(c *gin.Context) {
 	type profileInfo struct {
 		id       uuid.UUID
 		kic, kid []string
+		sets     []keystore.ProfileKeyset
 	}
 	profiles := map[string]*profileInfo{}
 	lookupProfile := func(name string) (*profileInfo, error) {
@@ -549,7 +593,11 @@ func (a *API) importCards(c *gin.Context) {
 		if err != nil {
 			return nil, err
 		}
-		profiles[name] = &profileInfo{id: prof.ID, kic: kic, kid: kid}
+		sets, err := keystore.ProfileKeysets(ctx, a.db, prof.ID)
+		if err != nil {
+			return nil, err
+		}
+		profiles[name] = &profileInfo{id: prof.ID, kic: kic, kid: kid, sets: sets}
 		return profiles[name], nil
 	}
 
@@ -580,8 +628,21 @@ func (a *API) importCards(c *gin.Context) {
 	}
 	defer func() { _ = conn.Close() }()
 
+	// Cards go in by COPY (duplicates skipped); the keys of the inserted
+	// ones then go to the key store as one import batch per flush.
 	const batchSize = 5000
 	batch := make([]db.Card, 0, batchSize)
+	batchKeys := make([]keystore.CardKeys, 0, batchSize)
+	wipe := func() {
+		for _, ck := range batchKeys {
+			for _, ks := range ck.Keysets {
+				for _, k := range ks.Keys {
+					clear(k.Value)
+				}
+			}
+		}
+	}
+	defer wipe()
 	flush := func() error {
 		if len(batch) == 0 {
 			return nil
@@ -592,23 +653,24 @@ func (a *API) importCards(c *gin.Context) {
 		}
 		created += int(res.Inserted)
 		skipped += int(res.Skipped)
-		if a.cardKeys != nil && len(res.InsertedIDs) > 0 {
+		if len(res.InsertedIDs) > 0 {
 			inserted := make(map[uuid.UUID]bool, len(res.InsertedIDs))
 			for _, id := range res.InsertedIDs {
 				inserted[id] = true
 			}
-			var recs []store.CardKeyRecord
-			for _, card := range batch {
+			kb := keystore.ImportBatch{Source: "cards-import", CreatedBy: keyName(c)}
+			for i, card := range batch {
 				if inserted[card.ID] {
-					recs = append(recs, store.CardKeyRecord{CardID: card.ID.String(), EncKey: card.EncKey, AuthKey: card.AuthKey,
-						KEK: card.KEK, ProfileID: card.ProfileID.String(), MSISDN: card.MSISDN})
+					kb.Cards = append(kb.Cards, batchKeys[i])
 				}
 			}
-			if err := a.cardKeys.WriteCardKeysBatch(ctx, recs); err != nil {
-				return fmt.Errorf("write card keys: %w", err)
+			if _, err := a.keys.ImportCards(ctx, kb, keystore.ImportOptions{Mode: keystore.ModeUpsert}); err != nil {
+				return fmt.Errorf("store card keys: %w", err)
 			}
 		}
+		wipe()
 		batch = batch[:0]
+		batchKeys = batchKeys[:0]
 		return nil
 	}
 
@@ -666,14 +728,19 @@ func (a *API) importCards(c *gin.Context) {
 			addDetail(line, err.Error())
 			continue
 		}
-		card := db.Card{ID: uuid.New(), ICCID: iccid, IMSI: imsi, MSISDN: msisdn, ProfileID: prof.id, EncKey: kic, AuthKey: kid, Status: "active"}
+		card := db.Card{ID: uuid.New(), ICCID: iccid, IMSI: imsi, MSISDN: msisdn, ProfileID: prof.id, Status: "active"}
+		var kek []byte
 		if _, ok := col["kek"]; ok && field(rec, "kek") != "" {
-			if card.KEK, err = parseKey("kek", field(rec, "kek")); err != nil {
+			if kek, err = parseKey("kek", field(rec, "kek")); err == nil {
+				err = checkKey("kek", kek, prof.kic)
+			}
+			if err != nil {
 				addDetail(line, err.Error())
 				continue
 			}
 		}
 		batch = append(batch, card)
+		batchKeys = append(batchKeys, keystore.CardKeys{ICCID: iccid, Line: line, Keysets: importKeysets(keystore.SCP80Keys(prof.sets, kic, kid, kek))})
 		if len(batch) >= batchSize {
 			if err := flush(); err != nil {
 				a.fail(c, err)
@@ -718,4 +785,18 @@ func (a *API) exportCards(c *gin.Context) {
 		}
 		last, lastID = views[len(views)-1].CreatedAt, views[len(views)-1].ID
 	}
+}
+
+// importKeysets groups clear keys by KVN for an import batch.
+func importKeysets(keys []keystore.KeyValue) []keystore.Keyset {
+	var out []keystore.Keyset
+	for _, k := range keys {
+		i := slices.IndexFunc(out, func(ks keystore.Keyset) bool { return ks.KVN == int(k.KVN) })
+		if i < 0 {
+			out = append(out, keystore.Keyset{KVN: int(k.KVN)})
+			i = len(out) - 1
+		}
+		out[i].Keys = append(out[i].Keys, keystore.Key{KID: int(k.KID), Type: k.Type, Algorithm: k.Algorithm, Value: k.Value})
+	}
+	return out
 }

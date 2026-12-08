@@ -1,12 +1,13 @@
--- 006: SCP81 (GlobalPlatform Amendment B, RAM over HTTP over TLS-PSK).
+-- 007: SCP81 (GlobalPlatform Amendment B, RAM over HTTP over TLS-PSK).
 --
--- * card_keys holds Security Domain keys by (card, key version, key id):
---   SCP81 PSK TLS keys (type '85') and their AES DEKs (type '88'). Values are
---   lab/test keys in the software key store; an HSM backend keeps references.
+-- * Keys live in card_keys (006, wrapped under the key store master key):
+--   SCP81 PSKs are type scp81_psk ('85'), their DEKs scp81_dek ('88').
 -- * scp81_cards says which SD and key set a card's admin sessions use and how
 --   its PSK identity is formed; scp81_identities maps the identity a card
---   sends in ClientKeyExchange to its key (one row per key set, so a card that
---   moved to a new key set is still recognised).
+--   sends in ClientKeyExchange (exact bytes, up to 255) to (card, KVN, KID):
+--   one row per key set, so a card that moved to a new key set is still
+--   recognised. A card's PSK is stored (card_keys) or derived by a registered
+--   deriver from a master key reference and the identity (psk_source).
 -- * scp81_sessions records each admin session: TLS parameters and the result
 --   of every script.
 -- * Card states awaiting_session (trigger delivered, waiting for the card's
@@ -17,31 +18,22 @@
 --   group or for the deployment, independently of where the TLS terminator
 --   listens (NAT, WireGuard, relays).
 
-CREATE TABLE card_keys (
-    card_id    UUID NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
-    kvn        SMALLINT NOT NULL CHECK (kvn BETWEEN 1 AND 127),
-    kid        SMALLINT NOT NULL CHECK (kid BETWEEN 1 AND 127),
-    key_type   TEXT NOT NULL CHECK (key_type IN ('psk_tls', 'aes')),
-    key_value  BYTEA NOT NULL,
-    kcv        BYTEA NOT NULL,
-    status     TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'pending', 'retired')),
-    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    PRIMARY KEY (card_id, kvn, kid)
-);
-
 CREATE TABLE scp81_cards (
     card_id         UUID PRIMARY KEY REFERENCES cards(id) ON DELETE CASCADE,
     sd_aid          BYTEA NOT NULL CHECK (length(sd_aid) BETWEEN 5 AND 16),
     eid             TEXT CHECK (eid ~ '^[0-9]{32}$'),
     identity_format TEXT NOT NULL CHECK (identity_format IN ('sgp02', 'opaque')),
-    opaque_identity BYTEA CHECK (opaque_identity IS NULL OR length(opaque_identity) BETWEEN 1 AND 128),
+    opaque_identity BYTEA CHECK (opaque_identity IS NULL OR length(opaque_identity) BETWEEN 1 AND 255),
     kvn             SMALLINT NOT NULL CHECK (kvn BETWEEN 1 AND 127),
     psk_kid         SMALLINT NOT NULL DEFAULT 1 CHECK (psk_kid BETWEEN 1 AND 126),
     connect_ip      INET,
     connect_port    INT CHECK (connect_port BETWEEN 1 AND 65535),
     http_host       TEXT,
+    psk_source      TEXT NOT NULL DEFAULT 'stored' CHECK (psk_source IN ('stored', 'derived')),
+    psk_deriver     TEXT,
+    psk_master_key_ref TEXT,
     updated_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CHECK (psk_source <> 'derived' OR (psk_deriver IS NOT NULL AND psk_master_key_ref IS NOT NULL)),
     CHECK (identity_format <> 'sgp02' OR eid IS NOT NULL),
     CHECK (identity_format <> 'opaque' OR opaque_identity IS NOT NULL)
 );
@@ -56,11 +48,10 @@ CREATE TABLE scp81_group_endpoints (
 
 CREATE TABLE scp81_identities (
     lookup_key BYTEA PRIMARY KEY,      -- 'sgp02:' + decoded TLVs, or 'opaque:' + the exact bytes
-    identity   BYTEA NOT NULL,         -- as the card sends it
-    card_id    UUID NOT NULL,
+    identity   BYTEA NOT NULL CHECK (length(identity) BETWEEN 1 AND 255), -- as the card sends it
+    card_id    UUID NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
     kvn        SMALLINT NOT NULL,
-    kid        SMALLINT NOT NULL,
-    FOREIGN KEY (card_id, kvn, kid) REFERENCES card_keys (card_id, kvn, kid) ON DELETE CASCADE
+    kid        SMALLINT NOT NULL
 );
 CREATE INDEX idx_scp81_identities_card ON scp81_identities (card_id);
 

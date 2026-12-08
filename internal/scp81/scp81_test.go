@@ -4,10 +4,14 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
+	mrand "math/rand/v2"
 	"net"
 	"net/http"
 	"net/netip"
@@ -103,21 +107,21 @@ func newEnv(t *testing.T, plan *Plan) *env {
 	n := fmt.Sprintf("%d%03d", time.Now().UnixNano()%1e9, cardSeq)
 	var profileID, cardID, campID string
 	must(t, db.Raw(`INSERT INTO profiles (name) VALUES (?) RETURNING id::text`, "scp81-"+n).Scan(&profileID).Error)
-	must(t, db.Raw(`INSERT INTO cards (iccid, imsi, msisdn, profile_id, enc_key, auth_key) VALUES (?, ?, ?, ?, ?, ?) RETURNING id::text`,
-		"8999"+n, "00101"+n, "999"+n, profileID, make([]byte, 16), make([]byte, 16)).Scan(&cardID).Error)
+	must(t, db.Raw(`INSERT INTO cards (iccid, imsi, msisdn, profile_id) VALUES (?, ?, ?, ?) RETURNING id::text`,
+		"8999"+n, "00101"+n, "999"+n, profileID).Scan(&cardID).Error)
 	tp, _ := json.Marshal(map[string]any{"scp81": plan})
 	must(t, db.Raw(`INSERT INTO campaigns (name, campaign_type, status, template_params) VALUES (?, 'scp81', 'running', ?) RETURNING id::text`,
 		"scp81-"+n, tp).Scan(&campID).Error)
-	st := NewStore(db)
-	ctx := context.Background()
-	eid := fmt.Sprintf("8999901000000000000%013d", time.Now().UnixNano()%1e13)
-	must(t, st.PutCardSettings(ctx, cardID, CardSettings{SDAID: labISD, EID: eid, IdentityFormat: "sgp02", KVN: 0x40, PSKKID: 1}))
-	must(t, st.PutKeyset(ctx, cardID, 0x40, "active", []KeyInput{{KID: 1, Type: "psk_tls", Value: labPSK40}, {KID: 2, Type: "aes", Value: labDEK40}}))
-
 	ev := &recorder{}
 	cfg := &Config{SocketDir: dir, SidecarUID: -1, AdminPath: "/scp81/admin", BearerType: 3, BufferSize: 1400,
 		SessionTimeout: 30 * time.Second, ResumeWindow: time.Second, MaxSessions: 8, SendAgentID: true}
-	m := NewManager(cfg, db, keystore.NewSoftwarePSKStore(db), ev, zap.NewNop())
+	ks := keystore.NewStore(db, testWrapper(t), nil)
+	m := NewManager(cfg, db, ks, keystore.NewSoftwarePSKStore(keystore.Config{}, ks, zap.NewNop()), ev, zap.NewNop())
+	st := m.Store()
+	ctx := context.Background()
+	eid := fmt.Sprintf("8999901000000000000%013d", time.Now().UnixNano()%1e13)
+	must(t, st.PutCardSettings(ctx, cardID, CardSettings{SDAID: labISD, EID: eid, IdentityFormat: "sgp02", KVN: 0x40, PSKKID: 1}))
+	must(t, st.PutKeyset(ctx, cardID, 0x40, "active", labKeyset(labPSK40, labDEK40)))
 	runCtx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { _ = m.Run(runCtx); close(done) }()
@@ -411,10 +415,15 @@ func TestResumeWithResults(t *testing.T) {
 	if r := c.mustPost(next, h, b); r.status != 200 || r.header.Get("Content-Type") != scp81.ContentTypeRFM {
 		t.Fatalf("%d %v", r.status, r.header)
 	}
-	recs, _ := e.m.store.Sessions(context.Background(), SessionFilter{CardID: e.cardID})
-	if len(recs) != 1 || recs[0].Resumes != 1 {
-		t.Fatalf("%+v", recs)
+	var recs []SessionRecord
+	for i := 0; i < 100; i++ { // the session row is written asynchronously
+		recs, _ = e.m.store.Sessions(context.Background(), SessionFilter{CardID: e.cardID})
+		if len(recs) == 1 && recs[0].Resumes == 1 {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
+	t.Fatalf("%+v", recs)
 }
 
 func TestInterruptedSessionTimesOutRetryable(t *testing.T) {
@@ -511,7 +520,7 @@ func TestRotatePSK(t *testing.T) {
 	must(t, err)
 	e := newEnv(t, plan)
 	ctx := context.Background()
-	must(t, e.m.store.PutKeyset(ctx, e.cardID, 0x41, "pending", []KeyInput{{KID: 1, Type: "psk_tls", Value: labPSK41}, {KID: 2, Type: "aes", Value: labDEK40}}))
+	must(t, e.m.store.PutKeyset(ctx, e.cardID, 0x41, "pending", labKeyset(labPSK41, labDEK40)))
 	e.trigger("cccccccc-cccc-cccc-cccc-cccccccccccc")
 	tk, _ := e.handshake(e.identity(0x40))
 	c := e.connect(tk)
@@ -565,6 +574,76 @@ func TestOpaqueIdentityExact(t *testing.T) {
 	e.handshake([]byte("card-" + e.eid))
 }
 
+// syntheticIdentity is an operator-style opaque identity: n bytes from a
+// fixed seed, the tail made unique per test card (synthetic, no real data).
+func syntheticIdentity(e *env, n int) []byte {
+	b := make([]byte, n)
+	_, _ = mrand.NewChaCha8([32]byte{0x81, byte(n)}).Read(b)
+	copy(b[n-13:], e.eid[19:])
+	return b
+}
+
+// testDeriver stands in for an operator PSK derivation backend: an HMAC
+// over the reference, the identity and the ICCID. Test only; it is not any
+// real method.
+type testDeriver struct{}
+
+func (testDeriver) DerivePSK(_ context.Context, r keystore.DeriveRequest) ([]byte, error) {
+	h := hmac.New(sha256.New, []byte(r.MasterKeyRef))
+	h.Write(r.Identity)
+	h.Write([]byte(r.Card.ICCID))
+	return h.Sum(nil)[:16], nil
+}
+
+func init() {
+	keystore.RegisterDeriver("test-hmac", func(keystore.Config, *zap.Logger) (keystore.PSKDeriver, error) { return testDeriver{}, nil })
+}
+
+func TestDerivedPSKWithLongOpaqueIdentity(t *testing.T) {
+	e := newEnv(t, twoStepPlan(t))
+	ctx := context.Background()
+	id := syntheticIdentity(e, 74)
+	must(t, e.m.store.PutCardSettings(ctx, e.cardID, CardSettings{SDAID: labISD, IdentityFormat: "opaque", OpaqueIdentity: id,
+		KVN: 0x40, PSKKID: 1, PSKSource: keystore.PSKDerived, PSKDeriver: "test-hmac", PSKMasterKeyRef: "lab-master-1"}))
+	var iccid string
+	must(t, e.db.Raw(`SELECT iccid FROM cards WHERE id = ?`, e.cardID).Scan(&iccid).Error)
+	want, _ := testDeriver{}.DerivePSK(ctx, keystore.DeriveRequest{MasterKeyRef: "lab-master-1", Identity: id, Card: keystore.DeriveCard{ICCID: iccid}})
+	e.trigger("dddddddd-dddd-dddd-dddd-dddddddddddd")
+	tk, psk := e.handshake(id)
+	if !bytes.Equal(psk, want) {
+		t.Fatal("derived PSK not handed to the terminator")
+	}
+	c := e.connect(tk)
+	if r := c.mustPost("/scp81/admin", nil, nil); r.status != 200 {
+		t.Fatalf("%d", r.status)
+	}
+	// Exact match only: one byte changed is unknown.
+	other := append([]byte(nil), id...)
+	other[40] ^= 0x01
+	if r := e.keyReq("PSK " + hex.EncodeToString(other) + "\n"); r != "NO" {
+		t.Fatal("near-identical identity accepted")
+	}
+	// A derived card needs a deriver and a reference.
+	if err := e.m.store.PutCardSettings(ctx, e.cardID, CardSettings{SDAID: labISD, IdentityFormat: "opaque", OpaqueIdentity: id,
+		KVN: 0x40, PSKKID: 1, PSKSource: keystore.PSKDerived}); err == nil {
+		t.Fatal("derived PSK without a deriver accepted")
+	}
+}
+
+func TestStoredPSKWith128ByteIdentity(t *testing.T) {
+	e := newEnv(t, twoStepPlan(t))
+	ctx := context.Background()
+	id := syntheticIdentity(e, 128)
+	must(t, e.m.store.PutCardSettings(ctx, e.cardID, CardSettings{SDAID: labISD, IdentityFormat: "opaque", OpaqueIdentity: id, KVN: 0x40, PSKKID: 1}))
+	if _, psk := e.handshake(id); !bytes.Equal(psk, labPSK40) {
+		t.Fatal("stored PSK not resolved")
+	}
+	if err := e.m.store.PutCardSettings(ctx, e.cardID, CardSettings{SDAID: labISD, IdentityFormat: "opaque",
+		OpaqueIdentity: make([]byte, 256), KVN: 0x40, PSKKID: 1}); err == nil {
+		t.Fatal("256-byte identity accepted")
+	}
+}
+
 func TestPlanValidation(t *testing.T) {
 	for _, p := range []Plan{
 		{},
@@ -584,3 +663,22 @@ func TestPlanValidation(t *testing.T) {
 }
 
 func mustAddr(s string) netip.Addr { return netip.MustParseAddr(s) }
+
+// labKeyset is an SCP81 key set: PSK (KID 1) and DEK (KID 2), copies.
+func labKeyset(psk, dek []byte) []keystore.KeyValue {
+	return []keystore.KeyValue{
+		{KID: 1, Type: keystore.TypePSK, Value: append([]byte(nil), psk...)},
+		{KID: 2, Type: keystore.TypeDEK, Value: append([]byte(nil), dek...)},
+	}
+}
+
+func testWrapper(t *testing.T) *keystore.SoftwareWrapper {
+	t.Helper()
+	k := make([]byte, 32)
+	if _, err := rand.Read(k); err != nil {
+		t.Fatal(err)
+	}
+	w, err := keystore.NewSoftwareWrapper(k)
+	must(t, err)
+	return w
+}

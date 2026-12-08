@@ -23,6 +23,7 @@ import (
 	"ota-platform/internal/controlplane"
 	"ota-platform/internal/db"
 	"ota-platform/internal/executor"
+	"ota-platform/internal/keystore"
 	"ota-platform/internal/observability"
 	"ota-platform/internal/pgstore"
 	"ota-platform/internal/pipeline"
@@ -77,7 +78,19 @@ func run(ctx context.Context, logger *zap.Logger) error {
 
 	// 4. Stores.
 	queryStore := pgstore.NewQueryStore(database)
-	cardKeyStore := pgstore.NewCardKeyStore(database, logger.Named("card-keys"))
+	counterReader := pgstore.NewCardCounterReader(database, logger.Named("counters"))
+	ksCfg, err := keystore.ConfigFromEnv()
+	if err != nil {
+		logger.Fatal("key store configuration", zap.Error(err))
+	}
+	keyStore, err := keystore.Open(ksCfg, database)
+	if err != nil {
+		logger.Fatal("key store", zap.Error(err))
+	}
+	execKeys, cryptoProvider, err := keystore.Build(ksCfg, keyStore, database, logger.Named("keystore"))
+	if err != nil {
+		logger.Fatal("key store backend", zap.Error(err))
+	}
 	counterStore := pgstore.NewCounterStore(pgstore.NewDBCounterAllocator(database))
 	coordination := pgstore.NewCoordinationStore(database)
 	leases := pgstore.NewLeaseStore(database)
@@ -102,8 +115,8 @@ func run(ctx context.Context, logger *zap.Logger) error {
 		coordination,
 		leases,
 		responseTimeout,
-		cardKeyStore,
-		nil, // software crypto
+		execKeys,
+		cryptoProvider, // nil: software crypto with the unwrapped keys
 		smsProducer, logProducer, eventProducer, stateWriter,
 		counterStore,
 		&wsHubAdapter{hub: wsHub},
@@ -113,7 +126,7 @@ func run(ctx context.Context, logger *zap.Logger) error {
 	go cardWorker.RunSweeper(runCtx, time.Duration(envInt("ENGINE_SWEEP_INTERVAL_SEC", 3))*time.Second)
 
 	// 8. Planner.
-	preloader := pgstore.NewBatchPreloader(database, counterStore, cardWorker, logger.Named("preloader"))
+	preloader := pgstore.NewBatchPreloader(database, counterStore, keyStore, cardWorker, logger.Named("preloader"))
 	plannerSvc := planner.NewService(database, pipeline.NewPlannerPublisher(bus.ActivateCh), preloader, logger.Named("planner"))
 
 	// 9. In-process SMPP gateway.
@@ -138,7 +151,7 @@ func run(ctx context.Context, logger *zap.Logger) error {
 
 	// 10. Campaign service + API.
 	campaignSvc := controlplane.NewCampaignService(database, coordination, queryStore, wsHub, logger.Named("campaign"))
-	api := controlplane.NewAPI(database, campaignSvc, queryStore, cardKeyStore, cardKeyStore, wsHub, logger.Named("api"))
+	api := controlplane.NewAPI(database, campaignSvc, queryStore, keyStore, counterReader, wsHub, logger.Named("api"))
 	api.SetChannelStats(bus)
 
 	// 11. Workers.

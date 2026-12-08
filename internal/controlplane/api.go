@@ -25,6 +25,7 @@ import (
 	"gorm.io/gorm"
 
 	"ota-platform/internal/db"
+	"ota-platform/internal/keystore"
 )
 
 // API owns the control-plane HTTP surface (docs/api-v1.md) and serves the
@@ -33,7 +34,7 @@ type API struct {
 	db          *gorm.DB
 	campaign    *CampaignService
 	query       QueryStore
-	cardKeys    CardKeyWriter
+	keys        *keystore.Store
 	counterRead CounterReader
 	wsHub       *WSHub
 	logger      *zap.Logger
@@ -50,12 +51,12 @@ type API struct {
 
 // NewAPI creates the API. It reads API_KEY, OTA_WEB_DIR, OTA_PRODUCT_NAME,
 // OTA_SIM_VIEW_URL and OTA_LAB from the environment.
-func NewAPI(database *gorm.DB, campaignSvc *CampaignService, queryStore QueryStore, cardKeys CardKeyWriter, counterRead CounterReader, wsHub *WSHub, logger *zap.Logger) *API {
+func NewAPI(database *gorm.DB, campaignSvc *CampaignService, queryStore QueryStore, keys *keystore.Store, counterRead CounterReader, wsHub *WSHub, logger *zap.Logger) *API {
 	a := &API{
 		db:           database,
 		campaign:     campaignSvc,
 		query:        queryStore,
-		cardKeys:     cardKeys,
+		keys:         keys,
 		counterRead:  counterRead,
 		wsHub:        wsHub,
 		logger:       logger,
@@ -123,6 +124,9 @@ func (a *API) SetupRouter() *gin.Engine {
 		v1.PUT("/cards/:id", operate, a.updateCard)
 		v1.DELETE("/cards/:id", operate, a.deleteCard)
 		v1.GET("/cards/:id/counters", read, a.getCardCounters)
+		v1.GET("/cards/:id/keys", read, a.getCardKeys)
+		v1.GET("/key-imports", admin, a.listKeyImports)
+		v1.POST("/key-imports", admin, a.importKeys)
 		v1.GET("/cards/:id/messages", read, a.listCardMessages)
 
 		v1.GET("/card-groups", read, a.listCardGroups)

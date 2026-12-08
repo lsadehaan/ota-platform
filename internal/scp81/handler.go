@@ -21,9 +21,6 @@ import (
 // maxBody bounds a card's POST body (a response script).
 const maxBody = 64 << 10
 
-// errProtocol marks requests that break Amendment B 3.4: the session closes.
-var errProtocol = errors.New("protocol error")
-
 // ServeHTTP handles the card's POSTs (Amendment B 3.4, 3.5; SGP.02 2.4.4).
 //
 //   - First POST to AdminPath, no body: the first script (200) or, with
@@ -82,7 +79,7 @@ func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if c, ok := s.answered[path]; ok {
-		if !(resume && s.postsOnConn == 1) {
+		if !resume || s.postsOnConn != 1 {
 			s.mu.Unlock()
 			s.protocolError(w, "repeated request without X-Admin-Resume")
 			return
@@ -141,11 +138,14 @@ func (m *Manager) sessionFor(ctx context.Context, ci *ConnInfo, path string, res
 			s.mu.Unlock()
 			m.mu.Unlock()
 			return s, 0, ""
-		case s.connID != 0:
-			s.mu.Unlock()
-			m.mu.Unlock()
-			return nil, http.StatusConflict, "the card already has an admin session open"
 		case resume:
+			// A resume on a new TLS connection (authenticated with the card's
+			// key) takes the session over, also before the old connection's
+			// close was seen: the card only resumes after losing it. Requests
+			// still arriving on the old connection then get 409.
+			if s.connID != 0 {
+				m.logger.Info("scp81: resume takes over a connection not yet seen closed", zap.String("session_id", s.id))
+			}
 			s.connID, s.info, s.postsOnConn, s.state = ci.ID, ci, 0, "connected"
 			s.resumes++
 			if s.resumeTimer != nil {
@@ -156,6 +156,10 @@ func (m *Manager) sessionFor(ctx context.Context, ci *ConnInfo, path string, res
 			go s.persist(false)
 			m.logger.Info("scp81: session resumed", zap.String("session_id", s.id), zap.String("card_id", card))
 			return s, 0, ""
+		case s.connID != 0:
+			s.mu.Unlock()
+			m.mu.Unlock()
+			return nil, http.StatusConflict, "the card already has an admin session open"
 		case path == m.cfg.AdminPath:
 			// A fresh first POST after an interruption: restart the plan
 			// (Amendment B 3.5 lets the server continue or restart).
@@ -370,11 +374,7 @@ func (m *Manager) materialize(ctx context.Context, s *session, step *Step) ([]by
 		} else if k.KID != firstKID+byte(i) {
 			return nil, fmt.Errorf("pending key set %02X: key identifiers must be consecutive", step.RotateKVN)
 		}
-		t := globalplatform.KeyTypePSKTLS
-		if k.Type == "aes" {
-			t = globalplatform.KeyTypeAES
-		}
-		comps = append(comps, globalplatform.PutKeyComponent{Type: byte(t), Value: k.Value})
+		comps = append(comps, globalplatform.PutKeyComponent{Type: keystore.GPKeyType(k.Algorithm), Value: k.Value})
 	}
 	if len(comps) == 0 {
 		return nil, fmt.Errorf("the card has no pending key set %02X", step.RotateKVN)
