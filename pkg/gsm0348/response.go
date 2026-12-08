@@ -1,8 +1,8 @@
 package gsm0348
 
 import (
-	"bytes"
 	"context"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 )
@@ -47,9 +47,11 @@ func SplitResponseUD(ud []byte) (udh, packet []byte) {
 // When PoRCertMode is RC or CC it is verified; the RC/CC covers UDHL, IEIa,
 // IEIDLa, RPL, RHL, TAR, CNTR, PCNTR, RSC, the data and the padding.
 //
-// Some cards cannot secure the PoR of a command they rejected. If the secured
-// parse fails but the packet parses as an unsecured PoR with an error status,
-// that is returned with Authenticated=false.
+// A card that cannot authenticate a command may answer without any security
+// (TS 102 225 4.1 item 4). If the secured parse fails, a packet without an
+// RC/CC/DS field (RHL 10) that carries an error status (01 to 0A) is
+// returned as such, with Authenticated=false. Anything else that fails the
+// profile's security is an error.
 func (sp *SecurityProfile) ParseResponsePacket(ud []byte, cipherKey, signKey []byte) (*ResponsePacket, error) {
 	return sp.parseResponse(ud, func(data []byte) ([]byte, error) {
 		return cbcDecrypt(sp.KIcAlgo, sp.KIcMode, cipherKey, data)
@@ -81,18 +83,27 @@ func (sp *SecurityProfile) parseResponse(ud []byte, decrypt, mac func([]byte) ([
 	if len(pkt) < 2+rpl {
 		return nil, fmt.Errorf("gsm0348: response packet truncated: RPL=%d but %d bytes follow", rpl, len(pkt)-2)
 	}
+	// RPL counts RHL, the header and the data (TS 31.115 4.4): at least
+	// RHL and TAR, and never less than the header RHL announces.
+	if rpl < 4 {
+		return nil, fmt.Errorf("gsm0348: RPL %d shorter than RHL and TAR", rpl)
+	}
 	pkt = pkt[:2+rpl]
 	rhl := int(pkt[2])
 	if rhl < 10 {
 		return nil, fmt.Errorf("gsm0348: RHL %d shorter than the fixed header", rhl)
+	}
+	if 1+rhl > rpl {
+		return nil, fmt.Errorf("gsm0348: RHL %d exceeds RPL %d", rhl, rpl)
 	}
 
 	resp, err := sp.parseSecured(udh, pkt, rhl, decrypt, mac)
 	if err == nil {
 		return resp, nil
 	}
-	if sp.PoRCiphered || sp.PoRCertMode != CertNone {
-		if plain, perr := parsePlain(pkt, rhl); perr == nil && plain.StatusCode != RespOK && plain.StatusCode <= RespMoreTimeNeeded {
+	if (sp.PoRCiphered || sp.PoRCertMode != CertNone) && rhl == 10 {
+		if plain, perr := parsePlain(pkt, rhl); perr == nil &&
+			plain.StatusCode >= RespRCCCDSFailed && plain.StatusCode <= RespInsufficientSecurityLevel {
 			return plain, nil
 		}
 	}
@@ -121,6 +132,11 @@ func (sp *SecurityProfile) parseSecured(udh, pkt []byte, rhl int, decrypt, mac f
 			return nil, fmt.Errorf("gsm0348: PoR carries a %d-byte RC/CC/DS but none was requested", sigLen)
 		}
 	case CertRC, CertCC:
+		// The length is fixed: 4 for the CRC-32 RC, ccLen for the CC we
+		// sign with. A shorter field would make the check guessable.
+		if want := signatureLength(sp.PoRCertMode); sigLen != want {
+			return nil, fmt.Errorf("gsm0348: PoR RC/CC is %d bytes, want %d", sigLen, want)
+		}
 		in := make([]byte, 0, 3+len(clear)+len(rest))
 		if len(udh) == 3 {
 			in = append(in, udh...)
@@ -140,13 +156,13 @@ func (sp *SecurityProfile) parseSecured(udh, pkt []byte, rhl int, decrypt, mac f
 			}
 			want = full
 		}
-		if sigLen == 0 || sigLen > len(want) || !bytes.Equal(resp.Signature, want[:sigLen]) {
+		if sigLen > len(want) || subtle.ConstantTimeCompare(resp.Signature, want[:sigLen]) != 1 {
 			return nil, fmt.Errorf("gsm0348: PoR RC/CC mismatch")
 		}
+		resp.Authenticated = sp.PoRCertMode == CertCC
 	default:
 		return nil, fmt.Errorf("gsm0348: PoR DS is not implemented")
 	}
-	resp.Authenticated = true
 	return resp, nil
 }
 

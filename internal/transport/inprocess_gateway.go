@@ -254,7 +254,9 @@ func (g *InProcessGateway) handleDLR(d *smpp.Deliver) {
 		rep, err := smsframe.ParseDeliverReport(tpdu, status != "DELIVRD")
 		if err != nil {
 			g.logger.Warn("undecodable SMS-DELIVER-REPORT in receipt", zap.String("tpdu", event.DeliverReportHex), zap.Error(err))
-		} else if udh, _ := gsm0348.SplitResponseUD(rep.UD); rep.UDHI && udh != nil {
+		} else if udh, _ := gsm0348.SplitResponseUD(rep.UD); udh != nil {
+			// TS 31.115 4.1: a response packet from the UICC may arrive
+			// without TP-UDHI; it is treated as if the bit were set.
 			event.HasPoR = true
 			event.PayloadHex = hex.EncodeToString(rep.UD)
 			event.SourceMSISDN = d.SourceAddr

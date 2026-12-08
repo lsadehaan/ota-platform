@@ -234,6 +234,18 @@ func applyApplication(app *db.Application, f applicationFields, create bool) err
 	if (app.KIdAlgo == "AES") != (app.KIdMode == "AES_CMAC") {
 		return errInvalid("kid_mode %s does not fit kid_algo %s.", app.KIdMode, app.KIdAlgo)
 	}
+	// SPI rules a card enforces (TS 102 225 5.1.1, 5.1.2, 5.1.3.1); the
+	// packet builder refuses the same settings (gsm0348.SecurityProfile.Validate).
+	if app.PORCertMode != "NO_SECURITY" && app.PORCertMode != app.CertificationMode {
+		return errInvalid("por_cert_mode must be NO_SECURITY or the certification_mode (%s).", app.CertificationMode)
+	}
+	if app.PORCiphered && (!app.Ciphered || app.CertificationMode != "CC") {
+		return errInvalid("A ciphered PoR needs a ciphered command with a CC.")
+	}
+	usesAES := (app.Ciphered && app.KIcAlgo == "AES") || (app.CertificationMode == "CC" && app.KIdAlgo == "AES")
+	if usesAES && app.CounterMode != "COUNTER_MUST_BE_HIGHER" && app.CounterMode != "COUNTER_MUST_BE_ONE_HIGHER" {
+		return errInvalid("AES needs counter_mode COUNTER_MUST_BE_HIGHER or COUNTER_MUST_BE_ONE_HIGHER.")
+	}
 	return nil
 }
 
