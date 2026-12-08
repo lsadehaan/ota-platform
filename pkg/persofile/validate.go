@@ -247,7 +247,7 @@ func adm(f *File, ln int, field, v string) {
 func (v *validator) finish() {
 	f := v.f
 	if q := f.HeaderValue("Quantity"); q != "" {
-		if n, err := strconv.Atoi(strings.TrimSpace(q)); err == nil && n != countLines(f) && !(f.KeyFile && n == len(v.iccids)) {
+		if n, err := strconv.Atoi(strings.TrimSpace(q)); err == nil && n != countLines(f) && (!f.KeyFile || n != len(v.iccids)) {
 			f.warnf(0, "", "header Quantity is %d, the file has %d card lines", n, countLines(f))
 		}
 	}
