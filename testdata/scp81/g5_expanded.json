@@ -1,0 +1,1889 @@
+{
+ "group": "G5",
+ "title": "Expanded remote command/response format (TS 102 226 5.2)",
+ "generator": "testdata/scp81/gen_vectors.py",
+ "schema_version": 1,
+ "sources": [
+  "ETSI TS 102 226 V17.0.0 5.2",
+  "ETSI TS 101 220 V19.1.0 tables 7.18-7.20",
+  "ETSI TS 103 481 V16.6.0 6.2.2 (test cases 1-18), Annex B (files), Annex C.1/C.2.2",
+  "SGP.11 v4.2.2 Annex E (R_AB_9000, R_AF_9000)"
+ ],
+ "simulated_card": {
+  "MF": "3F00",
+  "DFTEST": "7F4A (TS 103 481 B.1.1.1 suggestion)",
+  "EFTARU": "6F03, 120 bytes FF (TS 103 481 B.1)",
+  "EFTPRU": "6F06, 120 bytes, READ/UPDATE need PIN (B.1.5)",
+  "EFBIG": "6F04, 300 bytes 00 01 .. (lab-only)",
+  "EFRMA": "records 1 DISPLAY TEXT, 2 REFRESH, 3 PLAY TONE (B.3.1)",
+  "select": "P2=0C: 9000, no data; P2=04: FCP + 9000; unknown FID: 6A82",
+  "read_record_on_transparent": "6981",
+  "pin_protected_read_update": "6982"
+ },
+ "rules": {
+  "definite_AB": "count TLV 80 (minimal BER integer; accept 2-byte), then R-APDUs of executed case 2/4 C-APDUs, then the R-APDU of the last executed C-APDU (once) or the Bad format TLV",
+  "indefinite_AF": "every executed C-APDU's R-APDU, no count, then Bad format TLV if any, then 00 00",
+  "count": "number of executed command TLVs: C-APDUs, Immediate/Error Action, Script Chaining and the bad TLV itself",
+  "stop": "error SW (64xx-6Fxx), 62F1 truncation, bad format, IA suspension error, chaining error",
+  "early_response": "count includes TLVs up to and including 81 01 82; no further response data"
+ },
+ "cases": [
+  {
+   "name": "tc01_capdu_definite",
+   "source": "ETSI TS 103 481 V16.6.0 6.2.2.1",
+   "card": {},
+   "steps": [
+    {
+     "script": "AA12220700A4000C023F00220700A4000C027F4A",
+     "format": "definite",
+     "expected_response": "AB0780010223029000",
+     "spec_expected": "AB 07 80 01 02 23 02 90 00",
+     "card_trace": [
+      {
+       "capdu": "00A4000C023F00",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00A4000C027F4A",
+       "case": 3,
+       "rapdu": "9000"
+      }
+     ],
+     "proactive_commands": []
+    },
+    {
+     "script": "AA22220700A4000C023F00220700A4000C027F4A220700A4000C026F03220500B0000000",
+     "format": "definite",
+     "expected_response": "AB7F800104237AFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF9000",
+     "spec_expected": "AB 7F 80 01 04 23 7AFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF90 00",
+     "card_trace": [
+      {
+       "capdu": "00A4000C023F00",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00A4000C027F4A",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00A4000C026F03",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00B0000000",
+       "case": 2,
+       "rapdu": "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF9000"
+      }
+     ],
+     "proactive_commands": []
+    },
+    {
+     "script": "AA23220700A4000C023F00220700A4000C027F4A220700A4000C026F03220600D6000001FF",
+     "format": "definite",
+     "expected_response": "AB0780010423029000",
+     "spec_expected": "AB 07 80 01 04 23 02 90 00",
+     "card_trace": [
+      {
+       "capdu": "00A4000C023F00",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00A4000C027F4A",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00A4000C026F03",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00D6000001FF",
+       "case": 3,
+       "rapdu": "9000"
+      }
+     ],
+     "proactive_commands": [],
+     "note": "UPDATE BINARY data not given by the spec; we write 'FF' at offset 0"
+    }
+   ]
+  },
+  {
+   "name": "tc02_capdu_definite_bad_format",
+   "source": "ETSI TS 103 481 V16.6.0 6.2.2.2",
+   "card": {},
+   "steps": [
+    {
+     "script": "AA22220700A4000C023F00220700A4000C027F4A220700A4000C026F03230500B0000000",
+     "format": "definite",
+     "expected_response": "AB06800104900101",
+     "spec_expected": "AB 06 80 01 04 90 01 01",
+     "card_trace": [
+      {
+       "capdu": "00A4000C023F00",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00A4000C027F4A",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00A4000C026F03",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "tlv_offset": 27,
+       "result": "bad format 01 (unknown tag 23)"
+      }
+     ],
+     "proactive_commands": []
+    },
+    {
+     "script": "AA22220700A4000C023F00220700A4000C027F4A220700A4000C026F03220F00B0000000",
+     "format": "definite",
+     "expected_response": "AB06800104900102",
+     "spec_expected": "AB 06 80 01 04 90 01 02",
+     "card_trace": [
+      {
+       "capdu": "00A4000C023F00",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00A4000C027F4A",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00A4000C026F03",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "tlv_offset": 27,
+       "result": "bad format 02 (wrong length)"
+      }
+     ],
+     "proactive_commands": []
+    },
+    {
+     "script": "AA21220700A4000C023F00220700A4000C027F4A220700A4000C026F032200B0000000",
+     "format": "definite",
+     "expected_response": "AB06800104900102",
+     "spec_expected": "AB 06 80 01 04 90 01 0X",
+     "alternatives": [
+      "AB06800104900103"
+     ],
+     "card_trace": [
+      {
+       "capdu": "00A4000C023F00",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00A4000C027F4A",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00A4000C026F03",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "tlv_offset": 27,
+       "result": "bad format 02 (wrong length)"
+      }
+     ],
+     "proactive_commands": [],
+     "note": "spec allows error type 02 or 03 ('90 01 NN'); our reading: length 00 < 4 is a wrong length (02)"
+    }
+   ]
+  },
+  {
+   "name": "tc03_capdu_indefinite",
+   "source": "ETSI TS 103 481 V16.6.0 6.2.2.3",
+   "card": {},
+   "steps": [
+    {
+     "script": "AE80220700A4000C023F00220700A4000C027F4A0000",
+     "format": "indefinite",
+     "expected_response": "AF8023029000230290000000",
+     "spec_expected": "AF 80 23 02 90 00 23 02 90 00 00 00",
+     "card_trace": [
+      {
+       "capdu": "00A4000C023F00",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00A4000C027F4A",
+       "case": 3,
+       "rapdu": "9000"
+      }
+     ],
+     "proactive_commands": []
+    },
+    {
+     "script": "AE80220700A4000C023F00220700A4000C027F4A220700A4000C026F03220600D6000001000000",
+     "format": "indefinite",
+     "expected_response": "AF80230290002302900023029000230290000000",
+     "spec_expected": "AF 80 23 02 90 00 23 02 90 00 23 02 90 00 23 02 90 00 00 00",
+     "card_trace": [
+      {
+       "capdu": "00A4000C023F00",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00A4000C027F4A",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00A4000C026F03",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00D600000100",
+       "case": 3,
+       "rapdu": "9000"
+      }
+     ],
+     "proactive_commands": []
+    },
+    {
+     "script": "AE80220700A4000C023F00220700A4000C027F4A220700A4000C026F03220500B00000000000",
+     "format": "indefinite",
+     "expected_response": "AF80230290002302900023029000237A00FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF90000000",
+     "spec_expected": "AF 80 23 02 90 00 23 02 90 00 23 02 90 00 23 7A 00FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF90 00 00 00",
+     "card_trace": [
+      {
+       "capdu": "00A4000C023F00",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00A4000C027F4A",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00A4000C026F03",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00B0000000",
+       "case": 2,
+       "rapdu": "00FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF9000"
+      }
+     ],
+     "proactive_commands": [],
+     "eftaru_after": "00FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF"
+    }
+   ]
+  },
+  {
+   "name": "tc04_capdu_indefinite_bad_format",
+   "source": "ETSI TS 103 481 V16.6.0 6.2.2.4",
+   "card": {},
+   "steps": [
+    {
+     "script": "AE80220700A4000C023F00220700A4000C027F4A220700A4000C026F03230500B00000000000",
+     "format": "indefinite",
+     "expected_response": "AF802302900023029000230290009001010000",
+     "spec_expected": "AF 80 23 02 90 00 23 02 90 00 23 02 90 00 90 01 01 00 00",
+     "card_trace": [
+      {
+       "capdu": "00A4000C023F00",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00A4000C027F4A",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00A4000C026F03",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "tlv_offset": 27,
+       "result": "bad format 01 (unknown tag 23)"
+      }
+     ],
+     "proactive_commands": []
+    },
+    {
+     "script": "AE80220700A4000C023F00220700A4000C027F4A220700A4000C026F03220F00B00000000000",
+     "format": "indefinite",
+     "expected_response": "AF802302900023029000230290009001020000",
+     "spec_expected": "AF 80 23 02 90 00 23 02 90 00 23 02 90 00 90 01 02 00 00",
+     "card_trace": [
+      {
+       "capdu": "00A4000C023F00",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00A4000C027F4A",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00A4000C026F03",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "tlv_offset": 27,
+       "result": "bad format 02 (wrong length)"
+      }
+     ],
+     "proactive_commands": []
+    },
+    {
+     "script": "AE80220700A4000C023F00220700A4000C027F4A220700A4000C026F032200B00000000000",
+     "format": "indefinite",
+     "expected_response": "AF802302900023029000230290009001020000",
+     "spec_expected": "AF 80 23 02 90 00 23 02 90 00 23 02 90 00 90 01 0X 00 00",
+     "alternatives": [
+      "AF802302900023029000230290009001030000"
+     ],
+     "card_trace": [
+      {
+       "capdu": "00A4000C023F00",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00A4000C027F4A",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00A4000C026F03",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "tlv_offset": 27,
+       "result": "bad format 02 (wrong length)"
+      }
+     ],
+     "proactive_commands": []
+    }
+   ],
+   "note": "indefinite form: the 22 0F TLV inside AE 80 overruns the end-of-contents; still 'wrong length'"
+  },
+  {
+   "name": "tc05_immediate_action_definite_normal",
+   "source": "ETSI TS 103 481 V16.6.0 6.2.2.5",
+   "card": {},
+   "steps": [
+    {
+     "script": "AA25811A8103012180820281028D0F04546F6F6C6B697420546573742031220700A4000C023F00",
+     "format": "definite",
+     "expected_response": "AB0780010223029000",
+     "spec_expected": "AB 07 80 01 02 23 02 90 00",
+     "card_trace": [
+      {
+       "tlv": "811A8103012180820281028D0F04546F6F6C6B697420546573742031",
+       "result": "proactive command"
+      },
+      {
+       "capdu": "00A4000C023F00",
+       "case": 3,
+       "rapdu": "9000"
+      }
+     ],
+     "proactive_commands": [
+      "D01A8103012180820281028D0F04546F6F6C6B697420546573742031"
+     ]
+    },
+    {
+     "script": "AA26811B81030120008202810385094469616C20546F6E658E010184020105220700A4000C023F00",
+     "format": "definite",
+     "expected_response": "AB0780010223029000",
+     "spec_expected": "AB 07 80 01 02 23 02 90 00",
+     "card_trace": [
+      {
+       "tlv": "811B81030120008202810385094469616C20546F6E658E010184020105",
+       "result": "proactive command"
+      },
+      {
+       "capdu": "00A4000C023F00",
+       "case": 3,
+       "rapdu": "9000"
+      }
+     ],
+     "proactive_commands": [
+      "D01B81030120008202810385094469616C20546F6E658E010184020105"
+     ]
+    },
+    {
+     "script": "AA1B81108103010101820281829205013F002FE2220700A4000C023F00",
+     "format": "definite",
+     "expected_response": "AB0780010223029000",
+     "spec_expected": "AB 07 80 01 02 23 02 90 00",
+     "card_trace": [
+      {
+       "tlv": "81108103010101820281829205013F002FE2",
+       "result": "proactive command"
+      },
+      {
+       "capdu": "00A4000C023F00",
+       "case": 3,
+       "rapdu": "9000"
+      }
+     ],
+     "proactive_commands": [
+      "D0108103010101820281829205013F002FE2"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "tc06_immediate_action_definite_referenced",
+   "source": "ETSI TS 103 481 V16.6.0 6.2.2.6",
+   "card": {},
+   "steps": [
+    {
+     "script": "AA28810181811A8103012180820281028D0F04546F6F6C6B697420546573742031220700A4000C023F00",
+     "format": "definite",
+     "expected_response": "AB0780010323029000",
+     "spec_expected": "AB 07 80 01 03 23 02 90 00",
+     "card_trace": [
+      {
+       "tlv": "810181",
+       "result": "proactive session indication"
+      },
+      {
+       "tlv": "811A8103012180820281028D0F04546F6F6C6B697420546573742031",
+       "result": "proactive command"
+      },
+      {
+       "capdu": "00A4000C023F00",
+       "case": 3,
+       "rapdu": "9000"
+      }
+     ],
+     "proactive_commands": [
+      "D01A8103012180820281028D0F04546F6F6C6B697420546573742031"
+     ]
+    },
+    {
+     "script": "AA62220700A4000C023F00811B81030120008202810385094469616C20546F6E658E010184020105810182220700A4000C027F4A220700A4000C026F03220600D600000101811A8103012180820281028D0F04546F6F6C6B697420546573742031810102",
+     "format": "definite",
+     "expected_response": "AB0780010323029000",
+     "spec_expected": "AB 07 80 01 03 23 02 90 00",
+     "card_trace": [
+      {
+       "capdu": "00A4000C023F00",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "tlv": "811B81030120008202810385094469616C20546F6E658E010184020105",
+       "result": "proactive command"
+      },
+      {
+       "tlv": "810182",
+       "result": "early response"
+      },
+      {
+       "capdu": "00A4000C027F4A",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00A4000C026F03",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00D600000101",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "tlv": "811A8103012180820281028D0F04546F6F6C6B697420546573742031",
+       "result": "proactive command"
+      },
+      {
+       "tlv": "810102",
+       "result": "proactive command from EFRMA record 2"
+      }
+     ],
+     "proactive_commands": [
+      "D01B81030120008202810385094469616C20546F6E658E010184020105",
+      "D01A8103012180820281028D0F04546F6F6C6B697420546573742031",
+      "D0108103010101820281829205013F002FE2"
+     ],
+     "eftaru_after": "01FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+     "note": "early response after 3 TLVs; the rest still executes (EFTARU = 01 FF..FF, DISPLAY TEXT, REFRESH)"
+    },
+    {
+     "script": "AA0F810101220700A4000C023F00810102",
+     "format": "definite",
+     "expected_response": "AB0780010323029000",
+     "spec_expected": "AB 07 80 01 03 23 02 90 00",
+     "card_trace": [
+      {
+       "tlv": "810101",
+       "result": "proactive command from EFRMA record 1"
+      },
+      {
+       "capdu": "00A4000C023F00",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "tlv": "810102",
+       "result": "proactive command from EFRMA record 2"
+      }
+     ],
+     "proactive_commands": [
+      "D01A8103012180820281028D0F04546F6F6C6B697420546573742031",
+      "D0108103010101820281829205013F002FE2"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "tc07_immediate_action_definite_error",
+   "source": "ETSI TS 103 481 V16.6.0 6.2.2.7",
+   "card": {
+    "proactive_session_ongoing": true,
+    "can_suspend": false
+   },
+   "steps": [
+    {
+     "script": "AA0C810181220700A4000C023F00",
+     "format": "definite",
+     "expected_response": "AB06800101810101",
+     "spec_expected": "AB 06 80 01 01 81 01 01",
+     "card_trace": [
+      {
+       "tlv": "810181",
+       "result": "suspension error"
+      }
+     ],
+     "proactive_commands": []
+    }
+   ],
+   "note": "card state: a proactive session is ongoing and the card cannot suspend (suspension error)"
+  },
+  {
+   "name": "tc08_immediate_action_indefinite_normal",
+   "source": "ETSI TS 103 481 V16.6.0 6.2.2.8",
+   "card": {},
+   "steps": [
+    {
+     "script": "AE80811A8103012180820281028D0F04546F6F6C6B697420546573742031220700A4000C023F000000",
+     "format": "indefinite",
+     "expected_response": "AF80230290000000",
+     "spec_expected": "AF 80 23 02 90 00 00 00",
+     "card_trace": [
+      {
+       "tlv": "811A8103012180820281028D0F04546F6F6C6B697420546573742031",
+       "result": "proactive command"
+      },
+      {
+       "capdu": "00A4000C023F00",
+       "case": 3,
+       "rapdu": "9000"
+      }
+     ],
+     "proactive_commands": [
+      "D01A8103012180820281028D0F04546F6F6C6B697420546573742031"
+     ]
+    },
+    {
+     "script": "AE80811B81030120008202810385094469616C20546F6E658E010184020105220700A4000C023F000000",
+     "format": "indefinite",
+     "expected_response": "AF80230290000000",
+     "spec_expected": "AF 80 23 02 90 00 00 00",
+     "card_trace": [
+      {
+       "tlv": "811B81030120008202810385094469616C20546F6E658E010184020105",
+       "result": "proactive command"
+      },
+      {
+       "capdu": "00A4000C023F00",
+       "case": 3,
+       "rapdu": "9000"
+      }
+     ],
+     "proactive_commands": [
+      "D01B81030120008202810385094469616C20546F6E658E010184020105"
+     ]
+    },
+    {
+     "script": "AE8081108103010101820281829205013F002FE2220700A4000C023F000000",
+     "format": "indefinite",
+     "expected_response": "AF80230290000000",
+     "spec_expected": "AF 80 23 02 90 00 00 00",
+     "card_trace": [
+      {
+       "tlv": "81108103010101820281829205013F002FE2",
+       "result": "proactive command"
+      },
+      {
+       "capdu": "00A4000C023F00",
+       "case": 3,
+       "rapdu": "9000"
+      }
+     ],
+     "proactive_commands": [
+      "D0108103010101820281829205013F002FE2"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "tc09_immediate_action_indefinite_referenced",
+   "source": "ETSI TS 103 481 V16.6.0 6.2.2.9",
+   "card": {},
+   "steps": [
+    {
+     "script": "AE80810181811A8103012180820281028D0F04546F6F6C6B697420546573742031220700A4000C023F000000",
+     "format": "indefinite",
+     "expected_response": "AF80230290000000",
+     "spec_expected": "AF 80 23 02 90 00 00 00",
+     "card_trace": [
+      {
+       "tlv": "810181",
+       "result": "proactive session indication"
+      },
+      {
+       "tlv": "811A8103012180820281028D0F04546F6F6C6B697420546573742031",
+       "result": "proactive command"
+      },
+      {
+       "capdu": "00A4000C023F00",
+       "case": 3,
+       "rapdu": "9000"
+      }
+     ],
+     "proactive_commands": [
+      "D01A8103012180820281028D0F04546F6F6C6B697420546573742031"
+     ]
+    },
+    {
+     "script": "AE80220700A4000C023F00811B81030120008202810385094469616C20546F6E658E010184020105810182220700A4000C027F4A220700A4000C026F03220600D600000101811A8103012180820281028D0F04546F6F6C6B6974205465737420318101020000",
+     "format": "indefinite",
+     "expected_response": "AF80230290000000",
+     "spec_expected": "AF 80 23 02 90 00 00 00",
+     "card_trace": [
+      {
+       "capdu": "00A4000C023F00",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "tlv": "811B81030120008202810385094469616C20546F6E658E010184020105",
+       "result": "proactive command"
+      },
+      {
+       "tlv": "810182",
+       "result": "early response"
+      },
+      {
+       "capdu": "00A4000C027F4A",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00A4000C026F03",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00D600000101",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "tlv": "811A8103012180820281028D0F04546F6F6C6B697420546573742031",
+       "result": "proactive command"
+      },
+      {
+       "tlv": "810102",
+       "result": "proactive command from EFRMA record 2"
+      }
+     ],
+     "proactive_commands": [
+      "D01B81030120008202810385094469616C20546F6E658E010184020105",
+      "D01A8103012180820281028D0F04546F6F6C6B697420546573742031",
+      "D0108103010101820281829205013F002FE2"
+     ],
+     "eftaru_after": "01FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF"
+    },
+    {
+     "script": "AE80810101220700A4000C023F008101020000",
+     "format": "indefinite",
+     "expected_response": "AF80230290000000",
+     "spec_expected": "AF 80 23 02 90 00 00 00",
+     "card_trace": [
+      {
+       "tlv": "810101",
+       "result": "proactive command from EFRMA record 1"
+      },
+      {
+       "capdu": "00A4000C023F00",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "tlv": "810102",
+       "result": "proactive command from EFRMA record 2"
+      }
+     ],
+     "proactive_commands": [
+      "D01A8103012180820281028D0F04546F6F6C6B697420546573742031",
+      "D0108103010101820281829205013F002FE2"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "tc10_immediate_action_indefinite_error",
+   "source": "ETSI TS 103 481 V16.6.0 6.2.2.10",
+   "card": {
+    "proactive_session_ongoing": true,
+    "can_suspend": false
+   },
+   "steps": [
+    {
+     "script": "AE80810181220700A4000C023F000000",
+     "format": "indefinite",
+     "expected_response": "AF808101010000",
+     "spec_expected": "AF 80 81 01 01 00 00",
+     "card_trace": [
+      {
+       "tlv": "810181",
+       "result": "suspension error"
+      }
+     ],
+     "proactive_commands": []
+    }
+   ]
+  },
+  {
+   "name": "tc11_error_action_definite_normal",
+   "source": "ETSI TS 103 481 V16.6.0 6.2.2.11",
+   "card": {},
+   "steps": [
+    {
+     "script": "AA3E821A8103012180820281028D0F04546F6F6C6B697420546573742031220700A4000C023F00220700A4000C027F4A220700A4000C026F06220500B2010400",
+     "format": "definite",
+     "expected_response": "AB0780010523026981",
+     "spec_expected": "AB 07 80 01 05 23 02 6X XX",
+     "card_trace": [
+      {
+       "tlv": "821A8103012180820281028D0F04546F6F6C6B697420546573742031",
+       "result": "error action registered"
+      },
+      {
+       "capdu": "00A4000C023F00",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00A4000C027F4A",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00A4000C026F06",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00B2010400",
+       "case": 2,
+       "rapdu": "6981"
+      },
+      {
+       "result": "error SW: processing stops"
+      }
+     ],
+     "proactive_commands": [
+      "D01A8103012180820281028D0F04546F6F6C6B697420546573742031"
+     ]
+    },
+    {
+     "script": "AA40821A8103012180820281028D0F04546F6F6C6B697420546573742031220700A4000C023F00220700A4000C027F4A220700A4000C026F068200220500B2010400",
+     "format": "definite",
+     "expected_response": "AB0780010623026981",
+     "spec_expected": "AB 07 80 01 06 23 02 6X XX",
+     "card_trace": [
+      {
+       "tlv": "821A8103012180820281028D0F04546F6F6C6B697420546573742031",
+       "result": "error action registered"
+      },
+      {
+       "capdu": "00A4000C023F00",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00A4000C027F4A",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00A4000C026F06",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "tlv": "8200",
+       "result": "error action registered"
+      },
+      {
+       "capdu": "00B2010400",
+       "case": 2,
+       "rapdu": "6981"
+      },
+      {
+       "result": "error SW: processing stops"
+      }
+     ],
+     "proactive_commands": []
+    }
+   ],
+   "note": "READ RECORD on transparent EFTPRU: simulated card answers 6981; the spec accepts any 6XXX"
+  },
+  {
+   "name": "tc12_error_action_definite_referenced",
+   "source": "ETSI TS 103 481 V16.6.0 6.2.2.12",
+   "card": {},
+   "steps": [
+    {
+     "script": "AA25820103220700A4000C023F00220700A4000C027F4A220700A4000C026F06220500B2010400",
+     "format": "definite",
+     "expected_response": "AB0780010523026981",
+     "spec_expected": "AB 07 80 01 05 23 02 6X XX",
+     "card_trace": [
+      {
+       "tlv": "820103",
+       "result": "error action registered"
+      },
+      {
+       "capdu": "00A4000C023F00",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00A4000C027F4A",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00A4000C026F06",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00B2010400",
+       "case": 2,
+       "rapdu": "6981"
+      },
+      {
+       "result": "error SW: processing stops"
+      }
+     ],
+     "proactive_commands": [
+      "D01B81030120008202810385094469616C20546F6E658E010184020105"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "tc13_error_action_indefinite_normal",
+   "source": "ETSI TS 103 481 V16.6.0 6.2.2.13",
+   "card": {},
+   "steps": [
+    {
+     "script": "AE80821A8103012180820281028D0F04546F6F6C6B697420546573742031220700A4000C023F00220700A4000C027F4A220700A4000C026F06220500B20104000000",
+     "format": "indefinite",
+     "expected_response": "AF80230290002302900023029000230269810000",
+     "spec_expected": "AF 80 23 02 90 00 23 02 90 00 23 02 90 00 23 02 6X XX 00 00",
+     "card_trace": [
+      {
+       "tlv": "821A8103012180820281028D0F04546F6F6C6B697420546573742031",
+       "result": "error action registered"
+      },
+      {
+       "capdu": "00A4000C023F00",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00A4000C027F4A",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00A4000C026F06",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00B2010400",
+       "case": 2,
+       "rapdu": "6981"
+      },
+      {
+       "result": "error SW: processing stops"
+      }
+     ],
+     "proactive_commands": [
+      "D01A8103012180820281028D0F04546F6F6C6B697420546573742031"
+     ]
+    },
+    {
+     "script": "AE80821A8103012180820281028D0F04546F6F6C6B697420546573742031220700A4000C023F00220700A4000C027F4A220700A4000C026F068200220500B20104000000",
+     "format": "indefinite",
+     "expected_response": "AF80230290002302900023029000230269810000",
+     "spec_expected": "AF 80 23 02 90 00 23 02 90 00 23 02 90 00 23 02 6X XX 00 00",
+     "card_trace": [
+      {
+       "tlv": "821A8103012180820281028D0F04546F6F6C6B697420546573742031",
+       "result": "error action registered"
+      },
+      {
+       "capdu": "00A4000C023F00",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00A4000C027F4A",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00A4000C026F06",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "tlv": "8200",
+       "result": "error action registered"
+      },
+      {
+       "capdu": "00B2010400",
+       "case": 2,
+       "rapdu": "6981"
+      },
+      {
+       "result": "error SW: processing stops"
+      }
+     ],
+     "proactive_commands": []
+    }
+   ]
+  },
+  {
+   "name": "tc14_error_action_indefinite_referenced",
+   "source": "ETSI TS 103 481 V16.6.0 6.2.2.14",
+   "card": {},
+   "steps": [
+    {
+     "script": "AE80820103220700A4000C023F00220700A4000C027F4A220700A4000C026F06220500B20104000000",
+     "format": "indefinite",
+     "expected_response": "AF80230290002302900023029000230269810000",
+     "spec_expected": "AF 80 23 02 90 00 23 02 90 00 23 02 90 00 23 02 6X XX 00 00",
+     "card_trace": [
+      {
+       "tlv": "820103",
+       "result": "error action registered"
+      },
+      {
+       "capdu": "00A4000C023F00",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00A4000C027F4A",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00A4000C026F06",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00B2010400",
+       "case": 2,
+       "rapdu": "6981"
+      },
+      {
+       "result": "error SW: processing stops"
+      }
+     ],
+     "proactive_commands": [
+      "D01B81030120008202810385094469616C20546F6E658E010184020105"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "tc15_script_chaining_definite",
+   "source": "ETSI TS 103 481 V16.6.0 6.2.2.15",
+   "card": {},
+   "steps": [
+    {
+     "script": "AA36830101220700A4000C023F00220700A4000C027F4A220700A4000C026F03221600D60000110101010101010101010101010101010101",
+     "format": "definite",
+     "expected_response": "AB0780010523029000",
+     "spec_expected": "AB 07 80 01 05 23 02 90 00",
+     "card_trace": [
+      {
+       "tlv": "830101",
+       "result": "script chaining 01"
+      },
+      {
+       "capdu": "00A4000C023F00",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00A4000C027F4A",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00A4000C026F03",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00D60000110101010101010101010101010101010101",
+       "case": 3,
+       "rapdu": "9000"
+      }
+     ],
+     "proactive_commands": []
+    },
+    {
+     "script": "AA6E830102226900D600116401010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101",
+     "format": "definite",
+     "expected_response": "AB0780010223029000",
+     "spec_expected": "AB 07 80 01 02 23 02 90 00",
+     "card_trace": [
+      {
+       "tlv": "830102",
+       "result": "script chaining 02"
+      },
+      {
+       "capdu": "00D600116401010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101",
+       "case": 3,
+       "rapdu": "9000"
+      }
+     ],
+     "proactive_commands": []
+    },
+    {
+     "script": "AA14830103220800D6007503010101220500B0000000",
+     "format": "definite",
+     "expected_response": "AB7F800103237A0101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101019000",
+     "spec_expected": "AB 7F 80 01 03 23 7A01010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010190 00",
+     "card_trace": [
+      {
+       "tlv": "830103",
+       "result": "script chaining 03"
+      },
+      {
+       "capdu": "00D6007503010101",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00B0000000",
+       "case": 2,
+       "rapdu": "0101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101019000"
+      }
+     ],
+     "proactive_commands": []
+    }
+   ],
+   "note": "the command session (current EF) persists across chained scripts"
+  },
+  {
+   "name": "tc16_script_chaining_definite_error",
+   "source": "ETSI TS 103 481 V16.6.0 6.2.2.16",
+   "card": {},
+   "steps": [
+    {
+     "script": "AA28830102220700A4000C023F00220700A4000C027F4A220700A4000C026F03220800D6000003010101",
+     "format": "definite",
+     "expected_response": "AB06800101830101",
+     "spec_expected": "AB 06 80 01 01 83 01 01",
+     "card_trace": [
+      {
+       "tlv": "830102",
+       "result": "script chaining error 01 (no previous script)"
+      }
+     ],
+     "proactive_commands": []
+    }
+   ]
+  },
+  {
+   "name": "tc17_script_chaining_indefinite",
+   "source": "ETSI TS 103 481 V16.6.0 6.2.2.17",
+   "card": {},
+   "steps": [
+    {
+     "script": "AE80830101220700A4000C023F00220700A4000C027F4A220700A4000C026F03221600D600001101010101010101010101010101010101010000",
+     "format": "indefinite",
+     "expected_response": "AF80230290002302900023029000230290000000",
+     "spec_expected": "AF 80 23 02 90 00 23 02 90 00 23 02 90 00 23 02 90 00 00 00",
+     "card_trace": [
+      {
+       "tlv": "830101",
+       "result": "script chaining 01"
+      },
+      {
+       "capdu": "00A4000C023F00",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00A4000C027F4A",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00A4000C026F03",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00D60000110101010101010101010101010101010101",
+       "case": 3,
+       "rapdu": "9000"
+      }
+     ],
+     "proactive_commands": []
+    },
+    {
+     "script": "AE80830102226900D6001164010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010000",
+     "format": "indefinite",
+     "expected_response": "AF80230290000000",
+     "spec_expected": "AF 80 23 02 90 00 00 00",
+     "card_trace": [
+      {
+       "tlv": "830102",
+       "result": "script chaining 02"
+      },
+      {
+       "capdu": "00D600116401010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101",
+       "case": 3,
+       "rapdu": "9000"
+      }
+     ],
+     "proactive_commands": []
+    },
+    {
+     "script": "AE80830103220800D6007503010101220500B00000000000",
+     "format": "indefinite",
+     "expected_response": "AF8023029000237A01010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010190000000",
+     "spec_expected": "AF 80 23 02 90 00 23 7A01010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010190 00 00 00",
+     "card_trace": [
+      {
+       "tlv": "830103",
+       "result": "script chaining 03"
+      },
+      {
+       "capdu": "00D6007503010101",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00B0000000",
+       "case": 2,
+       "rapdu": "0101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101019000"
+      }
+     ],
+     "proactive_commands": []
+    }
+   ]
+  },
+  {
+   "name": "tc18_script_chaining_indefinite_error",
+   "source": "ETSI TS 103 481 V16.6.0 6.2.2.18",
+   "card": {},
+   "steps": [
+    {
+     "script": "AE80830102220700A4000C023F00220700A4000C027F4A220700A4000C026F03220800D60000030101010000",
+     "format": "indefinite",
+     "expected_response": "AF808301010000",
+     "spec_expected": "AF 80 83 01 01 00 00",
+     "card_trace": [
+      {
+       "tlv": "830102",
+       "result": "script chaining error 01 (no previous script)"
+      }
+     ],
+     "proactive_commands": []
+    }
+   ]
+  },
+  {
+   "name": "sgp11_r_ab_9000",
+   "source": "SGP.11 v4.2.2 Annex E R_AB_9000 (Note 2: count on 1 or 2 bytes)",
+   "card": {},
+   "steps": [
+    {
+     "script": "AA09220700A4000C023F00",
+     "format": "definite",
+     "expected_response": "AB0780010123029000",
+     "spec_expected": "AB 07 80 01 01 23 02 90 00",
+     "alternatives": [
+      "AB088002000123029000"
+     ],
+     "card_trace": [
+      {
+       "capdu": "00A4000C023F00",
+       "case": 3,
+       "rapdu": "9000"
+      }
+     ],
+     "proactive_commands": [],
+     "note": "SGP.11 prints AB 08 80 02 00 01 23 02 90 00; our encoder sends the minimal 1-byte count, parsers accept both"
+    }
+   ]
+  },
+  {
+   "name": "sgp11_r_af_9000",
+   "source": "SGP.11 v4.2.2 Annex E R_AF_9000",
+   "card": {},
+   "steps": [
+    {
+     "script": "AE80220700A4000C023F000000",
+     "format": "indefinite",
+     "expected_response": "AF80230290000000",
+     "spec_expected": "AF 80 23 02 90 00 00 00",
+     "card_trace": [
+      {
+       "capdu": "00A4000C023F00",
+       "case": 3,
+       "rapdu": "9000"
+      }
+     ],
+     "proactive_commands": []
+    }
+   ]
+  },
+  {
+   "name": "count_two_bytes_receive_only",
+   "source": "TS 102 226 5.2.2 table 5.11 (count is a BER integer, length Y)",
+   "card": {},
+   "steps": [
+    {
+     "script": "AA09220700A4000C023F00",
+     "format": "definite",
+     "expected_response": "AB088002000123029000",
+     "spec_expected": "AB 08 80 02 00 01 23 02 90 00",
+     "card_trace": [
+      {
+       "capdu": "00A4000C023F00",
+       "case": 3,
+       "rapdu": "9000"
+      }
+     ],
+     "proactive_commands": [],
+     "note": "receive-side vector: parsers must accept a 2-byte count"
+    }
+   ]
+  },
+  {
+   "name": "mixed_cases_definite",
+   "source": "TS 102 226 5.2.2 table 5.10 + 5.2.1.1",
+   "card": {},
+   "steps": [
+    {
+     "script": "AA35220700A4000C023F00220700A4000C027F4A220800A40004026F0300220500B0000010220700D6000002AABB220700A4000C023F00",
+     "format": "definite",
+     "expected_response": "AB308001062313620F8202412183026F038A01058002007890002312FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF900023029000",
+     "card_trace": [
+      {
+       "capdu": "00A4000C023F00",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00A4000C027F4A",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00A40004026F0300",
+       "case": 4,
+       "rapdu": "620F8202412183026F038A0105800200789000"
+      },
+      {
+       "capdu": "00B0000010",
+       "case": 2,
+       "rapdu": "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF9000"
+      },
+      {
+       "capdu": "00D6000002AABB",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00A4000C023F00",
+       "case": 3,
+       "rapdu": "9000"
+      }
+     ],
+     "proactive_commands": [],
+     "note": "AB carries R-APDUs of case 2/4 commands (SELECT with FCP, READ BINARY) and of the last command only"
+    }
+   ]
+  },
+  {
+   "name": "mixed_cases_indefinite",
+   "source": "TS 102 226 5.2.2 table 5.10a",
+   "card": {},
+   "steps": [
+    {
+     "script": "AE80220700A4000C023F00220700A4000C027F4A220800A40004026F0300220500B0000010220700D6000002AABB220700A4000C023F000000",
+     "format": "indefinite",
+     "expected_response": "AF8023029000230290002313620F8202412183026F038A01058002007890002312FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF900023029000230290000000",
+     "card_trace": [
+      {
+       "capdu": "00A4000C023F00",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00A4000C027F4A",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00A40004026F0300",
+       "case": 4,
+       "rapdu": "620F8202412183026F038A0105800200789000"
+      },
+      {
+       "capdu": "00B0000010",
+       "case": 2,
+       "rapdu": "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF9000"
+      },
+      {
+       "capdu": "00D6000002AABB",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00A4000C023F00",
+       "case": 3,
+       "rapdu": "9000"
+      }
+     ],
+     "proactive_commands": [],
+     "note": "AF carries every R-APDU, no count"
+    }
+   ]
+  },
+  {
+   "name": "last_command_case2_once",
+   "source": "TS 102 226 table 5.10 NOTE (last case 2/4 R-APDU present once)",
+   "card": {},
+   "steps": [
+    {
+     "script": "AA22220700A4000C023F00220700A4000C027F4A220700A4000C026F03220500B0000004",
+     "format": "definite",
+     "expected_response": "AB0B8001042306FFFFFFFF9000",
+     "spec_expected": "AB 0B 80 01 04 23 06 FF FF FF FF 90 00",
+     "card_trace": [
+      {
+       "capdu": "00A4000C023F00",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00A4000C027F4A",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00A4000C026F03",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00B0000004",
+       "case": 2,
+       "rapdu": "FFFFFFFF9000"
+      }
+     ],
+     "proactive_commands": []
+    }
+   ]
+  },
+  {
+   "name": "le00_response_over_255",
+   "source": "TS 102 226 5.2.1.1 / 5.2.2 (no 256-byte limit; R-APDU length on more than two bytes)",
+   "card": {},
+   "steps": [
+    {
+     "script": "AA22220700A4000C023F00220700A4000C027F4A220700A4000C026F04220500B0000000",
+     "format": "definite",
+     "expected_response": "AB8201358001042382012E000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F202122232425262728292A2B2C2D2E2F303132333435363738393A3B3C3D3E3F404142434445464748494A4B4C4D4E4F505152535455565758595A5B5C5D5E5F606162636465666768696A6B6C6D6E6F707172737475767778797A7B7C7D7E7F808182838485868788898A8B8C8D8E8F909192939495969798999A9B9C9D9E9FA0A1A2A3A4A5A6A7A8A9AAABACADAEAFB0B1B2B3B4B5B6B7B8B9BABBBCBDBEBFC0C1C2C3C4C5C6C7C8C9CACBCCCDCECFD0D1D2D3D4D5D6D7D8D9DADBDCDDDEDFE0E1E2E3E4E5E6E7E8E9EAEBECEDEEEFF0F1F2F3F4F5F6F7F8F9FAFBFCFDFEFF000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F202122232425262728292A2B9000",
+     "card_trace": [
+      {
+       "capdu": "00A4000C023F00",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00A4000C027F4A",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00A4000C026F04",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00B0000000",
+       "case": 2,
+       "rapdu": "000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F202122232425262728292A2B2C2D2E2F303132333435363738393A3B3C3D3E3F404142434445464748494A4B4C4D4E4F505152535455565758595A5B5C5D5E5F606162636465666768696A6B6C6D6E6F707172737475767778797A7B7C7D7E7F808182838485868788898A8B8C8D8E8F909192939495969798999A9B9C9D9E9FA0A1A2A3A4A5A6A7A8A9AAABACADAEAFB0B1B2B3B4B5B6B7B8B9BABBBCBDBEBFC0C1C2C3C4C5C6C7C8C9CACBCCCDCECFD0D1D2D3D4D5D6D7D8D9DADBDCDDDEDFE0E1E2E3E4E5E6E7E8E9EAEBECEDEEEFF0F1F2F3F4F5F6F7F8F9FAFBFCFDFEFF000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F202122232425262728292A2B9000"
+      }
+     ],
+     "proactive_commands": []
+    },
+    {
+     "script": "AE80220700A4000C023F00220700A4000C027F4A220700A4000C026F04220500B00000000000",
+     "format": "indefinite",
+     "expected_response": "AF802302900023029000230290002382012E000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F202122232425262728292A2B2C2D2E2F303132333435363738393A3B3C3D3E3F404142434445464748494A4B4C4D4E4F505152535455565758595A5B5C5D5E5F606162636465666768696A6B6C6D6E6F707172737475767778797A7B7C7D7E7F808182838485868788898A8B8C8D8E8F909192939495969798999A9B9C9D9E9FA0A1A2A3A4A5A6A7A8A9AAABACADAEAFB0B1B2B3B4B5B6B7B8B9BABBBCBDBEBFC0C1C2C3C4C5C6C7C8C9CACBCCCDCECFD0D1D2D3D4D5D6D7D8D9DADBDCDDDEDFE0E1E2E3E4E5E6E7E8E9EAEBECEDEEEFF0F1F2F3F4F5F6F7F8F9FAFBFCFDFEFF000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F202122232425262728292A2B90000000",
+     "card_trace": [
+      {
+       "capdu": "00A4000C023F00",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00A4000C027F4A",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00A4000C026F04",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00B0000000",
+       "case": 2,
+       "rapdu": "000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F202122232425262728292A2B2C2D2E2F303132333435363738393A3B3C3D3E3F404142434445464748494A4B4C4D4E4F505152535455565758595A5B5C5D5E5F606162636465666768696A6B6C6D6E6F707172737475767778797A7B7C7D7E7F808182838485868788898A8B8C8D8E8F909192939495969798999A9B9C9D9E9FA0A1A2A3A4A5A6A7A8A9AAABACADAEAFB0B1B2B3B4B5B6B7B8B9BABBBCBDBEBFC0C1C2C3C4C5C6C7C8C9CACBCCCDCECFD0D1D2D3D4D5D6D7D8D9DADBDCDDDEDFE0E1E2E3E4E5E6E7E8E9EAEBECEDEEEFF0F1F2F3F4F5F6F7F8F9FAFBFCFDFEFF000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F202122232425262728292A2B9000"
+      }
+     ],
+     "proactive_commands": []
+    }
+   ],
+   "note": "EFBIG 6F04 (300 bytes, content 00 01 .. FF 00 .. 2B) is a lab-only file, not from TS 103 481"
+  },
+  {
+   "name": "truncation_62f1_stops",
+   "source": "TS 102 226 5.2.1.1 (62F1 terminates the command list)",
+   "card": {
+    "max_response_data": 200
+   },
+   "steps": [
+    {
+     "script": "AA2B220700A4000C023F00220700A4000C027F4A220700A4000C026F04220500B0000000220700A4000C023F00",
+     "format": "definite",
+     "expected_response": "AB81D08001042381CA000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F202122232425262728292A2B2C2D2E2F303132333435363738393A3B3C3D3E3F404142434445464748494A4B4C4D4E4F505152535455565758595A5B5C5D5E5F606162636465666768696A6B6C6D6E6F707172737475767778797A7B7C7D7E7F808182838485868788898A8B8C8D8E8F909192939495969798999A9B9C9D9E9FA0A1A2A3A4A5A6A7A8A9AAABACADAEAFB0B1B2B3B4B5B6B7B8B9BABBBCBDBEBFC0C1C2C3C4C5C6C762F1",
+     "card_trace": [
+      {
+       "capdu": "00A4000C023F00",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00A4000C027F4A",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00A4000C026F04",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00B0000000",
+       "case": 2,
+       "rapdu": "000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F202122232425262728292A2B2C2D2E2F303132333435363738393A3B3C3D3E3F404142434445464748494A4B4C4D4E4F505152535455565758595A5B5C5D5E5F606162636465666768696A6B6C6D6E6F707172737475767778797A7B7C7D7E7F808182838485868788898A8B8C8D8E8F909192939495969798999A9B9C9D9E9FA0A1A2A3A4A5A6A7A8A9AAABACADAEAFB0B1B2B3B4B5B6B7B8B9BABBBCBDBEBFC0C1C2C3C4C5C6C762F1"
+      },
+      {
+       "result": "62F1 truncation: processing stops"
+      }
+     ],
+     "proactive_commands": []
+    },
+    {
+     "script": "AE80220700A4000C023F00220700A4000C027F4A220700A4000C026F04220500B0000000220700A4000C023F000000",
+     "format": "indefinite",
+     "expected_response": "AF802302900023029000230290002381CA000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F202122232425262728292A2B2C2D2E2F303132333435363738393A3B3C3D3E3F404142434445464748494A4B4C4D4E4F505152535455565758595A5B5C5D5E5F606162636465666768696A6B6C6D6E6F707172737475767778797A7B7C7D7E7F808182838485868788898A8B8C8D8E8F909192939495969798999A9B9C9D9E9FA0A1A2A3A4A5A6A7A8A9AAABACADAEAFB0B1B2B3B4B5B6B7B8B9BABBBCBDBEBFC0C1C2C3C4C5C6C762F10000",
+     "card_trace": [
+      {
+       "capdu": "00A4000C023F00",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00A4000C027F4A",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00A4000C026F04",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00B0000000",
+       "case": 2,
+       "rapdu": "000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F202122232425262728292A2B2C2D2E2F303132333435363738393A3B3C3D3E3F404142434445464748494A4B4C4D4E4F505152535455565758595A5B5C5D5E5F606162636465666768696A6B6C6D6E6F707172737475767778797A7B7C7D7E7F808182838485868788898A8B8C8D8E8F909192939495969798999A9B9C9D9E9FA0A1A2A3A4A5A6A7A8A9AAABACADAEAFB0B1B2B3B4B5B6B7B8B9BABBBCBDBEBFC0C1C2C3C4C5C6C762F1"
+      },
+      {
+       "result": "62F1 truncation: processing stops"
+      }
+     ],
+     "proactive_commands": []
+    }
+   ],
+   "note": "simulated card can return at most 200 data bytes per R-APDU; the trailing SELECT MF is not executed"
+  },
+  {
+   "name": "error_sw_stops",
+   "source": "TS 102 226 5.1 item 3 (error SW halts the script)",
+   "card": {},
+   "steps": [
+    {
+     "script": "AA1B220700A4000C023F00220700A4000C026FFF220700A4000C023F00",
+     "format": "definite",
+     "expected_response": "AB0780010223026A82",
+     "spec_expected": "AB 07 80 01 02 23 02 6A 82",
+     "card_trace": [
+      {
+       "capdu": "00A4000C023F00",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00A4000C026FFF",
+       "case": 3,
+       "rapdu": "6A82"
+      },
+      {
+       "result": "error SW: processing stops"
+      }
+     ],
+     "proactive_commands": []
+    },
+    {
+     "script": "AE80220700A4000C023F00220700A4000C026FFF220700A4000C023F000000",
+     "format": "indefinite",
+     "expected_response": "AF802302900023026A820000",
+     "spec_expected": "AF 80 23 02 90 00 23 02 6A 82 00 00",
+     "card_trace": [
+      {
+       "capdu": "00A4000C023F00",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "capdu": "00A4000C026FFF",
+       "case": 3,
+       "rapdu": "6A82"
+      },
+      {
+       "result": "error SW: processing stops"
+      }
+     ],
+     "proactive_commands": []
+    }
+   ]
+  },
+  {
+   "name": "bad_format_unknown_tag",
+   "source": "TS 102 226 5.2.2 table 5.12 (Bad format TLV; count includes it)",
+   "card": {},
+   "steps": [
+    {
+     "script": "AA0C220700A4000C023F00A00100",
+     "format": "definite",
+     "expected_response": "AB06800102900101",
+     "spec_expected": "AB 06 80 01 02 90 01 01",
+     "card_trace": [
+      {
+       "capdu": "00A4000C023F00",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "tlv_offset": 9,
+       "result": "bad format 01 (unknown tag A0)"
+      }
+     ],
+     "proactive_commands": []
+    },
+    {
+     "script": "AE80220700A4000C023F00A001000000",
+     "format": "indefinite",
+     "expected_response": "AF80230290009001010000",
+     "card_trace": [
+      {
+       "capdu": "00A4000C023F00",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "tlv_offset": 9,
+       "result": "bad format 01 (unknown tag A0)"
+      }
+     ],
+     "proactive_commands": [],
+     "note": "indefinite variant derived by the same rule (the end-of-contents is stripped first)"
+    }
+   ]
+  },
+  {
+   "name": "bad_format_rapdu_tag_in_command",
+   "source": "TS 102 226 5.2.2 table 5.12 (Bad format TLV; count includes it)",
+   "card": {},
+   "steps": [
+    {
+     "script": "AA0D220700A4000C023F0023029000",
+     "format": "definite",
+     "expected_response": "AB06800102900101",
+     "spec_expected": "AB 06 80 01 02 90 01 01",
+     "card_trace": [
+      {
+       "capdu": "00A4000C023F00",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "tlv_offset": 9,
+       "result": "bad format 01 (unknown tag 23)"
+      }
+     ],
+     "proactive_commands": []
+    },
+    {
+     "script": "AE80220700A4000C023F00230290000000",
+     "format": "indefinite",
+     "expected_response": "AF80230290009001010000",
+     "card_trace": [
+      {
+       "capdu": "00A4000C023F00",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "tlv_offset": 9,
+       "result": "bad format 01 (unknown tag 23)"
+      }
+     ],
+     "proactive_commands": [],
+     "note": "indefinite variant derived by the same rule (the end-of-contents is stripped first)"
+    }
+   ]
+  },
+  {
+   "name": "bad_format_length_overruns_template",
+   "source": "TS 102 226 5.2.2 table 5.12 (Bad format TLV; count includes it)",
+   "card": {},
+   "steps": [
+    {
+     "script": "AA12220700A4000C023F00220800A4000C023F00",
+     "format": "definite",
+     "expected_response": "AB06800102900102",
+     "spec_expected": "AB 06 80 01 02 90 01 02",
+     "card_trace": [
+      {
+       "capdu": "00A4000C023F00",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "tlv_offset": 9,
+       "result": "bad format 02 (wrong length)"
+      }
+     ],
+     "proactive_commands": []
+    },
+    {
+     "script": "AE80220700A4000C023F00220800A4000C023F000000",
+     "format": "indefinite",
+     "expected_response": "AF80230290009001020000",
+     "card_trace": [
+      {
+       "capdu": "00A4000C023F00",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "tlv_offset": 9,
+       "result": "bad format 02 (wrong length)"
+      }
+     ],
+     "proactive_commands": [],
+     "note": "indefinite variant derived by the same rule (the end-of-contents is stripped first)"
+    }
+   ]
+  },
+  {
+   "name": "bad_format_capdu_shorter_than_4",
+   "source": "TS 102 226 5.2.2 table 5.12 (Bad format TLV; count includes it)",
+   "card": {},
+   "steps": [
+    {
+     "script": "AA0E220700A4000C023F00220300A400",
+     "format": "definite",
+     "expected_response": "AB06800102900102",
+     "spec_expected": "AB 06 80 01 02 90 01 02",
+     "card_trace": [
+      {
+       "capdu": "00A4000C023F00",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "tlv_offset": 9,
+       "result": "bad format 02 (wrong length)"
+      }
+     ],
+     "proactive_commands": []
+    },
+    {
+     "script": "AE80220700A4000C023F00220300A4000000",
+     "format": "indefinite",
+     "expected_response": "AF80230290009001020000",
+     "card_trace": [
+      {
+       "capdu": "00A4000C023F00",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "tlv_offset": 9,
+       "result": "bad format 02 (wrong length)"
+      }
+     ],
+     "proactive_commands": [],
+     "note": "indefinite variant derived by the same rule (the end-of-contents is stripped first)"
+    }
+   ]
+  },
+  {
+   "name": "bad_format_length_not_found_at_end",
+   "source": "TS 102 226 5.2.2 table 5.12 (Bad format TLV; count includes it)",
+   "card": {},
+   "steps": [
+    {
+     "script": "AA0A220700A4000C023F0022",
+     "format": "definite",
+     "expected_response": "AB06800102900103",
+     "spec_expected": "AB 06 80 01 02 90 01 03",
+     "card_trace": [
+      {
+       "capdu": "00A4000C023F00",
+       "case": 3,
+       "rapdu": "9000"
+      },
+      {
+       "tlv_offset": 9,
+       "result": "bad format 03 (length not found)"
+      }
+     ],
+     "proactive_commands": []
+    }
+   ]
+  },
+  {
+   "name": "bad_format_bad_first_tlv",
+   "source": "TS 102 226 5.2.2 table 5.12 (Bad format TLV; count includes it)",
+   "card": {},
+   "steps": [
+    {
+     "script": "AA0E220300A400220700A4000C023F00",
+     "format": "definite",
+     "expected_response": "AB06800101900102",
+     "spec_expected": "AB 06 80 01 01 90 01 02",
+     "card_trace": [
+      {
+       "tlv_offset": 0,
+       "result": "bad format 02 (wrong length)"
+      }
+     ],
+     "proactive_commands": []
+    },
+    {
+     "script": "AE80220300A400220700A4000C023F000000",
+     "format": "indefinite",
+     "expected_response": "AF809001020000",
+     "card_trace": [
+      {
+       "tlv_offset": 0,
+       "result": "bad format 02 (wrong length)"
+      }
+     ],
+     "proactive_commands": [],
+     "note": "indefinite variant derived by the same rule (the end-of-contents is stripped first)"
+    }
+   ]
+  },
+  {
+   "name": "error_action_no_action_indefinite",
+   "source": "TS 103 481 C.2.2.3 (corrected: AE 80 ... 00 00, not 'AE 02')",
+   "card": {},
+   "steps": [
+    {
+     "script": "AE808200220700A4000C023F000000",
+     "format": "indefinite",
+     "expected_response": "AF80230290000000",
+     "spec_expected": "AF 80 23 02 90 00 00 00",
+     "card_trace": [
+      {
+       "tlv": "8200",
+       "result": "error action registered"
+      },
+      {
+       "capdu": "00A4000C023F00",
+       "case": 3,
+       "rapdu": "9000"
+      }
+     ],
+     "proactive_commands": []
+    }
+   ]
+  }
+ ],
+ "vectors": []
+}
