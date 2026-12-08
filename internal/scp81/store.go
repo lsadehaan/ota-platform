@@ -2,28 +2,41 @@ package scp81
 
 import (
 	"context"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/netip"
 	"time"
 
+	"github.com/google/uuid"
 	"gorm.io/gorm"
 
-	"ota-platform/pkg/globalplatform"
+	"ota-platform/internal/keystore"
 	"ota-platform/pkg/scp81"
 )
 
-// Store is the SCP81 data in PostgreSQL: card settings, key sets, identity
-// map and session records. Key values are written here and read only by the
-// software PSK provider; nothing here returns them.
+// Store is the SCP81 data in PostgreSQL: card settings, identity map and
+// session records. Keys are in the key store (keys); nothing here returns a
+// key value except the pending key set PUT KEY carries.
 type Store struct {
-	db *gorm.DB
+	db   *gorm.DB
+	keys *keystore.Store
 }
 
-// NewStore creates a Store.
-func NewStore(db *gorm.DB) *Store { return &Store{db: db} }
+// NewStore creates a Store and hooks the identity map to PSK writes made
+// through the key store (bulk imports included).
+func NewStore(db *gorm.DB, keys *keystore.Store) *Store {
+	s := &Store{db: db, keys: keys}
+	keys.OnPSKChanged(func(ctx context.Context, tx *gorm.DB, ids []uuid.UUID) error {
+		for _, id := range ids {
+			if err := rebuildIdentities(ctx, tx, id.String()); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return s
+}
 
 // ErrNotConfigured is returned for a card without SCP81 settings.
 var ErrNotConfigured = errors.New("scp81: the card has no SCP81 settings")
@@ -37,6 +50,10 @@ type CardConfig struct {
 	OpaqueIdentity []byte
 	KVN            byte
 	PSKKID         byte
+	// PSKSource is stored (card_keys) or derived (PSKDeriver/PSKMasterKeyRef).
+	PSKSource       string
+	PSKDeriver      string
+	PSKMasterKeyRef string
 	// Endpoint for triggers: the card's own, else its group's (Source says
 	// which), else the deployment default.
 	Endpoint Endpoint
@@ -66,6 +83,9 @@ type cardRow struct {
 	ConnectIP      *string `gorm:"column:connect_ip"`
 	ConnectPort    *int
 	HTTPHost       *string `gorm:"column:http_host"`
+	PSKSource      string  `gorm:"column:psk_source"`
+	PSKDeriver     *string `gorm:"column:psk_deriver"`
+	PSKMasterKey   *string `gorm:"column:psk_master_key_ref"`
 	GroupIP        *string
 	GroupPort      *int
 	GroupHost      *string
@@ -77,6 +97,7 @@ func (s *Store) CardConfig(ctx context.Context, cardID string) (*CardConfig, err
 	res := s.db.WithContext(ctx).Raw(`
 		SELECT c.card_id::text AS card_id, c.sd_aid, c.eid, c.identity_format, c.opaque_identity, c.kvn, c.psk_kid,
 		       host(c.connect_ip) AS connect_ip, c.connect_port, c.http_host,
+		       c.psk_source, c.psk_deriver, c.psk_master_key_ref,
 		       host(g.connect_ip) AS group_ip, g.connect_port AS group_port, g.http_host AS group_host
 		FROM scp81_cards c
 		LEFT JOIN LATERAL (
@@ -92,7 +113,13 @@ func (s *Store) CardConfig(ctx context.Context, cardID string) (*CardConfig, err
 		return nil, ErrNotConfigured
 	}
 	c := &CardConfig{CardID: r.CardID, SDAID: r.SDAID, IdentityFormat: r.IdentityFormat, OpaqueIdentity: r.OpaqueIdentity,
-		KVN: byte(r.KVN), PSKKID: byte(r.PSKKID)}
+		KVN: byte(r.KVN), PSKKID: byte(r.PSKKID), PSKSource: r.PSKSource}
+	if r.PSKDeriver != nil {
+		c.PSKDeriver = *r.PSKDeriver
+	}
+	if r.PSKMasterKey != nil {
+		c.PSKMasterKeyRef = *r.PSKMasterKey
+	}
 	if r.EID != nil {
 		c.EID = *r.EID
 	}
@@ -132,6 +159,11 @@ type CardSettings struct {
 	ConnectIP      netip.Addr
 	ConnectPort    uint16
 	HTTPHost       string
+	// PSKSource "stored" (default) or "derived"; a derived PSK names the
+	// registered deriver and the master key reference it is given.
+	PSKSource       string
+	PSKDeriver      string
+	PSKMasterKeyRef string
 }
 
 // PutCardSettings creates or replaces a card's settings and rebuilds its
@@ -150,14 +182,35 @@ func (s *Store) PutCardSettings(ctx context.Context, cardID string, in CardSetti
 		if in.HTTPHost != "" {
 			host = in.HTTPHost
 		}
+		src := in.PSKSource
+		if src == "" {
+			src = keystore.PSKStored
+		}
+		var deriver, mkRef any
+		switch src {
+		case keystore.PSKStored:
+		case keystore.PSKDerived:
+			if in.PSKDeriver == "" || in.PSKMasterKeyRef == "" {
+				return fmt.Errorf("scp81: a derived PSK needs a deriver and a master key reference")
+			}
+			deriver, mkRef = in.PSKDeriver, in.PSKMasterKeyRef
+		default:
+			return fmt.Errorf("scp81: psk_source must be stored or derived")
+		}
+		if n := len(in.OpaqueIdentity); n > maxIdentityLen {
+			return fmt.Errorf("scp81: an identity has at most %d bytes, got %d", maxIdentityLen, n)
+		}
 		if err := tx.Exec(`
-			INSERT INTO scp81_cards (card_id, sd_aid, eid, identity_format, opaque_identity, kvn, psk_kid, connect_ip, connect_port, http_host, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, now())
+			INSERT INTO scp81_cards (card_id, sd_aid, eid, identity_format, opaque_identity, kvn, psk_kid, connect_ip, connect_port, http_host,
+				psk_source, psk_deriver, psk_master_key_ref, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, now())
 			ON CONFLICT (card_id) DO UPDATE SET sd_aid = EXCLUDED.sd_aid, eid = EXCLUDED.eid,
 				identity_format = EXCLUDED.identity_format, opaque_identity = EXCLUDED.opaque_identity,
 				kvn = EXCLUDED.kvn, psk_kid = EXCLUDED.psk_kid, connect_ip = EXCLUDED.connect_ip,
-				connect_port = EXCLUDED.connect_port, http_host = EXCLUDED.http_host, updated_at = now()`,
-			cardID, in.SDAID, eid, in.IdentityFormat, nilIfEmpty(in.OpaqueIdentity), int(in.KVN), int(in.PSKKID), ip, port, host).Error; err != nil {
+				connect_port = EXCLUDED.connect_port, http_host = EXCLUDED.http_host, psk_source = EXCLUDED.psk_source,
+				psk_deriver = EXCLUDED.psk_deriver, psk_master_key_ref = EXCLUDED.psk_master_key_ref, updated_at = now()`,
+			cardID, in.SDAID, eid, in.IdentityFormat, nilIfEmpty(in.OpaqueIdentity), int(in.KVN), int(in.PSKKID), ip, port, host,
+			src, deriver, mkRef).Error; err != nil {
 			return fmt.Errorf("scp81: save card settings: %w", err)
 		}
 		return rebuildIdentities(ctx, tx, cardID)
@@ -171,107 +224,47 @@ func nilIfEmpty(b []byte) any {
 	return b
 }
 
-// KeyInput is one key of a key set, in clear.
-type KeyInput struct {
-	KID   byte
-	Type  string // "psk_tls" or "aes"
-	Value []byte
-}
-
-// KeyInfo describes a stored key; never its value.
-type KeyInfo struct {
-	KVN       int       `json:"kvn"`
-	KID       int       `json:"kid"`
-	Type      string    `json:"type"`
-	Length    int       `json:"length"`
-	KCV       string    `json:"kcv"`
-	Status    string    `json:"status"`
-	UpdatedAt time.Time `json:"updated_at"`
-}
-
-// KCV computes the key check value of a key (Amendment B 3.8 for PSKs,
-// GPCS/SCP03 for AES keys).
-func KCV(typ string, v []byte) ([]byte, error) {
-	switch typ {
-	case "psk_tls":
-		if len(v) < 1 || len(v) > 64 {
-			return nil, fmt.Errorf("a PSK has 1 to 64 bytes")
-		}
-		return globalplatform.KCVPSK(v), nil
-	case "aes":
-		if len(v) != 16 && len(v) != 32 {
-			return nil, fmt.Errorf("an AES key has 16 or 32 bytes")
-		}
-		return globalplatform.KCVAES(v)
-	}
-	return nil, fmt.Errorf("key type must be psk_tls or aes")
-}
-
-// PutKeyset writes a key set (status active or pending) and rebuilds the
-// card's identity map. Replacing an existing key set's keys is allowed.
-func (s *Store) PutKeyset(ctx context.Context, cardID string, kvn byte, status string, keys []KeyInput) error {
-	if status != "active" && status != "pending" {
+// PutKeyset replaces key set kvn of a card with the given clear keys
+// (status active or pending; KCVs computed) and rebuilds its identity map.
+func (s *Store) PutKeyset(ctx context.Context, cardID string, kvn byte, status string, keys []keystore.KeyValue) error {
+	if status != keystore.StatusActive && status != keystore.StatusPending {
 		return fmt.Errorf("status must be active or pending")
+	}
+	id, err := uuid.Parse(cardID)
+	if err != nil {
+		return err
 	}
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Exec(`DELETE FROM card_keys WHERE card_id = ? AND kvn = ?`, cardID, int(kvn)).Error; err != nil {
 			return err
 		}
-		for _, k := range keys {
-			kcv, err := KCV(k.Type, k.Value)
-			if err != nil {
-				return fmt.Errorf("key %02X: %w", k.KID, err)
-			}
-			if err := tx.Exec(`INSERT INTO card_keys (card_id, kvn, kid, key_type, key_value, kcv, status) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-				cardID, int(kvn), int(k.KID), k.Type, k.Value, kcv, status).Error; err != nil {
-				return fmt.Errorf("scp81: save key %02X: %w", k.KID, err)
-			}
+		for i := range keys {
+			keys[i].KVN, keys[i].Status = kvn, status
+		}
+		if err := s.keys.PutKeys(ctx, tx, id, "api:scp81", keys); err != nil {
+			return err
 		}
 		return rebuildIdentities(ctx, tx, cardID)
 	})
 }
 
-// Keys lists a card's keys (KCVs, not values).
-func (s *Store) Keys(ctx context.Context, cardID string) ([]KeyInfo, error) {
-	var rows []struct {
-		KVN       int `gorm:"column:kvn"`
-		KID       int `gorm:"column:kid"`
-		KeyType   string
-		Length    int
-		KCV       []byte `gorm:"column:kcv"`
-		Status    string
-		UpdatedAt time.Time
-	}
-	if err := s.db.WithContext(ctx).Raw(`
-		SELECT kvn, kid, key_type, length(key_value) AS length, kcv, status, updated_at
-		FROM card_keys WHERE card_id = ? ORDER BY kvn, kid`, cardID).Scan(&rows).Error; err != nil {
+// Keys lists a card's keys (metadata and KCVs, not values).
+func (s *Store) Keys(ctx context.Context, cardID string) ([]keystore.KeyInfo, error) {
+	id, err := uuid.Parse(cardID)
+	if err != nil {
 		return nil, err
 	}
-	out := make([]KeyInfo, len(rows))
-	for i, r := range rows {
-		out[i] = KeyInfo{KVN: r.KVN, KID: r.KID, Type: r.KeyType, Length: r.Length, KCV: hex.EncodeToString(r.KCV), Status: r.Status, UpdatedAt: r.UpdatedAt}
-	}
-	return out, nil
+	return s.keys.Infos(ctx, s.db, id)
 }
 
 // PendingKeyset returns the clear keys of a pending key set, for PUT KEY.
 // The caller zeroizes the values.
-func (s *Store) PendingKeyset(ctx context.Context, cardID string, kvn byte) ([]KeyInput, error) {
-	var rows []struct {
-		KID      int `gorm:"column:kid"`
-		KeyType  string
-		KeyValue []byte
-	}
-	if err := s.db.WithContext(ctx).Raw(`
-		SELECT kid, key_type, key_value FROM card_keys
-		WHERE card_id = ? AND kvn = ? AND status = 'pending' ORDER BY kid`, cardID, int(kvn)).Scan(&rows).Error; err != nil {
+func (s *Store) PendingKeyset(ctx context.Context, cardID string, kvn byte) ([]keystore.KeyValue, error) {
+	id, err := uuid.Parse(cardID)
+	if err != nil {
 		return nil, err
 	}
-	out := make([]KeyInput, len(rows))
-	for i, r := range rows {
-		out[i] = KeyInput{KID: byte(r.KID), Type: r.KeyType, Value: r.KeyValue}
-	}
-	return out, nil
+	return s.keys.Values(ctx, s.db, id, kvn, []string{keystore.StatusPending}, nil)
 }
 
 // ActivateKeyset makes key set newKVN the card's active one after the card
@@ -299,7 +292,9 @@ func (s *Store) ActivateKeyset(ctx context.Context, cardID string, newKVN, oldKV
 
 // rebuildIdentities rewrites the card's identity rows from its settings and
 // keys: SGP.02 cards get one identity per active or pending PSK (the KVN is
-// part of the identity), opaque identities point at the active key set.
+// part of the identity), opaque identities point at the active key set. A
+// card whose PSK is derived has no PSK row: its identity points at its
+// configured key set.
 func rebuildIdentities(ctx context.Context, tx *gorm.DB, cardID string) error {
 	if err := tx.Exec(`DELETE FROM scp81_identities WHERE card_id = ?`, cardID).Error; err != nil {
 		return err
@@ -316,7 +311,12 @@ func rebuildIdentities(ctx context.Context, tx *gorm.DB, cardID string) error {
 		KVN int `gorm:"column:kvn"`
 		KID int `gorm:"column:kid"`
 	}
-	if err := tx.Raw(`SELECT kvn, kid FROM card_keys WHERE card_id = ? AND key_type = 'psk_tls' AND status IN ('active', 'pending') AND kid = ?`,
+	if cfg.PSKSource == keystore.PSKDerived {
+		psks = append(psks, struct {
+			KVN int `gorm:"column:kvn"`
+			KID int `gorm:"column:kid"`
+		}{int(cfg.KVN), int(cfg.PSKKID)})
+	} else if err := tx.Raw(`SELECT kvn, kid FROM card_keys WHERE card_id = ? AND key_type = 'scp81_psk' AND status IN ('active', 'pending') AND kid = ?`,
 		cardID, int(cfg.PSKKID)).Scan(&psks).Error; err != nil {
 		return err
 	}

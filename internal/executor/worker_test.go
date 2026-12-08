@@ -120,7 +120,7 @@ type fakeKeys struct{}
 func (fakeKeys) GetKeys(_ context.Context, cardID string) (*keystore.CardKeyMaterial, error) {
 	// Placeholder test keys (not any real card's).
 	k, _ := hex.DecodeString("000102030405060708090a0b0c0d0e0f")
-	return &keystore.CardKeyMaterial{EncKey: k, AuthKey: k, ProfileID: "p1", MSISDN: "msisdn-" + cardID}, nil
+	return &keystore.CardKeyMaterial{Keysets: map[byte]*keystore.SCP80Keyset{1: {KIc: k, KID: k}, 3: {KIc: k, KID: k}}, ProfileID: "p1", MSISDN: "msisdn-" + cardID}, nil
 }
 
 type captured struct {

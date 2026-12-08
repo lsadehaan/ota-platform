@@ -60,8 +60,8 @@ type pending struct {
 }
 
 // NewManager creates the manager.
-func NewManager(cfg *Config, db *gorm.DB, psk keystore.PSKProvider, events Publisher, logger *zap.Logger) *Manager {
-	return &Manager{cfg: cfg, store: NewStore(db), psk: psk, events: events, logger: logger,
+func NewManager(cfg *Config, db *gorm.DB, keys *keystore.Store, psk keystore.PSKProvider, events Publisher, logger *zap.Logger) *Manager {
+	return &Manager{cfg: cfg, store: NewStore(db, keys), psk: psk, events: events, logger: logger,
 		pending: map[string]*pending{}, sessions: map[string]*session{}, plans: map[string]*planEntry{}}
 }
 

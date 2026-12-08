@@ -17,4 +17,3 @@ DROP TABLE IF EXISTS scp81_sessions;
 DROP TABLE IF EXISTS scp81_identities;
 DROP TABLE IF EXISTS scp81_group_endpoints;
 DROP TABLE IF EXISTS scp81_cards;
-DROP TABLE IF EXISTS card_keys;

@@ -43,14 +43,6 @@ type ChannelStats interface {
 	ChannelDepths() map[string]int
 }
 
-// CardKeyWriter writes card key material to the key store.
-type CardKeyWriter interface {
-	WriteCardKeys(ctx context.Context, cardID string, encKey, authKey, kek []byte, profileID, msisdn string) error
-	WriteCardKeysBatch(ctx context.Context, records []store.CardKeyRecord) error
-	DeleteCardKeys(ctx context.Context, cardID string) error
-	DeleteMSISDNMapping(ctx context.Context, msisdn string) error
-}
-
 // CounterReader reads card counters.
 type CounterReader interface {
 	GetCountersByCard(ctx context.Context, cardID string) ([]store.CardCounterRecord, error)

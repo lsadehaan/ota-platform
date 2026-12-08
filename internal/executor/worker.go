@@ -432,8 +432,12 @@ func (w *CardWorker) handleActivate(ctx context.Context, event *pipeline.CardEve
 		input.CryptoProvider = w.cryptoProvider
 		input.CardID = event.CardID
 	} else {
-		input.CipheringKey = cardKeys.EncKey
-		input.SigningKey = cardKeys.AuthKey
+		kic, kid, err := cardKeys.SCP80(byte(cmd.KIcKeysetID), byte(cmd.KIdKeysetID))
+		if err != nil {
+			return w.finish(ctx, event.CampaignID, event.CardID, prev, "failed", event.Step, event.RetryCount, "", err.Error())
+		}
+		input.CipheringKey = kic
+		input.SigningKey = kid
 	}
 	opStart = time.Now()
 	packet, err := secProfile.BuildCommandPacket(input)
@@ -709,8 +713,12 @@ func (w *CardWorker) handleMO(ctx context.Context, event *pipeline.CardEvent) er
 		return fmt.Errorf("get card keys: %w", err)
 	}
 
+	kic, kid, err := cardKeys.SCP80(byte(cmd.KIcKeysetID), byte(cmd.KIdKeysetID))
+	if err != nil {
+		return w.finish(ctx, event.CampaignID, event.CardID, state, "failed", state.CurrentStep, state.RetryCount, state.LastMsgID, err.Error())
+	}
 	opStart := time.Now()
-	resp, err := buildSecProfileFromCache(cmd).ParseResponsePacket(payload, cardKeys.EncKey, cardKeys.AuthKey)
+	resp, err := buildSecProfileFromCache(cmd).ParseResponsePacket(payload, kic, kid)
 	w.telemetry.recordOp(ctx, "mo", "parse_response", time.Since(opStart))
 	if err != nil {
 		errText := fmt.Sprintf("the card's answer could not be decoded: %v", err)

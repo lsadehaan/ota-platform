@@ -167,7 +167,7 @@ func (k *KeyService) lookup(ctx context.Context, identityHex string, w io.Writer
 		return
 	}
 	key, format := scp81.LookupKey(identity)
-	m, err := k.psk.ResolvePSK(ctx, key)
+	m, err := k.psk.ResolvePSK(ctx, key, identity)
 	if err != nil {
 		if !errors.Is(err, keystore.ErrUnknownIdentity) {
 			k.logger.Warn("scp81: PSK lookup failed", zap.Error(err))

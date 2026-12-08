@@ -34,6 +34,7 @@ services:
       dockerfile: cmd/db-migrate/Dockerfile
     environment:
       DATABASE_URL: postgres://ota:ota_secret@postgres:5432/ota_platform?sslmode=disable
+      OTA_KEYSTORE_MASTER_KEY: ${OTA_KEYSTORE_MASTER_KEY:?set OTA_KEYSTORE_MASTER_KEY to 64 hex digits, e.g. openssl rand -hex 32}
       OTEL_EXPORTER_OTLP_ENDPOINT: otel-collector:4317
     depends_on:
       postgres:
@@ -48,6 +49,7 @@ services:
     environment:
       DATABASE_URL: postgres://ota:ota_secret@postgres:5432/ota_platform?sslmode=disable
       OTA_API_PORT: "8080"
+      OTA_KEYSTORE_MASTER_KEY: ${OTA_KEYSTORE_MASTER_KEY:?set OTA_KEYSTORE_MASTER_KEY to 64 hex digits, e.g. openssl rand -hex 32}
       SMPP_HOST: mock-smsc
       SMPP_PORT: "2775"
       SMPP_SYSTEM_ID: ota_user

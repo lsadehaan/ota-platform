@@ -3,6 +3,7 @@ package controlplane_test
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -18,6 +19,7 @@ import (
 	"gorm.io/gorm"
 
 	"ota-platform/internal/controlplane"
+	"ota-platform/internal/keystore"
 	"ota-platform/internal/pgstore"
 	"ota-platform/internal/testdb"
 )
@@ -36,7 +38,7 @@ func truncateAll(t *testing.T, db *gorm.DB) {
 	t.Helper()
 	err := db.Exec(`TRUNCATE profiles, applications, cards, card_counters, campaigns, campaign_commands,
 		campaign_targets, cap_files, scripts, card_groups, card_group_members, campaign_shards,
-		card_execution_states, sms_submission_ledger, message_history, card_leases, api_keys CASCADE`).Error
+		card_execution_states, sms_submission_ledger, message_history, card_leases, api_keys, key_import_batches CASCADE`).Error
 	if err != nil {
 		t.Fatalf("truncate: %v", err)
 	}
@@ -62,9 +64,9 @@ func newEnv(t *testing.T) *env {
 	hub := controlplane.NewWSHub(log)
 	go hub.Run(ctx)
 	qs := pgstore.NewQueryStore(db)
-	keys := pgstore.NewCardKeyStore(db, log)
+	ks := keystore.NewStore(db, testWrapper(t), nil)
 	svc := controlplane.NewCampaignService(db, pgstore.NewCoordinationStore(db), qs, hub, log)
-	api := controlplane.NewAPI(db, svc, qs, keys, keys, hub, log)
+	api := controlplane.NewAPI(db, svc, qs, ks, pgstore.NewCardCounterReader(db, log), hub, log)
 	return &env{t: t, db: db, svc: svc, router: api.SetupRouter()}
 }
 
@@ -210,4 +212,18 @@ func (e *env) exec(sql string, args ...any) {
 	if err := e.db.Exec(sql, args...).Error; err != nil {
 		e.t.Fatal(err)
 	}
+}
+
+// testWrapper is a key store master key made for the test run.
+func testWrapper(t *testing.T) *keystore.SoftwareWrapper {
+	t.Helper()
+	k := make([]byte, 32)
+	if _, err := rand.Read(k); err != nil {
+		t.Fatal(err)
+	}
+	w, err := keystore.NewSoftwareWrapper(k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return w
 }
