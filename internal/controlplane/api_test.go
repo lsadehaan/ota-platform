@@ -139,6 +139,22 @@ func TestProfileValidation(t *testing.T) {
 			t.Fatalf("application %s=%v: %d %s", field, value, r.Status, r.Raw)
 		}
 	}
+	// SPI rules of TS 102 225 5.1.1 to 5.1.3.1.
+	for name, change := range map[string]map[string]any{
+		"AES without a counter":             {"counter_mode": "NO_COUNTER"},
+		"AES with counter, no replay check": {"counter_mode": "COUNTER_NO_REPLAY"},
+		"PoR CC without a command CC":       {"certification_mode": "RC", "por_ciphered": false},
+		"ciphered PoR, plain command":       {"ciphered": false},
+		"ciphered PoR without a CC":         {"certification_mode": "NO_SECURITY", "por_cert_mode": "NO_SECURITY"},
+	} {
+		a := labApplication("b00012")
+		for k, v := range change {
+			a[k] = v
+		}
+		if r := e.admin("POST", "/api/v1/profiles/"+pid+"/applications", a); r.Status != http.StatusUnprocessableEntity {
+			t.Fatalf("application with %s: %d %s", name, r.Status, r.Raw)
+		}
+	}
 	if r := e.admin("POST", "/api/v1/profiles/"+pid+"/applications", labApplication("B00011")); r.Status != http.StatusConflict {
 		t.Fatalf("duplicate TAR: %d", r.Status)
 	}

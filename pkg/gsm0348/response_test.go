@@ -61,7 +61,7 @@ func TestParseResponsePacket_Plain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !r.Authenticated || r.StatusCode != RespOK || r.Remote == nil || r.Remote.Executed != 1 || r.Remote.LastSW != 0x612f {
+	if r.Authenticated || r.StatusCode != RespOK || r.Remote == nil || r.Remote.Executed != 1 || r.Remote.LastSW != 0x612f {
 		t.Errorf("got %+v remote %+v", r, r.Remote)
 	}
 	// Same packet without the UDH (already stripped upstream).
@@ -80,39 +80,6 @@ func TestParseResponsePacket_UnsecuredErrorPoR(t *testing.T) {
 	}
 	if r.Authenticated || r.StatusCode != RespRCCCDSFailed {
 		t.Errorf("got authenticated=%v status=%02X", r.Authenticated, r.StatusCode)
-	}
-}
-
-// Build a PoR the way onomondo-uicc does and parse it back.
-func TestParseResponsePacket_RoundTrip3DES(t *testing.T) {
-	sp := &SecurityProfile{
-		PoRMode: PoRAlways, PoRCertMode: CertCC, PoRCiphered: true,
-		KIcAlgo: AlgoDES, KIcMode: Cipher3DES_CBC_2Keys, KIDAlgo: AlgoDES, KIDMode: Cipher3DES_CBC_2Keys,
-	}
-	kic := mustDecodeHex(t, "101112131415161718191a1b1c1d1e1f")
-	kid := mustDecodeHex(t, "202122232425262728292a2b2c2d2e2f")
-	data := []byte{0x01, 0x90, 0x00, 0xAA}
-	// CNTR(5) PCNTR RSC CC(8) data -> pad to 8
-	plainLen := 5 + 1 + 1 + 8 + len(data)
-	pcntr := (8 - plainLen%8) % 8
-	padded := append(append([]byte(nil), data...), make([]byte, pcntr)...)
-	rpl := 1 + 3 + plainLen + pcntr
-	clear := []byte{byte(rpl >> 8), byte(rpl), 18, 0xB0, 0x00, 0x10}
-	hdr := []byte{0, 0, 0, 0, 9, byte(pcntr), RespOK}
-	ccIn := append(append(append([]byte{0x02, 0x71, 0x00}, clear...), hdr...), padded...)
-	cc, _ := computeMAC(AlgoDES, Cipher3DES_CBC_2Keys, kid, ccIn)
-	plain := append(append(append([]byte(nil), hdr...), cc[:8]...), padded...)
-	enc, err := cbcEncrypt(AlgoDES, Cipher3DES_CBC_2Keys, kic, plain)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ud := append(append([]byte{0x02, 0x71, 0x00}, clear...), enc...)
-	r, err := sp.ParseResponsePacket(ud, kic, kid)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !r.Authenticated || !bytes.Equal(r.Data, data) || r.Counter[4] != 9 {
-		t.Errorf("got %+v", r)
 	}
 }
 

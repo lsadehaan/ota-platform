@@ -1,0 +1,2 @@
+# hashed by pkg/gsm0348/vectors_test.go
+tools/gen_gsm0348_vectors.py text eol=lf

@@ -82,29 +82,31 @@ func parsePoRProtocol(protocol string) byte {
 func porStatusDescription(code byte) string {
 	switch code {
 	case gsm0348.RespOK:
-		return "command executed successfully"
+		return "accepted by the card"
 	case gsm0348.RespRCCCDSFailed:
 		return "RC/CC/DS verification failed"
 	case gsm0348.RespCNTRLow:
 		return "counter too low"
-	case gsm0348.RespCNTRHighNoUpdate:
-		return "counter too high, not updated"
-	case gsm0348.RespCNTRHighUpdated:
-		return "counter too high, updated"
+	case gsm0348.RespCNTRHigh:
+		return "counter too high"
 	case gsm0348.RespCNTRBlocked:
 		return "counter blocked"
-	case gsm0348.RespCryptError:
-		return "cryptographic error"
-	case gsm0348.RespInsNotSupported:
-		return "instruction not supported"
-	case gsm0348.RespCNTRIncreaseNotAllowed:
-		return "counter increase not allowed"
-	case gsm0348.RespTARUnknown:
-		return "TAR unknown"
+	case gsm0348.RespCipheringError:
+		return "ciphering error"
+	case gsm0348.RespUnidentifiedSecurityError:
+		return "unidentified security error"
 	case gsm0348.RespInsufficientMemory:
 		return "insufficient memory"
-	case gsm0348.RespMoreTimeNeeded:
-		return "more time needed, response follows in an SMS-SUBMIT"
+	case gsm0348.RespMoreTime:
+		return "more time needed, the response follows later"
+	case gsm0348.RespTARUnknown:
+		return "TAR unknown"
+	case gsm0348.RespInsufficientSecurityLevel:
+		return "insufficient security level"
+	case gsm0348.RespActualResponseSMSSubmit:
+		return "the response follows in an SMS-SUBMIT"
+	case gsm0348.RespActualResponseUSSD:
+		return "the response follows by USSD"
 	default:
 		return "unknown status"
 	}
