@@ -64,6 +64,10 @@ func run(ctx context.Context, logger *zap.Logger) error {
 	writersCtx, stopWriters := context.WithCancel(context.Background())
 	defer stopWriters()
 
+	if err := pgstore.SetCounterFloor(os.Getenv("ENGINE_COUNTER_FLOOR")); err != nil {
+		return err
+	}
+
 	// 2. Postgres (GORM): the only authoritative store.
 	database := bootstrap.MustGormDB(logger)
 

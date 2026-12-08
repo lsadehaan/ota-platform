@@ -194,10 +194,10 @@ func (p *BatchPreloader) preloadCounters(ctx context.Context, cardIDs []string, 
 	var results []counterResult
 	if err := p.db.WithContext(ctx).Raw(
 		`UPDATE card_counters
-		 SET counter_value = counter_value + $1
+		 SET counter_value = GREATEST(counter_value, $4::bigint) + $1
 		 WHERE card_id = ANY($2::uuid[]) AND application_id = $3
 		 RETURNING card_id, counter_value - $1 AS start_value`,
-		stepsPerCard, cardArrayLit, appUUID,
+		stepsPerCard, cardArrayLit, appUUID, counterFloor(),
 	).Scan(&results).Error; err != nil {
 		return fmt.Errorf("pre-allocate counters: %w", err)
 	}
