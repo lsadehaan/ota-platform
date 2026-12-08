@@ -699,6 +699,13 @@ func (w *CardWorker) handleMO(ctx context.Context, event *pipeline.CardEvent) er
 		logMO("stale", "answer to an earlier message")
 		return nil
 	}
+	if len(payload) == 0 {
+		// A report without user data (e.g. an RP-ACK whose TP-UD is empty
+		// because the PoR goes by SMS-SUBMIT, SPI2 b6) carries no response
+		// packet: nothing to decode, the card is not failed for it.
+		logMO("empty", "no response packet")
+		return nil
+	}
 
 	campaignCtx, err := w.loadCampaignContext(ctx, event.CampaignID)
 	if err != nil {

@@ -414,8 +414,8 @@ type SessionRecord struct {
 	TriggerMsgID *string         `json:"trigger_msg_id"`
 	Attempt      int             `json:"attempt"`
 	Status       string          `json:"status"`
-	KVN          *int            `json:"kvn"`
-	KID          *int            `json:"kid"`
+	KVN          *int            `gorm:"column:kvn" json:"kvn"`
+	KID          *int            `gorm:"column:kid" json:"kid"`
 	Cipher       *string         `json:"cipher"`
 	TLSVersion   *string         `json:"tls_version"`
 	Peer         *string         `json:"peer"`

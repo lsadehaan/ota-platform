@@ -335,6 +335,24 @@ func TestPoRDecodedAndLinked(t *testing.T) {
 	}
 }
 
+// A report with no user data (PoR by SMS-SUBMIT, or none) is not a
+// response packet: the card keeps waiting and completes on the real PoR.
+func TestEmptyReportPayloadIgnored(t *testing.T) {
+	h := newHarness(t, 1, "camp")
+	h.activate("camp", "card1", 0)
+	mt := h.state("camp", "card1").LastMsgID
+	h.handle(pipeline.CardEvent{Type: "card.mo_received", CampaignID: "camp", CardID: "card1", MsgID: mt,
+		PayloadHex: "", Transport: "deliver_report"})
+	if st := h.state("camp", "card1"); st.Status == "failed" || st.Status == "completed" {
+		t.Fatalf("state after an empty report: %s", st.Status)
+	}
+	h.handle(pipeline.CardEvent{Type: "card.mo_received", CampaignID: "camp", CardID: "card1", MsgID: mt,
+		PayloadHex: porUD(0x00, "019000"), Transport: "mo_sms"})
+	if st := h.state("camp", "card1"); st.Status != "completed" {
+		t.Fatalf("state %s", st.Status)
+	}
+}
+
 // A receipt that carries the PoR (network path) completes the card in one
 // event: report first, then the PoR.
 func TestReceiptWithPoR(t *testing.T) {
