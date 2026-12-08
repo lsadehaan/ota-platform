@@ -78,9 +78,11 @@ func TestStaticConsole(t *testing.T) {
 
 func TestRuntimeConfig(t *testing.T) {
 	t.Setenv("OTA_PRODUCT_NAME", "")
-	os.Unsetenv("OTA_PRODUCT_NAME")
-	os.Unsetenv("OTA_SIM_VIEW_URL")
-	os.Unsetenv("OTA_LAB")
+	for _, k := range []string{"OTA_PRODUCT_NAME", "OTA_SIM_VIEW_URL", "OTA_LAB"} {
+		if err := os.Unsetenv(k); err != nil {
+			t.Fatal(err)
+		}
+	}
 	cfg := staticRouter(t, "").serve(httptest.NewRequest("GET", "/config.json", nil))
 	if cfg.Status != 200 || cfg.Body["product_name"] != "OTA Platform" || cfg.Body["sim_view_url"] != ":8811" || cfg.Body["lab"] != false {
 		t.Fatalf("defaults: %d %s", cfg.Status, cfg.Raw)

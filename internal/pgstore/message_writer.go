@@ -350,7 +350,7 @@ func flushMessageCreates(ctx context.Context, database *gorm.DB, rows map[string
 	if err != nil {
 		return fmt.Errorf("get conn: %w", err)
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 
 	return conn.Raw(func(driverConn interface{}) error {
 		// GORM's postgres driver uses pgx/v5/stdlib — unwrap to *pgx.Conn.

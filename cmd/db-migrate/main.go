@@ -22,7 +22,7 @@ func (appliedMigration) TableName() string {
 
 func main() {
 	logger := bootstrap.NewLogger()
-	defer logger.Sync()
+	defer func() { _ = logger.Sync() }()
 
 	db := bootstrap.MustGormDB(logger)
 	if err := db.Exec(`CREATE EXTENSION IF NOT EXISTS "pg_stat_statements"`).Error; err != nil {

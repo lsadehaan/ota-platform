@@ -36,7 +36,7 @@ func main() {
 	flag.Parse()
 
 	logger, _ := zap.NewDevelopment()
-	defer logger.Sync()
+	defer func() { _ = logger.Sync() }()
 
 	fmt.Printf("\n╔══════════════════════════════════════════════════════╗\n")
 	fmt.Printf("║            SMSC Gateway Load Test                    ║\n")
@@ -83,7 +83,7 @@ func main() {
 		fmt.Fprintf(os.Stderr, "Failed to connect: %v\n", err)
 		os.Exit(1)
 	}
-	defer pool.Close()
+	defer func() { _ = pool.Close() }()
 
 	fmt.Printf("Connected %d SMPP clients to %s:%d\n\n", pool.ActiveConnections(), *host, *port)
 
