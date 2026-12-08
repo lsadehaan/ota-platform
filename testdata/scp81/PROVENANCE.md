@@ -40,9 +40,17 @@ Never hand-edit the JSON files: change the generator.
   PSK identities) are JSON strings.
 * Integers are JSON numbers (lengths, ports, counts). Key version numbers and key identifiers are
   two-character hex strings (`"40"`, `"01"`).
+* Exceptions, all documented per file below: `spec_expected` (G5) is a **pattern** copied from the spec, with
+  spaces and `X` = any hex digit; G6 `net`/`refuse` `count` is the string `"all"`; G3 `observed` holds tshark
+  observations (suites and versions as hex strings like `"00AE"`, `"0303"`; alerts as `{level, description}`
+  numbers; null when absent).
+* Optional fields are absent rather than null unless a file says otherwise; boolean flags (`receive_only`,
+  `open_question`, `card_dependent_body`) are absent when false.
 * Field names are stable from the first commit of each file; later commits only add fields.
 * Lab values are labelled as such (`lab`, `lab_config`, `sd_defaults_for_missing_fields`); everything
-  else is transport-neutral (no file paths, no addresses outside the labelled lab blocks).
+  else is transport-neutral (no file paths, no addresses outside the labelled lab blocks), except the
+  illustrative G1 `learn_note_56_byte_trigger` (documentation address 192.0.2.10, see G1) and the SGP.11
+  templates' own example values (`127.0.0.1`, `localhost`).
 
 ### G1 `g1_trigger.json`
 
@@ -91,7 +99,9 @@ Never hand-edit the JSON files: change the generator.
 `lab_config` {`host`, `agent_id`, `uri`, `isd_aid`} and `scenarios[]`. A scenario has `name`, `source`,
 `profile` (`gp_amdB`: Content-Length or chunked; `sgp02`: chunked required), optional flags
 (`card_dependent_body`: the card's R-APDU data is simulated, compare the shape only;
-`receive_only`: the RAS bytes are a tolerated variant our RAS never sends; `open_question`;
+`receive_only`: the RAS bytes are a tolerated variant our RAS never sends, with `tolerance` `"required"` (HTTP or
+Amendment B rule: a card must accept it) or `"optional"` (only an SGP.02 example form, which conflicts with
+Amendment B 3.4.2; accepting it is recommended, rejecting it is not wrong); `open_question`;
 `requires_card_setup`; `tests: "ras"`), and `steps[]` in order:
 
 | `from` / `kind` | fields | meaning |
@@ -99,12 +109,13 @@ Never hand-edit the JSON files: change the generator.
 | `card` / `request` | `canonical` (hex, what our card sends), `canonical_text`, `expect` {`method`, `uri`, `headers` (lower-case name -> exact value), `forbidden_headers`, `body` (hex, de-framed), `body_framing`}, `partial_bytes`? | card POST. Receivers compare header names case-insensitively and ignore order; Content-Type compared case-insensitively with spaces around `;` removed |
 | `ras` / `response` | `bytes` (hex, sent byte-exact), `text`, `body`, `body_framing`, `receive_only`?, `partial_bytes`? | RAS response |
 | `card` / `close` | `note` | the card ends the session: TLS close_notify, then CLOSE CHANNEL; no further POST |
-| `card` / `either` | `options[]` | either option is acceptable (open questions) |
+| `card` / `either` | `options[]`, `on_close` | any option is acceptable (open questions). `on_close: "end"`: if the card takes a `close` option the scenario ends there; the steps after the `either` apply only to the request options |
 | `card` / `execute_script`, `card` / `reconnect` | | G6: script runs offline; new OPEN CHANNEL + TLS handshake |
 | `card` / `tls_handshake` | `result` | G6: handshake expected to fail; no retry |
 | `net` / `drop`, `net` / `refuse` | `when`, `count` | transport breakdown / refused connection |
 
-`partial_bytes` on a request or response: only that many bytes are sent, then the link drops.
+`partial_bytes` on a request or response: only that many bytes are sent, then the link drops (G6 cuts in the
+middle of the body; the `_in_headers` scenarios cut in the middle of the header block).
 G6 scenarios add `expected_server_behaviour` / `expected_card_behaviour`; G8 adds `tls_cases[]`
 (pointing at G3-format pcaps).
 
@@ -115,13 +126,15 @@ G6 scenarios add `expected_server_behaviour` / `expected_card_behaviour`; G8 add
 `expected_response`, `spec_expected` (the spec literal; `X` = any hex digit), `alternatives`?,
 `card_trace[]` (each executed TLV: `capdu`, `case`, `rapdu`, or `tlv` + `result`), `proactive_commands[]`
 (D0 ... the card issues), `eftaru_after`?, `note`?}}. Steps of one case run on the same simulated card,
-in order (state carries over, as in TS 103 481).
+in order (state carries over, as in TS 103 481). `card` lists only the state that differs from the defaults
+`{"proactive_session_ongoing": false, "can_suspend": true, "max_response_data": null}` (null = no limit), so `{}`
+means the default card.
 
 ### G7 `g7_putkey.json`
 
 `vectors[]`: `kvn`, `psk`, `dek`, `encryption_key` (the DEK that ciphers the key values), `cipher`,
 `apdu`, `data`, `psk_field`, `dek_field`, `enc_psk`, `enc_dek`, `sha1_psk`, `kcv_psk_sha1`, `kcv_dek_aes`,
-`expanded_definite`, `expanded_indefinite`, `simulated_rapdu`, and for SCP80 delivery `scp80` (as G1).
+`expanded_definite`, `expanded_indefinite`, `simulated_rapdu`, `precondition`, and for SCP80 delivery `scp80` (as G1).
 
 ## 2. Lab values (telco-lab branch scp81, lab.yaml commit d36832e)
 
@@ -130,7 +143,7 @@ Trigger: TAR `B20100`, SPI `1639` / `1600`, key set 1 AES (KIc `2B7E...4F3C`, KI
 DEK `AE68...F39E`). SCP81 key set KVN 40 (PSK KID 01 `7E24...9163`, DEK KID 02 `7691...A0DC`); rotate
 KVN 41 (PSK `1894...6116` = SGP.11 `NEW_SCP81_PSK`). HTTP host `ras.lab`, URI `/scp81/admin`.
 BIP buffer 1400, bearer `03`. Services: scp81_ras 127.0.10.61:8443, replay RAS 127.0.10.62:8443,
-TLS peers 127.0.10.64 (OpenSSL :8443, GnuTLS :8444).
+TLS peers 127.0.10.64; the G3 captures use ports 18443 (OpenSSL / Python servers) and 18444 (GnuTLS), so they do not collide with the lab smoke tests on :8443 or with gnutls-serv binding every address.
 
 Choices not in lab.yaml (ours, recorded here):
 
@@ -138,13 +151,13 @@ Choices not in lab.yaml (ours, recorded here):
 |---|---|---|
 | SCP80 counter | `0000000001` (G1), `0000000002` (G7) | any value above the card's stored counter |
 | Agent ID | `//se-id/eid/<EID>;//aa-id/aid/A000000151/000000` | SGP.02 2.4.4.2 format with the lab ISD AID split RID/PIX |
-| PSK identity | uppercase hex string of `80 01 02 | 81 10 <EID> | 4F 08 <ISD AID> | 82 01 01 | 83 01 40` (74 characters) | SGP.02 Table 4; the lab ISD AID is 8 bytes, so `4F 08` instead of `4F 10` |
+| PSK identity | uppercase hex string of `80 01 02 | 81 10 <EID> | 4F 08 <ISD AID> | 82 01 01 | 83 01 40` (74 characters) | a **profile adaptation** of SGP.02 Table 4, not the literal table: Table 4 fixes a 16-byte SD AID (`4F 10`), the lab card's ISD AID is 8 bytes. The literal Table 4 form (ISD-R AID, `4F 10`) is `lab.sgp11_psk_id_resolved` in G1 |
 | Trigger connection parameters | `35 01 03`, `39 02 05 78`, `3C 03 02 20 FB`, `3E 05 21 7F 00 0A 3D` | default bearer: no NAN (TS 102 223 6.6.27.4); port 8443, scp81_ras address |
 | OPEN CHANNEL qualifier | `01` (immediate link establishment) | TS 31.124 seq 3.1 uses `03`; neither SGP.11 nor Amendment B fixes it |
 | SMS concatenation reference | `01` | TS 23.040 8-bit reference; any value |
 | TS 103 481 files | DFTEST `7F4A`, EFTARU `6F03`, EFTPRU `6F06` | the spec's suggested FIDs (Annex B.1) |
 | EFBIG `6F04` (300 bytes) | lab-only | needed for the Le=00 > 255 bytes and 62F1 cases |
-| Command scripts in G4/G6/G8 | GET STATUS (ISD) `80F28000024F0000`, SELECT MF | SGP.11 uses GET STATUS too; the R-APDU is simulated (`card_dependent_body`) |
+| Command scripts in G4/G6/G8 | GET STATUS (ISD) `80F28000024F0000` for every GP-content-type script; SELECT MF `00A4000C023F00` only in `rfm_content_types`, sent to an RFM application with the ETSI command-data content type | SGP.11 uses GET STATUS too. A GP ISD answers file-system commands with `6D00`/`6E00`, so a SELECT MF to the ISD (as in our first version) would not return `9000` (found by the card-side implementation). The GET STATUS R-APDU is simulated (`card_dependent_body`: compare the shape) |
 | RFM application AID (G4 `rfm_content_types`) | `A000000087 1002FFFFFFFF89B00120` | placeholder: needs a card with an RFM application |
 | PSK identity hint when "set" | `scp81-lab` | any string |
 
@@ -175,6 +188,8 @@ Choices not in lab.yaml (ours, recorded here):
   the SGP.11 template's TP-PID byte is `96`; our envelopes use `7F` (SIM data download, which smpp2sim
   and TS 31.111 7.1.1 require), and `scp80_sgp11_pid96` keeps the literal form. TS 103 481 prints device
   identities `82 81`; SGP.11 `83 81` (network to UICC), which we use.
+* `learn_note_56_byte_trigger` is illustrative (from our own learning notes, not a spec): CR-set tags, values
+  `card0001`, `ota.lab`, `/ras`, port 443 and 192.0.2.10 (documentation range); it is a parser test only.
 * Lab trigger with the PSK identity and Agent ID is 208 bytes: it needs two SMS. `lab_trigger_short`
   (host + URI only) fits one SMS and relies on the SD defaults.
 
@@ -206,7 +221,9 @@ the `02 46` of SGP.11). Resumption: the second ClientHello offers the previous 3
 (fresh context per connection) answers with a new session id and a full handshake (`full_handshakes` 2,
 `resumed_handshakes` 0). The reference clients are not cards: OpenSSL clients send the ClientHello record with
 version `03 01`, so `annexH_record_version_0303` is false for them; all other Annex H checks pass
-(`-no_ticket` set, so no session ticket extension).
+(`-no_ticket` on s_client, `%NO_TICKETS` in the GnuTLS priority string: gnutls-cli 3.8.3 `--noticket` still
+sends an empty session_ticket extension; so no session ticket extension; a full handshake
+alone does not show that a peer lacks resumption support, so the ticket check is on the ClientHello).
 
 **Opaque PSK identities.** SGP.02 identities are hex strings, but operator cards use opaque operator-defined
 identities. `g3_tls.json` `synthetic_opaque_identities` holds four fixed-seed values (74 and 128 octets, binary
@@ -240,7 +257,8 @@ sends arbitrary octets needs a GnuTLS-based (or other non-OpenSSL) RAS for those
 * Definite (`AB`): count TLV `80`, R-APDUs of executed case 2/4 C-APDUs, then the R-APDU of the last
   executed C-APDU once (or the Bad format TLV, which replaces it). Indefinite (`AF`): every R-APDU, no count.
   The count includes Immediate/Error Action and Script Chaining TLVs and the bad TLV itself.
-* Count length: TS 102 226 table 5.11 makes it a BER INTEGER of length Y. SGP.11 `R_AB_9000` prints
+* Count length: TS 102 226 table 5.11 makes it a BER INTEGER of length Y (two's complement: from 128 on the
+  count is `00 80`, 2 bytes). SGP.11 `R_AB_9000` prints
   `80 02 00 01` (Note 2: one or two bytes). We **send** the minimal form `80 01 01`; parsers accept both
   (`count_two_bytes_receive_only`).
 * Immediate Action normal format carries the COMPREHENSION-TLVs **without** the `D0` wrapper (TS 102 226
@@ -261,6 +279,8 @@ Step lists for: drop after a complete script (run it, then resume with the next 
 drop mid-script and before the first response (repeat the last request with the resume header), drop
 mid-response (repeat the POST with its body and the resume header), TLS security failure (discard, no
 retry) and refused connections with the retry policy. The server may continue from the given URI or restart.
+Drops are cut in the middle of the body (and, in the `_in_headers` variants, of the header block); both count as
+"any other point in time" in 3.5.
 
 ### G7 PUT KEY (Amendment B 3.3.2, 3.3.3.1, 3.8, 3.8.1; TS 102 226 8.2.1.5; SGP.11 PUTKEY_SCP81 + Notes 2-4; SGP.02 Annex F)
 
@@ -276,12 +296,15 @@ retry) and refused connections with the retry policy. The server may continue fr
 * KCV: PSK = SHA-1[0..2] of the unpadded PSK (`openssl dgst -sha1`); AES DEK = first 3 bytes of
   AES-ECB(DEK, 16 x `01`) (SGP.02 Annex F, as SGP.11 Note 3 requires).
 * `simulated_rapdu` (`KVN || KCVs || 9000`) is our simulated card's answer, not checked by any spec vector.
+* Precondition: key set KVN 41 does not exist yet (PUT KEY creates it). For replacing an existing key set,
+  TS 102 226 8.2.1.5.0 words the DEK choice differently; not covered.
 
 ### G8 negative
 
 HTTP: inconsistent Content-Type (Amendment B 3.4.2: close), missing X-Admin-Protocol (our reading: close),
-4xx/5xx mid-session (close; no retry), RAS rejecting an unexpected URI, malformed AE (unknown tag, length
-overrun, missing end-of-contents, not a template). TLS (pcaps): unknown identity, wrong PSK, TLS 1.1
+4xx/5xx mid-session (close; no retry), RAS rejecting an unexpected URI, malformed AE (unknown tag, a length
+`0F` that runs past every remaining byte = `90 01 02`, a length that swallows the end-of-contents (open: `02`,
+`03` or close), missing end-of-contents, not a template). TLS (pcaps): unknown identity, wrong PSK, TLS 1.1
 ServerHello against a TLS 1.2-only client (alert `02 46`), and a session resumption offer.
 
 ## 4. Tools and versions
@@ -322,6 +345,11 @@ max_fragment_length, so MFL is covered by the G3 pcaps, not by the replay tools.
 
 ## 6. Open questions and spec issues
 
+0. **Resume before any response** (G6 `drop_before_first_response`): Amendment B 3.5 applies resume mode "after
+   valid requests have been exchanged". We read a completely sent first POST as enough; another reading needs a
+   RAS response first (then the card starts a new session without `X-Admin-Resume`). The card cannot know
+   whether the RAS received the POST, so a RAS should accept both: a resumed POST for a request it never saw
+   is handled as a new session.
 1. **Retry attempts**: Amendment B 3.7.4 gives a "retry counter" without saying whether it counts the first
    attempt; G6 `connect_refused_retry_exhausted` reads it as 1 + counter.
 2. **Malformed template** (missing end-of-contents, body not starting with AA/AE): TS 102 226 defines Bad

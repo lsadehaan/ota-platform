@@ -229,7 +229,8 @@ def run_script(card, script, count_len=None):
         if count_len:
             cnt = executed_reported.to_bytes(count_len, "big")
         else:
-            cnt = executed_reported.to_bytes(max(1, (executed_reported.bit_length() + 7) // 8), "big")
+            # ISO/IEC 8825-1 INTEGER, minimal two's complement: 7F -> 7F, 128 -> 00 80
+            cnt = executed_reported.to_bytes(executed_reported.bit_length() // 8 + 1, "big")
         if ia_error is not None:
             inner = tlv(T_COUNT, cnt) + tlv(T_IA_RESPONSE, bytes([ia_error]))
         elif chain_error is not None:
