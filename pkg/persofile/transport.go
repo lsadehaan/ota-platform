@@ -46,10 +46,10 @@ var pysimIV = []byte{0x23, 0x23, 0x23, 0x23, 0x23, 0x23, 0x23, 0x23, 0x23, 0x23,
 func ParseTransportKey(spec string) (*TransportKey, error) {
 	tk := &TransportKey{Mode: "ecb", Pad: "none"}
 	var ivSpec string
-	for _, tok := range strings.Fields(spec) {
+	for i, tok := range strings.Fields(spec) {
 		k, v, ok := strings.Cut(tok, "=")
 		if !ok {
-			return nil, fmt.Errorf("transport key: %q is not key=value", redactTok(tok))
+			return nil, fmt.Errorf("transport key: word %d is not name=value (the value is not shown)", i+1)
 		}
 		switch strings.ToLower(k) {
 		case "key":
@@ -182,17 +182,6 @@ func ParseTransportKeys(r io.Reader) ([]*TransportKey, error) {
 		}
 	}
 	return out, nil
-}
-
-// redactTok hides anything after "key=" in an error message.
-func redactTok(tok string) string {
-	if strings.HasPrefix(strings.ToLower(tok), "key") {
-		return "key…"
-	}
-	if len(tok) > 16 {
-		return tok[:16] + "…"
-	}
-	return tok
 }
 
 // Describe is safe to show: algorithm, mode, IV choice, key check value.

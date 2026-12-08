@@ -778,6 +778,10 @@ func (f *File) mapVariables(opts Options) {
 		}
 		if !used {
 			f.warnf(0, "", "transport key (%s) selects no column", tk.Describe())
+		} else if !hinted && len(tk.Fields) == 0 && f.TransportKeyID == "" {
+			// Nothing in the file says its keys are encrypted: a clear file
+			// "decrypts" into valid-looking garbage unless KCVs catch it.
+			f.warnf(0, "", "the file does not say its keys are encrypted (no transport key header, no :enc names); every key column was decrypted with the key given: compare the check values with the vendor's")
 		}
 	}
 	if f.KeyFile {
@@ -852,10 +856,22 @@ func (f *File) buildRecords(rows []row, opts Options) {
 			}
 			rowKVN = n
 		}
+		filled := map[string]string{}
 		for j, raw := range rw.vals {
 			vr := &f.Variables[j]
 			if !vr.Mapped || vr.field.Kind == KindExtra || vr.field.Kind == KindIgnore || vr.field.Kind == KindKVN {
 				continue
+			}
+			if raw != "" && raw != "-" {
+				// Columns that differ by name can meet in one key version once the
+				// row's KVN applies (KVN 2 with KIC and KIC2): never let one overwrite the other.
+				eff := effectiveField(vr.field, rowKVN)
+				if prev, dup := filled[eff]; dup {
+					f.errorf(rw.n, vr.Name, "with this row's KVN it is %s, like %s", eff, prev)
+					bad = true
+					continue
+				}
+				filled[eff] = vr.Name
 			}
 			if !f.setField(&rec, vr, raw, rw.n, rowKVN, kcvs) {
 				bad = true
@@ -1310,6 +1326,19 @@ func hexString(b []byte) string {
 		out[2*i], out[2*i+1] = digits[c>>4], digits[c&15]
 	}
 	return string(out)
+}
+
+// effectiveField is the field a column fills in a row with key version rowKVN.
+func effectiveField(fld Field, rowKVN int) string {
+	if fld.Implicit && rowKVN > 0 {
+		fld.KVN, fld.Implicit = rowKVN, false
+	}
+	if fld.Kind == KindKCV && fld.Target != nil && fld.Target.Implicit && rowKVN > 0 {
+		t := *fld.Target
+		t.KVN, t.Implicit = rowKVN, false
+		fld.Target = &t
+	}
+	return fld.String()
 }
 
 func sortedNames[V any](m map[string]V) []string {

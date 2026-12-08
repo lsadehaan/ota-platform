@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"regexp"
 	"sort"
 	"strings"
 )
@@ -103,7 +104,7 @@ func (r *Record) Summary() CardSummary {
 
 // Report builds the dry-run report; sample is how many masked cards to list.
 func (f *File) Report(sample int) Report {
-	rep := Report{Format: f.Format, Separator: f.Separator, Header: f.Header, InputVars: f.InputVars,
+	rep := Report{Format: f.Format, Separator: f.Separator, Header: safeKVs(f.Header), InputVars: safeKVs(f.InputVars),
 		Variables: f.Variables, Unmapped: f.Unmapped(), TransportKeyID: f.TransportKeyID,
 		KeyFile: f.KeyFile, InputRows: f.InputRows, OPcDerived: f.OPcDerived,
 		Cards: len(f.Records), CardLines: countLines(f), Errors: f.Errors(), Warnings: f.Warnings(),
@@ -301,4 +302,35 @@ func (f *File) WriteExport(w io.Writer) error {
 		Report  Report         `json:"report"`
 		Records []ExportRecord `json:"records"`
 	}{f.Report(0), f.Export()})
+}
+
+// reSecretName matches header and input names that may carry key material or
+// codes; reLongHex values that look like keys whatever their name.
+var (
+	reSecretName = regexp.MustCompile(`(?i)(^|[^A-Z])(K|KI|OPC?|TOPC?|K4|TK|KEY|KEYS|KIC|KID|KIK|PSK|DEK|PIN\d?|PUK\d?|ADM\d?|PASS|PASSWORD|SECRET|ZMK|KEK|MK)([^A-Z]|$)`)
+	reLongHex    = regexp.MustCompile(`(?i)[0-9a-f]{16,}`)
+)
+
+// safeKVs masks header and input values that may be secrets: by name (OP,
+// key, PIN, ...) or because they hold a long hex string. Key indexes such as
+// "Transport_key: 7" and decimal identities (ICCID, IMSI) stay readable.
+func safeKVs(in []KV) []KV {
+	out := make([]KV, len(in))
+	for i, kv := range in {
+		out[i] = kv
+		v := strings.TrimSpace(kv.Value)
+		if (reLongHex.MatchString(v) && !isDigits(v)) || (reSecretName.MatchString(normSecretName(kv.Key)) && !isShortIndex(v)) {
+			out[i].Value = fmt.Sprintf("(hidden, %d characters)", len(v))
+		}
+	}
+	return out
+}
+
+func normSecretName(k string) string {
+	return strings.ToUpper(strings.NewReplacer("_", " ", "-", " ", ".", " ").Replace(k))
+}
+
+// isShortIndex: a key index or label such as "7" or "095", not key material.
+func isShortIndex(v string) bool {
+	return len(v) <= 4 && isDigits(v)
 }

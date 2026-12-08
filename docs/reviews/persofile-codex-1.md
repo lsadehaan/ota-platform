@@ -1,0 +1,47 @@
+# Codex review 1: perso import (parser, transport keys, secrets, HLR provisioning)
+
+Date: 2026-12-08. Reviewer: `codex exec` (read-only), over ota-platform
+`pkg/persofile`, `pkg/persofile/cli`, `cmd/persofile` (branch feat/perso-import)
+and telco-lab `tools/hlr_import.py`, `tools/persoimport`, `mapgw` (imported
+subscribers), `labapi` (subscriber endpoints), `tests/perso` (branch perso-import).
+Scope: parser robustness, transport-key decryption, secrets handling end to
+end, HLR provisioning, the lab-api endpoint.
+
+## Findings (verbatim)
+
+1. **High — `ota-platform/pkg/persofile/persofile.go:1036` — Row KVN resolution can silently overwrite keys.** Duplicate columns are checked before applying the row’s KVN. With `KVN,KIC,KIC2`, a row with KVN `2` passes that check, then both key columns resolve to `kic:2`; the later value overwrites the earlier one. Conversely, `KIC,KIC1` is rejected even when the row KVN makes them distinct. **Fix:** check duplicate effective fields per row, after resolving implicit versions, before assigning values.
+
+2. **Medium — `ota-platform/pkg/persofile/validate.go:200` — Declared key length overrides algorithm constraints.** When the declared length is incompatible with the algorithm, `algLens` returns that incompatible length as acceptable. For example, `ALG=aes,KEYLEN=8` accepts an eight-byte key. **Fix:** reject incompatible algorithm/length declarations and validate key length against their intersection.
+
+3. **High — `ota-platform/pkg/persofile/report.go:106` — Reports expose secrets held in OUT metadata.** Header and input-variable values are copied verbatim into the supposedly masked report. An input such as `var_In: OP=<secret>` appears in JSON reports and HTTP responses; secret-bearing header values also reach terminal output and the batch registry. **Fix:** allowlist safe metadata for reporting and persistence; redact secret-bearing and unknown values by default.
+
+4. **Medium — `ota-platform/pkg/persofile/transport.go:188` — Malformed transport-key input leaks key fragments.** Supplying a bare hexadecimal key without `key=` causes `redactTok` to include its first 16 characters in the error. That exposes eight bytes of key material through CLI errors and potentially HTTP responses. **Fix:** never echo tokens from secret specifications; report only the parameter name or token position.
+
+5. **High — `telco-lab/labapi/internal/web/subscribers.go:116` — Uploaded card secrets are written to disk.** Multipart parsing spills sufficiently large uploads to temporary files, and `save` subsequently writes every upload to disk, including clear Ki, OPc and PIN data. Cleanup removes filenames but does not erase their contents. **Fix:** stream uploads through bounded memory and pass the parser input through a pipe; avoid disk-backed multipart parsing and upload copies.
+
+6. **High — `telco-lab/tools/hlr_import.py:454` — Concurrent imports and deletions are not serialized across processes.** Planning, MSISDN allocation and HLR mutations occur outside the registry lock. The API mutex cannot coordinate with CLI processes. Additionally, `Store.update` locks `batches.json` and then replaces that inode, allowing another process to lock the replacement while waiters still hold the old inode. This permits stale plans and lost registry updates. **Fix:** use a separate, stable lock file held across planning, HLR changes and registry persistence for both imports and deletions.
+
+7. **High — `telco-lab/tools/hlr_import.py:401` — Failed updates leave partially changed authentication data.** Rollback deletes only subscribers created during this run. With `--existing update`, a failure after writing authentication data leaves existing subscribers changed despite the failed import. Confirmed with an in-memory CTRL mock. **Fix:** snapshot and restore affected existing state securely, or reject updates when transactional restoration is unavailable.
+
+8. **High — `telco-lab/tools/hlr_import.py:454` — Failures after provisioning leave untracked subscribers.** SQN application, source hashing and registry persistence happen after `provision` finishes its rollback scope. Failure in any of these steps leaves HLR changes applied without a batch record. **Fix:** prepare fallible metadata before mutation and include finalization in a recoverable transaction, with durable recovery information and explicit reporting of incomplete rollback.
+
+9. **High — `telco-lab/tools/hlr_import.py:547` — Batch deletion can delete a foreign replacement subscriber.** Deletion checks only that the IMSI exists, without verifying that the current HLR subscriber is the instance originally created by the batch. Already-deleted batches remain actionable: repeating deletion after that IMSI is recreated deletes the replacement. Confirmed with an in-memory mock. **Fix:** make deleted batches inert, persist the created subscriber’s HLR identity, and verify current ownership under the shared transaction lock before deleting.
+
+10. **Medium — `ota-platform/pkg/persofile/cli/cli.go:133` — The CLI bypasses the parser’s resource limits before parsing.** `os.ReadFile` loads the entire source before `MaxFileSize` is enforced, and XML conversion builds an unbounded document and row collection before reaching parser limits. Oversized input can exhaust memory first. **Fix:** enforce the byte limit while reading and enforce record/column limits during conversion.
+
+Overall verdict: changes required before importing real card secrets; review was read-only, with synthetic Python checks and no full Go test run.
+
+## Resolution
+
+| # | Fix |
+|---|---|
+| 1 | Per-row check on the effective field after the row's KVN (`effectiveField`): two columns that land on the same key in one row are an error. Test `TestReviewFindings`. |
+| 2 | `algLens` returns no valid length when the declared length does not fit the algorithm. |
+| 3 | Header and input values are masked in reports when the name looks secret (OP, key, PIN, PSK, ...) unless a short index, or when the value holds a long hex string with letters; decimal identities stay. The batch registry stores the masked header. |
+| 4 | `redactTok` removed: a malformed transport key spec names only the word position. |
+| 5 | lab-api parses the multipart form in memory (limit above the upload limit, so nothing spills to disk) and hands the file to the tool from a directory in /dev/shm (RAM), removed after the request. |
+| 6 | One stable lock file (`batches.lock`, never replaced) held for the whole check/import (exclusive for import) and delete; `Store.update` requires it and writes atomically with fsync. |
+| 7 | `--existing update` snapshots the subscriber's MSISDN and auth data (CTRL GET, memory only) before changing it and restores it on failure; the error says what could not be undone. |
+| 8 | The batch is recorded (status pending, its planned subscribers) before any osmo-hlr change, finalised as done or failed; an SQN failure is reported and recorded, the subscribers stay. A pending batch can be deleted. |
+| 9 | The osmo-hlr subscriber id returned by `subscriber.create` is stored; delete removes only a subscriber with that id; deleted batches are inert; a batch stays live while something is left that `--force` would remove. Unit tests `tests/perso/test_hlr_import.py` (fake CTRL). |
+| 10 | The CLI reads at most `MaxFileSize`; the XML converter stops past `MaxRecords` key sets. |

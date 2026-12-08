@@ -130,7 +130,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, converters ..
 		fmt.Fprintln(stderr, "persofile:", err)
 		return 2
 	}
-	data, err := os.ReadFile(fs.Arg(0))
+	data, err := readLimited(fs.Arg(0))
 	if err != nil {
 		fmt.Fprintln(stderr, "persofile:", err)
 		return 2
@@ -265,4 +265,21 @@ func isTerminal(w io.Writer) bool {
 	}
 	st, err := f.Stat()
 	return err == nil && st.Mode()&os.ModeCharDevice != 0
+}
+
+// readLimited reads a file of at most persofile.MaxFileSize bytes.
+func readLimited(p string) ([]byte, error) {
+	f, err := os.Open(p)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, persofile.MaxFileSize+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(b) > persofile.MaxFileSize {
+		return nil, fmt.Errorf("%s: larger than %d bytes", p, persofile.MaxFileSize)
+	}
+	return b, nil
 }
