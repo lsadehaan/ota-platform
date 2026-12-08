@@ -1,6 +1,7 @@
 package executor
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"encoding/hex"
@@ -20,8 +21,8 @@ import (
 	"gorm.io/gorm"
 
 	"ota-platform/internal/db"
-	"ota-platform/internal/pipeline"
 	"ota-platform/internal/keystore"
+	"ota-platform/internal/pipeline"
 	redispkg "ota-platform/internal/redis"
 	"ota-platform/pkg/gsm0348"
 	"ota-platform/pkg/hexutil"
@@ -299,14 +300,13 @@ func (w *CardWorker) handleActivate(ctx context.Context, event *pipeline.CardEve
 		}
 	}
 
-	// 5. Get current counter value then increment — both are process-local
-	// map operations (zero DB I/O). Counter values are batch-preloaded by
-	// the planner before shard activation.
-	counterVal, err := w.counterStore.GetCounter(ctx, event.CardID, cmd.ApplicationID)
+	// 5. Take the next counter value — a process-local map operation (zero
+	// DB I/O). The planner preloads the last value used and reserves the
+	// following ones in Postgres; the card accepts a command only if its
+	// CNTR is higher than the last one it processed, so the value sent is
+	// the incremented one.
+	counterVal, err := w.counterStore.IncrCounter(ctx, event.CardID, cmd.ApplicationID)
 	if err != nil {
-		return fmt.Errorf("get counter: %w", err)
-	}
-	if err := w.counterStore.IncrCounterAsync(ctx, event.CardID, cmd.ApplicationID); err != nil {
 		return fmt.Errorf("incr counter: %w", err)
 	}
 
@@ -937,13 +937,40 @@ func (w *CardWorker) handleMO(ctx context.Context, event *pipeline.CardEvent) er
 		return fmt.Errorf("parse response packet: %w", err)
 	}
 
-	w.logger.Info("received MO response",
+	if !bytes.Equal(resp.TAR[:], currentCmd.TAR) {
+		w.logger.Warn("ignoring MO response for another TAR",
+			zap.String("card_id", event.CardID),
+			zap.String("campaign_id", event.CampaignID),
+			zap.String("por_tar", hex.EncodeToString(resp.TAR[:])),
+			zap.String("expected_tar", hex.EncodeToString(currentCmd.TAR)),
+		)
+		return nil
+	}
+
+	porFields := []zap.Field{
 		zap.String("campaign_id", event.CampaignID),
 		zap.String("card_id", event.CardID),
 		zap.String("msisdn", event.SourceMSISDN),
+		zap.String("mt_msg_id", state.LastMsgID),
 		zap.Uint8("por_status", resp.StatusCode),
+		zap.Bool("por_authenticated", resp.Authenticated),
+		zap.String("por_counter", hex.EncodeToString(resp.Counter[:])),
 		zap.String("por_data", hex.EncodeToString(resp.Data)),
-	)
+	}
+	if resp.Remote != nil {
+		porFields = append(porFields,
+			zap.Int("commands_executed", resp.Remote.Executed),
+			zap.String("last_sw", fmt.Sprintf("%04X", resp.Remote.LastSW)),
+			zap.String("last_response_data", hex.EncodeToString(resp.Remote.LastData)),
+		)
+	}
+	w.logger.Info("received MO response", porFields...)
+
+	if resp.StatusCode == gsm0348.RespMoreTimeNeeded {
+		// TS 31.115: the card answered the delivery with status 0B and will
+		// send the actual PoR in an SMS-SUBMIT. Keep waiting for it.
+		return nil
+	}
 
 	// 6. Update MessageLog via log producer.
 	// Create MO entry.
@@ -987,8 +1014,11 @@ func (w *CardWorker) handleMO(ctx context.Context, event *pipeline.CardEvent) er
 		w.telemetry.recordOp(ctx, "mo", "kafka_log_mt_update", time.Since(opStart))
 	}
 
-	// 7. Evaluate PoR status.
-	if resp.StatusCode == gsm0348.RespOK {
+	// 7. Evaluate the PoR: the status must be OK and, when the card returned
+	// a TS 102 226 response, the last command of the script must have ended
+	// normally (the card stops at the first failing command).
+	porOK := resp.StatusCode == gsm0348.RespOK && (resp.Remote == nil || resp.Remote.Success())
+	if porOK {
 		if w.wsHub != nil {
 			w.wsHub.BroadcastToCampaign(event.CampaignID, &WSEvent{
 				Type:       "card_status",
@@ -1013,6 +1043,9 @@ func (w *CardWorker) handleMO(ctx context.Context, event *pipeline.CardEvent) er
 
 	// PoR error — mark card as failed.
 	errDesc := fmt.Sprintf("PoR error: status_code=0x%02X (%s)", resp.StatusCode, porStatusDescription(resp.StatusCode))
+	if resp.StatusCode == gsm0348.RespOK && resp.Remote != nil {
+		errDesc = fmt.Sprintf("PoR OK but command %d of the script ended with SW %04X", resp.Remote.Executed, resp.Remote.LastSW)
+	}
 
 	seq := nextSeq(state)
 	if err := w.redis.SetCardState(ctx, event.CardID, &redispkg.CardState{
@@ -1409,7 +1442,5 @@ func buildSecProfileFromCache(cmd *redispkg.CampaignCommandCache) *gsm0348.Secur
 		KIDAlgo:     parseAlgo(cmd.KIdAlgo),
 		KIDMode:     parseCipherMode(cmd.KIdMode),
 		KIDKeysetID: byte(cmd.KIdKeysetID),
-
-		SecurityBytesWithLengthsAndUDHL: true,
 	}
 }

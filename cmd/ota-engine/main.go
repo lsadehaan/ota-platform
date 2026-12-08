@@ -14,6 +14,7 @@ import (
 	"go.uber.org/zap"
 	"gorm.io/gorm"
 
+	"github.com/idnteq/go-smsc/smpp"
 	"ota-platform/internal/bootstrap"
 	"ota-platform/internal/config"
 	"ota-platform/internal/controlplane"
@@ -23,7 +24,6 @@ import (
 	"ota-platform/internal/pgstore"
 	"ota-platform/internal/pipeline"
 	"ota-platform/internal/planner"
-	"github.com/idnteq/go-smsc/smpp"
 	"ota-platform/internal/transport"
 )
 
@@ -61,7 +61,7 @@ func run(ctx context.Context, logger *zap.Logger) error {
 	// 4. Stores (Postgres-backed via pgstore, except counterStore which is process-local)
 	queryStore := pgstore.NewQueryStore(database)
 	cardKeyStore := pgstore.NewCardKeyStore(database, logger.Named("card-keys"))
-	counterStore := pgstore.NewCounterStore() // process-local cache; batch-preloaded by planner
+	counterStore := pgstore.NewCounterStore(pgstore.NewDBCounterAllocator(database)) // reserved ranges preloaded by the planner; DB allocation beyond them
 	coordination := pgstore.NewCoordinationStore(database)
 	gwCoordination := pgstore.NewGatewayCoordinationStore(database, coordination)
 	msisdnResolver := pgstore.NewMSISDNResolver(database)
@@ -200,9 +200,11 @@ func run(ctx context.Context, logger *zap.Logger) error {
 
 	// 16. Start HTTP server
 	router := api.SetupRouter()
-	port := config.GetEnv("OTA_API_PORT", "8080")
+	// OTA_API_ADDR (host:port) restricts the listener to one address, e.g.
+	// a loopback address in a closed lab; otherwise all interfaces on OTA_API_PORT.
+	addr := config.GetEnv("OTA_API_ADDR", ":"+config.GetEnv("OTA_API_PORT", "8080"))
 	srv := &http.Server{
-		Addr:         ":" + port,
+		Addr:         addr,
 		Handler:      router,
 		ReadTimeout:  30 * time.Second,
 		WriteTimeout: 5 * time.Minute,
@@ -211,7 +213,7 @@ func run(ctx context.Context, logger *zap.Logger) error {
 
 	errCh := make(chan error, 1)
 	go func() {
-		logger.Info("OTA Engine starting", zap.String("port", port))
+		logger.Info("OTA Engine starting", zap.String("addr", addr))
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			errCh <- err
 		}
