@@ -304,22 +304,29 @@ func (f *File) WriteExport(w io.Writer) error {
 	}{f.Report(0), f.Export()})
 }
 
-// reSecretName matches header and input names that may carry key material or
-// codes; reLongHex values that look like keys whatever their name.
+// Header and input values are shown only for names known to carry plain
+// batch metadata (reSafeName), key indexes as short numbers (reIndexName),
+// and decimal identities (ICCID/IMSI start values). Everything else, and
+// anything holding a long hex string, is masked: vendors put PINs, OPs and
+// key material into headers too.
 var (
-	reSecretName = regexp.MustCompile(`(?i)(^|[^A-Z])(K|KI|OPC?|TOPC?|K4|TK|KEY|KEYS|KIC|KID|KIK|PSK|DEK|PIN\d?|PUK\d?|ADM\d?|PASS|PASSWORD|SECRET|ZMK|KEK|MK)([^A-Z]|$)`)
-	reLongHex    = regexp.MustCompile(`(?i)[0-9a-f]{16,}`)
+	reSafeName  = regexp.MustCompile(`^(CUSTOMER|OPERATOR|QUANTITY|QTY|(SIM )?TYPE|CARD TYPE|PROFILE|ELECTRICAL PROFILE|GRAPHICAL PROFILE|BATCH|BATCH (NO|NUMBER|ID)|ARTWORK|GRAPH (PROFILE|REF)|DATE|VENDOR|SUPPLIER|ORDER|ORDER (NO|NUMBER|ID)|PO|REFERENCE|REF|PRINT REF|SMSC|SMSC ADDRESS|VERSION|FORMAT|DESCRIPTION|COMMENT|LABEL|NETWORK|MCC|MNC|SPN|HLR)$`)
+	reIndexName = regexp.MustCompile(`^(TRANSPORT KEY|TRANSPORT KEY (ID|INDEX|NO)|TK|TK (ID|INDEX)|K4|K4 (ID|INDEX)|KEY (ID|INDEX)|KEYSET)$`)
+	reIdentName = regexp.MustCompile(`^(ICCID|IMSI|SER NB|SERIAL|SERIAL NUMBER|MSISDN)$`)
+	reLongHex   = regexp.MustCompile(`(?i)[0-9a-f]{16,}`)
 )
 
-// safeKVs masks header and input values that may be secrets: by name (OP,
-// key, PIN, ...) or because they hold a long hex string. Key indexes such as
-// "Transport_key: 7" and decimal identities (ICCID, IMSI) stay readable.
 func safeKVs(in []KV) []KV {
 	out := make([]KV, len(in))
 	for i, kv := range in {
 		out[i] = kv
 		v := strings.TrimSpace(kv.Value)
-		if (reLongHex.MatchString(v) && !isDigits(v)) || (reSecretName.MatchString(normSecretName(kv.Key)) && !isShortIndex(v)) {
+		n := normSecretName(kv.Key)
+		show := v == "" ||
+			(reSafeName.MatchString(n) && !(reLongHex.MatchString(v) && !isDigits(v))) ||
+			(reIndexName.MatchString(n) && len(v) <= 4 && isDigits(v)) ||
+			(reIdentName.MatchString(n) && isDigits(v))
+		if !show {
 			out[i].Value = fmt.Sprintf("(hidden, %d characters)", len(v))
 		}
 	}
@@ -327,10 +334,6 @@ func safeKVs(in []KV) []KV {
 }
 
 func normSecretName(k string) string {
-	return strings.ToUpper(strings.NewReplacer("_", " ", "-", " ", ".", " ").Replace(k))
-}
-
-// isShortIndex: a key index or label such as "7" or "095", not key material.
-func isShortIndex(v string) bool {
-	return len(v) <= 4 && isDigits(v)
+	k = strings.NewReplacer("_", " ", "-", " ", ".", " ", ":", " ").Replace(strings.ToUpper(k))
+	return strings.Join(strings.Fields(k), " ")
 }

@@ -738,6 +738,9 @@ func (f *File) mapVariables(opts Options) {
 		if fld.Kind == KindKVN {
 			f.KeyFile = true
 		}
+		if fld.Implicit && versioned[fld.Kind] {
+			continue // its key version comes from the row's KVN: checked per row
+		}
 		if prev, dup := seen[v.Field]; dup {
 			f.errorf(0, v.Name, "maps to %s, like %s", v.Field, prev)
 			continue

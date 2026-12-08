@@ -45,3 +45,38 @@ Overall verdict: changes required before importing real card secrets; review was
 | 8 | The batch is recorded (status pending, its planned subscribers) before any osmo-hlr change, finalised as done or failed; an SQN failure is reported and recorded, the subscribers stay. A pending batch can be deleted. |
 | 9 | The osmo-hlr subscriber id returned by `subscriber.create` is stored; delete removes only a subscriber with that id; deleted batches are inert; a batch stays live while something is left that `--force` would remove. Unit tests `tests/perso/test_hlr_import.py` (fake CTRL). |
 | 10 | The CLI reads at most `MaxFileSize`; the XML converter stops past `MaxRecords` key sets. |
+
+## Re-review (round 2, verbatim)
+
+Changes are still required. I found six remaining issues:
+
+1. **High — Reports still expose PINs and other metadata secrets.** [report.go:322]   
+   `isShortIndex` exempts every decimal value of four characters or fewer, including `PIN1: 1234`. Unknown names also remain visible unless their values contain long hexadecimal strings. These values reach reports, HTTP responses and, for headers, the batch registry. Restrict index exceptions to explicitly recognized index fields and allowlist safe metadata; mask other values by default.
+
+2. **High — Uploads can still be written to persistent disk.** [subscribers.go:123]   
+   If creating `/dev/shm/perso-*` fails, the endpoint falls back to the ordinary temporary directory and writes the complete upload there. On installations without accessible `/dev/shm`, this reproduces finding #5. Fail closed when RAM storage is unavailable, or pass bounded input through a pipe.
+
+3. **High — Rollback can leave new authentication data while reporting success.** [hlr_import.py:392]   
+   When the snapshot contains `none`, `restore` suppresses every `Fail` from clearing authentication data. If an update installs new authentication data, a later row fails, and clearing that data fails, the importer still reports `rolled back`. Confirmed with an in-memory CTRL mock. Verify that authentication data is already absent before suppressing an error; otherwise report incomplete restoration. The snapshot also omits CS/PS enable flags, which remain enabled after a failed update.
+
+4. **High — Cleanup silently abandons a subscriber left by failed rollback.** [hlr_import.py:644]   
+   If creation succeeds but provisioning fails before the row becomes `created`, its action remains `create`. If rollback deletion also fails, finalization records that row in a **failed** batch. Deletion only recognizes `create` rows in **pending** batches, so even `delete --force` ignores the surviving subscriber and marks the batch deleted. Confirmed with a mock. Persist an explicit cleanup-required state and retain the recorded HLR identity.
+
+5. **Medium — Valid implicit/explicit key columns are still rejected.** [persofile.go:741]   
+   The original duplicate check remains before row KVN resolution. `KVN,KIC,KIC1` with KVN `2` still produces a duplicate-field error, although its effective destinations are `kic:2` and `kic:1`. The new per-row check prevents overwrites but does not resolve this other half of finding #1. Defer ambiguous versioned collisions to the effective-field check.
+
+6. **Medium — XML resource checks still run after document allocation.** [orders.go:103]   
+   `Decode(&doc)` materializes every order, card, domain and keyset before the new record limit is checked. Compact XML can therefore allocate millions of objects before rejection. Identity-only rows also bypass the new check. Enforce counts while decoding, before growing collections.
+
+Validation was read-only, including synthetic Python checks of rollback and cleanup. Full Go tests were not run; the supplied source snapshot contains no `go.mod`.
+
+### Resolution of round 2
+
+| # | Fix |
+|---|---|
+| 1 | Header/input values are shown only for an allowlist of plain metadata names, key-index names with a short number, and identity names with decimal values; everything else is masked (PINs included). |
+| 2 | lab-api refuses (503) when /dev/shm is not available instead of falling back to disk. |
+| 3 | The snapshot also holds the CS/PS flags; restoring "none" auth data reads it back and fails loudly if it is still there. |
+| 4 | A row is "created" (with its HLR id) as soon as osmo-hlr has it; a failed rollback marks it "cleanup", and delete removes such rows; restored updates are "restored" or "update-not-restored". |
+| 5 | Implicit-version key columns skip the header-level duplicate check; the per-row effective-field check decides (KVN 2 with KIC and KIC1 is two key sets). |
+| 6 | The XML converter counts elements over raw tokens before decoding (at most 24 x MaxRecords) and limits identity-only rows too. |

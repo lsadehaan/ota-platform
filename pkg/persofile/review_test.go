@@ -15,13 +15,19 @@ func TestReviewFindings(t *testing.T) {
 	if err != nil || f.OK() {
 		t.Errorf("KVN 2 with KIC and KIC2 accepted")
 	}
+	// 1b: KIC (version from the row) and KIC1 are distinct in a KVN 2 row.
+	csv = "ICCID,KVN,KIC,KIC1\n" +
+		"8999901000000009998,2,2b7e151628aed2a6abf7158809cf4f3c,000102030405060708090a0b0c0d0e0f\n"
+	if f, err := Parse(strings.NewReader(csv), Options{}); err != nil || !f.OK() || len(f.Records[0].KeySets) != 2 {
+		t.Errorf("KVN 2 with KIC and KIC1 refused")
+	}
 	// 2: a declared key length must fit the algorithm.
 	csv = "ICCID,KVN,ALG,KEYLEN,KIC\n8999901000000009998,1,aes,8,0011223344556677\n"
 	if f, err := Parse(strings.NewReader(csv), Options{}); err != nil || f.OK() {
 		t.Errorf("AES with an 8-byte key accepted")
 	}
 	// 3: secret-looking header and input values are not in the report.
-	out := "*HEADER DESCRIPTION\nCustomer: LAB\nOP: cdc202d5123e20f62b6d676ac72cb318\nNote: aabbccddeeff00112233\n" +
+	out := "*HEADER DESCRIPTION\nCustomer: LAB\nOP: cdc202d5123e20f62b6d676ac72cb318\nNote: aabbccddeeff00112233\nPIN1: 4321\n" +
 		"Transport_key: 7\nvar_In:\n ICCID: 8999901000000001003\n IMSI: 001010000000500\n" +
 		"var_Out: ICCID/IMSI/KI\n8999901000000001003 001010000000500 000102030405060708090a0b0c0d0e0f\n"
 	f, err = Parse(strings.NewReader(out), Options{})
@@ -30,7 +36,7 @@ func TestReviewFindings(t *testing.T) {
 	}
 	b, _ := json.Marshal(f.Report(5))
 	js := string(b)
-	for _, s := range []string{"cdc202d5", "aabbccddeeff"} {
+	for _, s := range []string{"cdc202d5", "aabbccddeeff", "4321"} {
 		if strings.Contains(js, s) {
 			t.Errorf("report shows header secret %s…", s)
 		}
