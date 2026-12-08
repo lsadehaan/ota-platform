@@ -204,7 +204,8 @@ func TestPutKeyActivationChecks(t *testing.T) {
 		{"kvn and kcvs", append([]byte{0x41}, kcvs...), false, true, ""},
 		{"wrong kvn", []byte{0x42}, false, false, "does not confirm key set 41"},
 		{"wrong kcvs", append([]byte{0x41}, 0, 0, 0, 0, 0, 0), false, false, "does not confirm"},
-		{"set replaced", []byte{0x41}, true, false, "changed after PUT KEY was sent"},
+		{"kvn only", []byte{0x41}, false, false, "does not confirm"},
+		{"set replaced", append([]byte{0x41}, kcvs...), true, false, "changed after PUT KEY was sent"},
 	}
 	for i, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -357,5 +358,171 @@ func TestSidecarUIDNeedsSocketGroup(t *testing.T) {
 		if fi.Mode().Perm()&0o070 == 0 || fi.Mode().Perm()&0o007 != 0 {
 			t.Fatalf("%s mode %v", p, fi.Mode())
 		}
+	}
+}
+
+// Re-review (docs/reviews/scp81-server-codex-rereview.md) regressions.
+
+// B3: a resume with a bad X-Admin-Protocol is refused before it takes the
+// session over; the session is untouched.
+func TestBadResumeDoesNotTakeOver(t *testing.T) {
+	e := newEnv(t, twoStepPlan(t))
+	e.trigger("20202020-2020-2020-2020-202020202020")
+	tk, _ := e.handshake(e.identity(0x40))
+	c := e.connect(tk)
+	n1 := c.mustPost("/scp81/admin", nil, nil).header.Get("X-Admin-Next-URI")
+	tk2, _ := e.handshake(e.identity(0x40))
+	r := e.connect(tk2).mustPost("/scp81/admin", map[string]string{"X-Admin-Resume": "true", "X-Admin-Protocol": "globalplatform-remote-admin/2.0"}, nil)
+	if r.status != 400 {
+		t.Fatalf("bad resume %d", r.status)
+	}
+	// The original connection still owns the session.
+	h, b := results(scp81.ContentTypeRAMResp, expanded.RAPDU{SW: 0x9000})
+	if r := c.mustPost(n1, h, b); r.status != 200 {
+		t.Fatalf("owner %d", r.status)
+	}
+	e.noFinish(t, 50*time.Millisecond)
+}
+
+// B4: an END that arrives before the admin connection is bound, or after it
+// closed, still ends the session as a TLS failure.
+func TestEndBeforeBindAndAfterClose(t *testing.T) {
+	t.Run("before bind", func(t *testing.T) {
+		e := newEnv(t, twoStepPlan(t))
+		e.trigger("21212121-2121-2121-2121-212121212121")
+		tk, _ := e.handshake(e.identity(0x40))
+		if r := e.keyReq("END " + tk + " bad_record_mac\n"); r != "OK" {
+			t.Fatal(r)
+		}
+		// The plaintext the terminator had relayed before the failure is
+		// not trusted: no session starts on it.
+		if r := e.connect(tk).mustPost("/scp81/admin", nil, nil); r.status != 400 {
+			t.Fatalf("%d", r.status)
+		}
+		e.noFinish(t, 50*time.Millisecond)
+		e.m.mu.Lock()
+		_, waiting := e.m.pending[e.cardID]
+		e.m.mu.Unlock()
+		if !waiting {
+			t.Fatal("pending session consumed by a failed connection")
+		}
+	})
+	t.Run("after close", func(t *testing.T) {
+		e := newEnv(t, twoStepPlan(t))
+		e.trigger("22222222-2121-2121-2121-212121212121")
+		tk, _ := e.handshake(e.identity(0x40))
+		c := e.connect(tk)
+		c.mustPost("/scp81/admin", nil, nil)
+		_ = c.c.Close() // seen as a transport loss first
+		time.Sleep(100 * time.Millisecond)
+		if r := e.keyReq("END " + tk + " decode_error\n"); r != "OK" {
+			t.Fatal(r)
+		}
+		ev := e.ev.wait(t, EventSessionFinished)
+		if ev.SessionOK || !ev.Retryable || !strings.Contains(ev.Detail, "TLS connection failed (decode_error)") {
+			t.Fatalf("%+v", ev)
+		}
+	})
+}
+
+// Policy C: after a session ended, a resume gets 204 (restart, nothing to
+// do: Amendment B 3.5); a continuation without X-Admin-Resume is an error
+// (Amendment B 3.4.2).
+func TestRequestsAfterTheSessionEnded(t *testing.T) {
+	e := newEnv(t, twoStepPlan(t))
+	e.trigger("23232323-2323-2323-2323-232323232323")
+	tk, _ := e.handshake(e.identity(0x40))
+	c := e.connect(tk)
+	n1 := c.mustPost("/scp81/admin", nil, nil).header.Get("X-Admin-Next-URI")
+	h1, b1 := results(scp81.ContentTypeRAMResp, expanded.RAPDU{Data: mustHex("E012"), SW: 0x9000})
+	n2 := c.mustPost(n1, h1, b1).header.Get("X-Admin-Next-URI")
+	h2, b2 := results(scp81.ContentTypeRFMResp, expanded.RAPDU{SW: 0x9000}, expanded.RAPDU{Data: mustHex("080910101032547698"), SW: 0x9000})
+	if r := c.mustPost(n2, h2, b2); r.status != 204 {
+		t.Fatalf("end %d", r.status)
+	}
+	e.ev.wait(t, EventSessionFinished)
+	post := func(uri string, h map[string]string, b []byte) int {
+		tk, _ := e.handshake(e.identity(0x40))
+		return e.connect(tk).mustPost(uri, h, b).status
+	}
+	h2["X-Admin-Resume"] = "true"
+	if st := post(n2, h2, b2); st != 204 {
+		t.Fatalf("final exchange repeated: %d", st)
+	}
+	if st := post(n1, h1, b1); st != 400 {
+		t.Fatalf("stale continuation without resume: %d", st)
+	}
+	h1["X-Admin-Resume"] = "true"
+	if st := post(n1, h1, b1); st != 204 {
+		t.Fatalf("stale resume: %d", st)
+	}
+	if st := post("/scp81/admin", nil, nil); st != 204 {
+		t.Fatalf("new first POST, nothing pending: %d", st)
+	}
+}
+
+// B8: only the exact URIs handed out: no query, no escaped aliases.
+func TestRequestTargetMustBeExact(t *testing.T) {
+	e := newEnv(t, twoStepPlan(t))
+	e.trigger("24242424-2424-2424-2424-242424242424")
+	for _, uri := range []string{"/scp81/admin?x=1", "/scp81/%61dmin", "/scp81/admin?"} {
+		tk, _ := e.handshake(e.identity(0x40))
+		if r := e.connect(tk).mustPost(uri, nil, nil); r.status != 400 {
+			t.Fatalf("%s: %d", uri, r.status)
+		}
+	}
+	tk, _ := e.handshake(e.identity(0x40))
+	if r := e.connect(tk).mustPost("/scp81/admin", nil, nil); r.status != 200 {
+		t.Fatalf("%d", r.status)
+	}
+}
+
+// B6: session rows are written in state order; a late snapshot does not
+// overwrite the final state.
+func TestPersistKeepsTheFinalState(t *testing.T) {
+	e := newEnv(t, twoStepPlan(t))
+	e.trigger("25252525-2525-2525-2525-252525252525")
+	tk, _ := e.handshake(e.identity(0x40))
+	c := e.connect(tk)
+	c.mustPost("/scp81/admin", nil, nil)
+	e.m.mu.Lock()
+	s := e.m.sessions[e.cardID]
+	e.m.mu.Unlock()
+	s.mu.Lock()
+	s.persistSeq++ // an "in progress" snapshot taken now ...
+	early := s.persistSeq
+	s.mu.Unlock()
+	s.finish("failed", "test end", false)
+	s.writeMu.Lock()
+	stale := early < s.written // ... arrives after the final one: skipped
+	s.writeMu.Unlock()
+	if !stale {
+		t.Fatal("final snapshot not newer")
+	}
+	recs, err := e.m.store.Sessions(context.Background(), SessionFilter{CardID: e.cardID})
+	must(t, err)
+	if len(recs) != 1 || recs[0].Status != "failed" {
+		t.Fatalf("%+v", recs)
+	}
+}
+
+// B2: a PUT KEY answer with the right data but a warning status word does
+// not activate the new key set.
+func TestPutKeyWarningStatusRefused(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t, rotatePlan(t))
+	must(t, e.m.store.PutKeyset(ctx, e.cardID, 0x41, "pending", labKeyset(labPSK41, labDEK40)))
+	e.trigger("26262626-2626-2626-2626-262626262626")
+	tk, _ := e.handshake(e.identity(0x40))
+	c := e.connect(tk)
+	r := c.mustPost("/scp81/admin", nil, nil)
+	kcvs := append(globalplatform.KCVPSK(labPSK41), mustKCV(t, labDEK40)...)
+	h, b := results(scp81.ContentTypeRAMResp, expanded.RAPDU{Data: append([]byte{0x41}, kcvs...), SW: 0x6281})
+	c.mustPost(r.header.Get("X-Admin-Next-URI"), h, b)
+	if ev := e.ev.wait(t, EventSessionFinished); ev.SessionOK {
+		t.Fatalf("%+v", ev)
+	}
+	if st := keyStates(t, e); st[0x41] != "pending" || st[0x40] != "active" {
+		t.Fatalf("key states %v", st)
 	}
 }

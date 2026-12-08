@@ -24,6 +24,9 @@ import (
 // maxBody bounds a card's POST body (a response script).
 const maxBody = 64 << 10
 
+// backendTimeout bounds the key store, HSM and database work of one request.
+const backendTimeout = 15 * time.Second
+
 // ServeHTTP handles the card's POSTs (Amendment B 3.4, 3.5; SGP.02 2.4.4).
 //
 //   - First POST to AdminPath, no body: the first script (200) or, with
@@ -60,6 +63,7 @@ func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	req := &adminRequest{
 		path:         r.URL.Path,
 		resume:       strings.EqualFold(strings.TrimSpace(r.Header.Get(scp81.HeaderResume)), "true"),
+		protocolOK:   r.Header.Get(scp81.HeaderProtocol) == scp81.ProtocolValue,
 		from:         r.Header.Get(scp81.HeaderFrom),
 		scriptStatus: r.Header.Get(scp81.HeaderScriptStatus),
 		mediaType:    mediaType(r.Header.Get("Content-Type")),
@@ -68,10 +72,18 @@ func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	path := req.path
 	log := m.logger.With(zap.String("card_id", ci.Ref.CardID), zap.Uint64("conn", ci.ID), zap.String("uri", path))
 
-	if path != m.cfg.AdminPath && !strings.HasPrefix(path, m.cfg.AdminPath+"/") {
-		// Not a URI this server hands out: a client error, whether or not a
-		// session waits (G8 ras_rejects_unexpected_uri).
-		log.Info("scp81: request to a URI outside the admin path")
+	// Only the exact URIs this server hands out (no query, no escaping that
+	// would alias them): anything else is a client error, whether or not a
+	// session waits (Amendment B 3.4.2; G8 ras_rejects_unexpected_uri).
+	if (path != m.cfg.AdminPath && !strings.HasPrefix(path, m.cfg.AdminPath+"/")) ||
+		r.URL.RawQuery != "" || r.URL.ForceQuery || r.URL.EscapedPath() != path {
+		log.Info("scp81: request to a URI this server did not hand out")
+		writeEnd(w, http.StatusBadRequest)
+		return
+	}
+	if reason := ci.tlsFailure(); reason != "" {
+		// The terminator reported a fatal TLS error on this connection;
+		// whatever plaintext was still buffered is not trusted.
 		writeEnd(w, http.StatusBadRequest)
 		return
 	}
@@ -81,6 +93,10 @@ func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeEnd(w, code)
 		return
 	}
+	// Bound the key store, HSM and database work done for this request
+	// under the session lock.
+	ctx, cancel := context.WithTimeout(r.Context(), backendTimeout)
+	defer cancel()
 
 	// Everything below runs under s.mu, so a takeover by another connection
 	// cannot interleave with this request's checks and state changes.
@@ -96,7 +112,7 @@ func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeEnd(w, http.StatusNoContent)
 		return
 	}
-	if r.Header.Get(scp81.HeaderProtocol) != scp81.ProtocolValue {
+	if !req.protocolOK {
 		s.protocolError(w, "X-Admin-Protocol is not "+scp81.ProtocolValue)
 		return
 	}
@@ -126,7 +142,7 @@ func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	case path == s.expectURI:
-		ok, perr := s.takeResults(r.Context(), r.Header, body)
+		ok, perr := s.takeResults(ctx, r.Header, body)
 		if perr != nil {
 			s.protocolError(w, perr.Error())
 			return
@@ -146,7 +162,7 @@ func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.protocolError(w, "request to an unknown or obsolete URI")
 		return
 	}
-	c, finished, failure := s.nextResponse(r.Context(), req)
+	c, finished, failure := s.nextResponse(ctx, req)
 	status := ""
 	switch {
 	case failure != "":
@@ -166,6 +182,7 @@ func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 type adminRequest struct {
 	path, from   string
 	resume       bool
+	protocolOK   bool // X-Admin-Protocol is globalplatform-remote-admin/1.0
 	scriptStatus string
 	mediaType    string
 	bodySum      [sha256.Size]byte
@@ -195,82 +212,115 @@ func (s *session) resumeTarget(r *adminRequest) bool {
 	return s.expectURI != "" && r.path == s.expectURI
 }
 
-// sessionFor finds or starts the session of the request's card.
+// sessionFor finds or starts the session of the request's card. Lock
+// order: s.mu, then m.mu (m.mu is never held while waiting for a session).
 func (m *Manager) sessionFor(ctx context.Context, ci *ConnInfo, r *adminRequest) (*session, int, string) {
 	card := ci.Ref.CardID
-	m.mu.Lock()
-	s := m.sessions[card]
-	if s != nil {
+	for {
+		m.mu.Lock()
+		s := m.sessions[card]
+		if s == nil {
+			return m.firstRequest(ctx, ci, r) // releases m.mu
+		}
+		m.mu.Unlock()
 		s.mu.Lock()
-		switch {
-		case s.connID == ci.ID:
-			s.mu.Unlock()
+		m.mu.Lock()
+		if m.sessions[card] != s { // ended or replaced meanwhile
 			m.mu.Unlock()
-			return s, 0, ""
-		case r.resume:
-			// A valid resume on a new TLS connection (authenticated with the
-			// card's key) takes the session over, also before the old
-			// connection's close was seen: the card only resumes after losing
-			// it. Requests still arriving on the old connection then get 409.
-			// An invalid one is refused without touching the session.
-			if s.done || !s.resumeTarget(r) {
-				s.mu.Unlock()
-				m.mu.Unlock()
-				return nil, http.StatusBadRequest, "resume to an unknown or obsolete URI, or with a different request"
-			}
-			if s.connID != 0 {
-				m.logger.Info("scp81: resume takes over a connection not yet seen closed", zap.String("session_id", s.id))
-			}
-			s.connID, s.info, s.postsOnConn, s.state = ci.ID, ci, 0, "connected"
-			s.interruption++ // a resume timer already running is now stale
-			s.resumes++
-			if s.resumeTimer != nil {
-				s.resumeTimer.Stop()
-			}
 			s.mu.Unlock()
+			continue
+		}
+		ns, code, why := m.attach(ci, s, r)
+		if ns != nil && ns != s {
 			m.mu.Unlock()
-			go s.persist(false)
-			m.logger.Info("scp81: session resumed", zap.String("session_id", s.id), zap.String("card_id", card))
-			return s, 0, ""
-		case s.connID != 0:
 			s.mu.Unlock()
-			m.mu.Unlock()
-			return nil, http.StatusConflict, "the card already has an admin session open"
-		case r.path == m.cfg.AdminPath:
-			// A fresh first POST after an interruption: the card did not
-			// resume. Policy: restart the plan from its first script. This is
-			// a recovery extension (Amendment B 3.5 lets the server restart
-			// after a resume request; a retry trigger restarts the plan as
-			// well): scripts already run are sent again, see docs/scp81.md.
-			s.mu.Unlock()
-			s.abandon("restarted by the card")
-			delete(m.sessions, card)
-			ns := m.newSession(s.p, ci, r.from)
-			m.sessions[card] = ns
-			m.mu.Unlock()
 			m.startSession(ctx, ns, false)
 			return ns, 0, ""
-		default:
-			s.mu.Unlock()
-			m.mu.Unlock()
-			return nil, http.StatusBadRequest, "request without X-Admin-Resume on an interrupted session"
 		}
-	}
-	p := m.pending[card]
-	if p == nil {
 		m.mu.Unlock()
-		return nil, http.StatusNoContent, "no admin session is waiting for this card"
+		s.mu.Unlock()
+		if ns == s && code == 0 && why == "resumed" {
+			go s.persist()
+			m.logger.Info("scp81: session resumed", zap.String("session_id", s.id), zap.String("card_id", card))
+		}
+		return ns, code, why
 	}
-	if r.path != m.cfg.AdminPath || r.resume {
+}
+
+// attach decides what a request does to the card's live session. Called
+// with s.mu and m.mu held. It returns s (the request continues it), a new
+// session (restart), or nil with a status for the request.
+func (m *Manager) attach(ci *ConnInfo, s *session, r *adminRequest) (*session, int, string) {
+	switch {
+	case s.connID == ci.ID:
+		return s, 0, ""
+	case r.resume:
+		// A resume on a new TLS connection (authenticated with the card's
+		// key) takes the session over, also before the old connection's
+		// close was seen: the card only resumes after losing it. Requests
+		// still arriving on the old connection then get 409. The resume is
+		// checked in full first: a bad one is refused and the session is
+		// left as it was.
+		if s.done || !r.protocolOK || !s.resumeTarget(r) {
+			return nil, http.StatusBadRequest, "resume with a bad header, to an unknown or obsolete URI, or with a different request"
+		}
+		if s.connID != 0 {
+			m.logger.Info("scp81: resume takes over a connection not yet seen closed", zap.String("session_id", s.id))
+		}
+		s.connID, s.info, s.postsOnConn, s.state = ci.ID, ci, 0, "connected"
+		s.interruption++ // a resume timer already running is now stale
+		s.resumes++
+		if s.resumeTimer != nil {
+			s.resumeTimer.Stop()
+		}
+		return s, 0, "resumed"
+	case s.connID != 0:
+		return nil, http.StatusConflict, "the card already has an admin session open"
+	case r.path == m.cfg.AdminPath && r.protocolOK:
+		// A fresh first POST after an interruption: the card did not
+		// resume. Policy: restart the plan from its first script. This is
+		// a recovery extension (Amendment B 3.5 lets the server restart
+		// after a resume request; a retry trigger restarts the plan as
+		// well): scripts already run are sent again, see docs/scp81.md.
+		s.abandonLocked("restarted by the card")
+		delete(m.sessions, s.p.cardID)
+		ns := m.newSession(s.p, ci, r.from)
+		m.sessions[s.p.cardID] = ns
+		return ns, 0, ""
+	default:
+		return nil, http.StatusBadRequest, "request without X-Admin-Resume on an interrupted session"
+	}
+}
+
+// firstRequest handles a request for a card without a live session. The
+// first POST of a pending session starts it; a first POST with nothing
+// pending gets 204 (no work). A resume of a session this server no longer
+// holds (ended, expired, lost) gets 204 too: Amendment B 3.5 lets the RAS
+// restart a resumed session from its beginning, and with no state left that
+// restart has nothing to run, which ends administration cleanly. Anything
+// else (a continuation without X-Admin-Resume, a bad X-Admin-Protocol) is
+// an unexpected request: 400 (Amendment B 3.4.2). Called with m.mu held;
+// releases it.
+func (m *Manager) firstRequest(ctx context.Context, ci *ConnInfo, r *adminRequest) (*session, int, string) {
+	card := ci.Ref.CardID
+	isFirst := r.path == m.cfg.AdminPath && !r.resume && r.protocolOK
+	if p := m.pending[card]; p != nil && isFirst {
+		delete(m.pending, card)
+		ns := m.newSession(p, ci, r.from)
+		m.sessions[card] = ns
 		m.mu.Unlock()
-		return nil, http.StatusNoContent, "not a first request"
+		m.startSession(ctx, ns, true)
+		return ns, 0, ""
 	}
-	delete(m.pending, card)
-	ns := m.newSession(p, ci, r.from)
-	m.sessions[card] = ns
 	m.mu.Unlock()
-	m.startSession(ctx, ns, true)
-	return ns, 0, ""
+	switch {
+	case isFirst:
+		return nil, http.StatusNoContent, "no admin session is waiting for this card"
+	case r.resume && r.protocolOK:
+		return nil, http.StatusNoContent, "resume of a session this server does not hold: restarted, nothing to do"
+	default:
+		return nil, http.StatusBadRequest, "no session for this request (ended, expired or never started)"
+	}
 }
 
 func (m *Manager) startSession(ctx context.Context, s *session, announce bool) {
@@ -402,11 +452,11 @@ func (s *session) takeResults(ctx context.Context, h http.Header, body []byte) (
 	if step.Kind == KindPutKey {
 		if !s.putKey.confirmsPutKey(out.Last) {
 			res.Status = "failed"
-			res.Error = fmt.Sprintf("the card's PUT KEY response does not confirm key set %02X and its key check values; the old key set stays active", step.RotateKVN)
+			res.Error = fmt.Sprintf("the card's PUT KEY response does not confirm key set %02X with status 9000 and its key check values; the old key set stays active", step.RotateKVN)
 			s.results = append(s.results, res)
 			return false, nil
 		}
-		if err := s.m.store.ActivateKeyset(ctx, s.p.cardID, byte(step.RotateKVN), s.info.Ref.KVN, s.putKey.revision); err != nil {
+		if err := s.m.store.ActivateKeyset(ctx, s.p.cardID, byte(step.RotateKVN), s.info.Ref.KVN, s.putKey.kids, s.putKey.revision); err != nil {
 			res.Status = "failed"
 			res.Error = "the card took the new key set but it could not be activated here: " + err.Error()
 			s.m.logger.Error("scp81: key rotation not recorded", zap.String("card_id", s.p.cardID), zap.Int("kvn", step.RotateKVN), zap.Error(err))
@@ -478,9 +528,11 @@ func (s *session) cardConfig(ctx context.Context) (*CardConfig, error) {
 	return s.card, nil
 }
 
-// materialize returns the script bytes of a step. RAM/RFM scripts go to an
-// SGP.02 card in the indefinite length coding SGP.02 2.4.4.4 requires (a
-// definite one from a custom plan is re-encoded). put_key steps are built
+// materialize returns the script bytes of a step. RAM/RFM scripts always go
+// in the indefinite length coding: SGP.02 2.4.4.4 requires it and TS 102 226
+// recommends it for RAM/RFM over HTTPS; the card's identity format says
+// nothing about its profile. A definite script from a custom plan is
+// re-encoded. put_key steps are built
 // now from the pending key set, ciphered under the session key set's DEK
 // (same KVN, KID + 1). Called with s.mu held.
 func (m *Manager) materialize(ctx context.Context, s *session, step *Step) ([]byte, error) {
@@ -497,7 +549,7 @@ func (m *Manager) materialize(ctx context.Context, s *session, step *Step) ([]by
 		if err != nil {
 			return nil, err
 		}
-		if cc.IdentityFormat == scp81.IdentityFormatSGP02 && sc.Coding != expanded.Indefinite {
+		if sc.Coding != expanded.Indefinite {
 			return expanded.EncodeScript(expanded.Indefinite, sc.Commands)
 		}
 		return b, nil
@@ -523,7 +575,7 @@ func (m *Manager) materialize(ctx context.Context, s *session, step *Step) ([]by
 	// The new set must hold what the card's settings use: the PSK at
 	// psk_kid and its DEK at psk_kid + 1, consecutive key identifiers.
 	var comps []globalplatform.PutKeyComponent
-	var kcvs []byte
+	var kcvs, kids []byte
 	firstKID := keys[0].KID
 	hasPSK, hasDEK := false, false
 	for i, k := range keys {
@@ -537,6 +589,7 @@ func (m *Manager) materialize(ctx context.Context, s *session, step *Step) ([]by
 			hasDEK = true
 		}
 		comps = append(comps, globalplatform.PutKeyComponent{Type: keystore.GPKeyType(k.Algorithm), Value: k.Value})
+		kids = append(kids, k.KID)
 		switch k.Algorithm {
 		case keystore.AlgPSK:
 			kcvs = append(kcvs, globalplatform.KCVPSK(k.Value)...)
@@ -569,18 +622,19 @@ func (m *Manager) materialize(ctx context.Context, s *session, step *Step) ([]by
 	if err != nil {
 		return nil, err
 	}
-	s.putKey = &putKeyExpect{kvn: kvn, revision: revision, kcvs: kcvs}
+	s.putKey = &putKeyExpect{kvn: kvn, revision: revision, kcvs: kcvs, kids: kids}
 	return expanded.EncodeAPDUs(expanded.Indefinite, apdu)
 }
 
 // confirmsPutKey reports whether the card's PUT KEY response confirms the
-// key set sent: data = new KVN, optionally followed by the key check values
-// of the keys (GP Card Specification 11.8.3).
+// key set sent: status 9000 and data = the new KVN followed by the key check
+// value of every key, as the command carried them (GP Card Specification
+// 11.8.3).
 func (x *putKeyExpect) confirmsPutKey(last *expanded.RAPDU) bool {
-	if x == nil || last == nil || len(last.Data) == 0 || last.Data[0] != x.kvn {
+	if x == nil || last == nil || last.SW != 0x9000 || len(x.kcvs) == 0 {
 		return false
 	}
-	return len(last.Data) == 1 || (x.kcvs != nil && bytes.Equal(last.Data[1:], x.kcvs))
+	return bytes.Equal(last.Data, append([]byte{x.kvn}, x.kcvs...))
 }
 
 // protocolError fails the session, answers 400 and closes the connection.

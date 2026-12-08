@@ -298,10 +298,20 @@ func (s *Store) PendingKeyset(ctx context.Context, cardID string, kvn byte) (key
 }
 
 // ActivateKeyset makes key set newKVN the card's active one after the card
-// accepted it, and retires oldKVN. revision is the pending set's revision
-// when PUT KEY was built: if the set was replaced since (a new import), the
-// card holds other keys than the pending ones and nothing is activated.
-func (s *Store) ActivateKeyset(ctx context.Context, cardID string, newKVN, oldKVN byte, revision string) error {
+// accepted it, and retires oldKVN. kids are the key identifiers PUT KEY
+// carried and revision the pending set's revision when it was built: if the
+// set was replaced since (a new import), the card holds other keys than the
+// pending ones and nothing is activated. Only the rows sent are activated: a
+// pending row inserted meanwhile (row locks do not stop inserts) stays
+// pending.
+func (s *Store) ActivateKeyset(ctx context.Context, cardID string, newKVN, oldKVN byte, kids []byte, revision string) error {
+	if len(kids) == 0 || revision == "" {
+		return fmt.Errorf("scp81: no key set sent to activate")
+	}
+	ids := make([]int, len(kids))
+	for i, k := range kids {
+		ids[i] = int(k)
+	}
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Exec(`SELECT 1 FROM card_keys WHERE card_id = ? AND kvn = ? AND status = 'pending' FOR UPDATE`, cardID, int(newKVN)).Error; err != nil {
 			return err
@@ -310,15 +320,16 @@ func (s *Store) ActivateKeyset(ctx context.Context, cardID string, newKVN, oldKV
 		if err := tx.Raw(pendingRevisionSQL, cardID, int(newKVN)).Scan(&now).Error; err != nil {
 			return err
 		}
-		if revision == "" || now != revision {
+		if now != revision {
 			return fmt.Errorf("scp81: pending key set %02X changed after PUT KEY was sent; not activated", newKVN)
 		}
-		res := tx.Exec(`UPDATE card_keys SET status = 'active', updated_at = now() WHERE card_id = ? AND kvn = ? AND status = 'pending'`, cardID, int(newKVN))
+		res := tx.Exec(`UPDATE card_keys SET status = 'active', updated_at = now() WHERE card_id = ? AND kvn = ? AND status = 'pending' AND kid IN ?`,
+			cardID, int(newKVN), ids)
 		if res.Error != nil {
 			return res.Error
 		}
-		if res.RowsAffected == 0 {
-			return fmt.Errorf("scp81: no pending key set %02X", newKVN)
+		if res.RowsAffected != int64(len(ids)) {
+			return fmt.Errorf("scp81: pending key set %02X changed after PUT KEY was sent; not activated", newKVN)
 		}
 		if newKVN != oldKVN {
 			if err := tx.Exec(`UPDATE card_keys SET status = 'retired', updated_at = now() WHERE card_id = ? AND kvn = ?`, cardID, int(oldKVN)).Error; err != nil {
