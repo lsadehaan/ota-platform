@@ -47,7 +47,7 @@ type Converter interface {
 }
 
 func usage(w io.Writer) {
-	fmt.Fprintln(w, `usage: persofile check|export [flags] FILE
+	_, _ = fmt.Fprintln(w, `usage: persofile check|export [flags] FILE
        persofile template | aliases
 flags:
   -mapping F       variable name mapping (NAME = field per line)
@@ -80,7 +80,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, converters ..
 		sort.Strings(fields)
 		for _, f := range fields {
 			sort.Strings(a[f])
-			fmt.Fprintf(stdout, "%-12s %s\n", f, strings.Join(a[f], ", "))
+			_, _ = fmt.Fprintf(stdout, "%-12s %s\n", f, strings.Join(a[f], ", "))
 		}
 		return 0
 	case "check", "export":
@@ -116,50 +116,50 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, converters ..
 	if *mapping != "" {
 		mf, err := os.Open(*mapping)
 		if err != nil {
-			fmt.Fprintln(stderr, "persofile:", err)
+			_, _ = fmt.Fprintln(stderr, "persofile:", err)
 			return 2
 		}
 		opts.Mapping, err = persofile.ParseMapping(mf)
-		mf.Close()
+		_ = mf.Close()
 		if err != nil {
-			fmt.Fprintln(stderr, "persofile:", err)
+			_, _ = fmt.Fprintln(stderr, "persofile:", err)
 			return 2
 		}
 	}
 	if err := loadSecrets(&opts, *tkFile, *opFile, *secStdin, stdin, stderr); err != nil {
-		fmt.Fprintln(stderr, "persofile:", err)
+		_, _ = fmt.Fprintln(stderr, "persofile:", err)
 		return 2
 	}
 	data, err := readLimited(fs.Arg(0))
 	if err != nil {
-		fmt.Fprintln(stderr, "persofile:", err)
+		_, _ = fmt.Fprintln(stderr, "persofile:", err)
 		return 2
 	}
 	for _, c := range converters {
 		if c.Detect(data) {
 			text, err := c.Convert(data)
 			if err != nil {
-				fmt.Fprintf(stderr, "persofile: %s: %v\n", c.Name(), err)
+				_, _ = fmt.Fprintf(stderr, "persofile: %s: %v\n", c.Name(), err)
 				return 1
 			}
-			fmt.Fprintf(stderr, "persofile: read as %s\n", c.Name())
+			_, _ = fmt.Fprintf(stderr, "persofile: read as %s\n", c.Name())
 			data = []byte(text)
 			break
 		}
 	}
 	f, err := persofile.Parse(bytes.NewReader(data), opts)
 	if err != nil {
-		fmt.Fprintln(stderr, "persofile:", err)
+		_, _ = fmt.Fprintln(stderr, "persofile:", err)
 		return 1
 	}
 	defer f.Wipe()
 	if cmd == "export" {
 		if isTerminal(stdout) {
-			fmt.Fprintln(stderr, "persofile: export writes keys in clear; pipe it into the provisioning tool, not a terminal")
+			_, _ = fmt.Fprintln(stderr, "persofile: export writes keys in clear; pipe it into the provisioning tool, not a terminal")
 			return 2
 		}
 		if err := f.WriteExport(stdout); err != nil {
-			fmt.Fprintln(stderr, "persofile:", err)
+			_, _ = fmt.Fprintln(stderr, "persofile:", err)
 			return 1
 		}
 	} else {
@@ -170,10 +170,10 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, converters ..
 			_ = enc.Encode(rep)
 		} else {
 			for _, tk := range opts.TransportKeys {
-				fmt.Fprintf(stdout, "transport key: %s\n", tk.Describe())
+				_, _ = fmt.Fprintf(stdout, "transport key: %s\n", tk.Describe())
 			}
 			if len(opts.OP) > 0 {
-				fmt.Fprintf(stdout, "OP: %s\n", opts.OP.Masked())
+				_, _ = fmt.Fprintf(stdout, "OP: %s\n", opts.OP.Masked())
 			}
 			rep.WriteText(stdout)
 		}
@@ -194,7 +194,7 @@ func loadSecrets(opts *persofile.Options, tkFile, opFile string, fromStdin bool,
 			return "", err
 		}
 		if st.Mode().Perm()&0o077 != 0 {
-			fmt.Fprintf(stderr, "persofile: warning: %s is readable by other users (chmod 600)\n", p)
+			_, _ = fmt.Fprintf(stderr, "persofile: warning: %s is readable by other users (chmod 600)\n", p)
 		}
 		b, err := os.ReadFile(p)
 		return string(b), err
@@ -228,7 +228,7 @@ func loadSecrets(opts *persofile.Options, tkFile, opFile string, fromStdin bool,
 			case strings.HasPrefix(l, "op:"):
 				opLines = append(opLines, strings.TrimPrefix(l, "op:"))
 			default:
-				return errors.New("standard input: want lines starting tk: or op:")
+				return errors.New("standard input: want lines that start with tk or op")
 			}
 		}
 	}
@@ -273,7 +273,7 @@ func readLimited(p string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	b, err := io.ReadAll(io.LimitReader(f, persofile.MaxFileSize+1))
 	if err != nil {
 		return nil, err
