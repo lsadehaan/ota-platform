@@ -1,4 +1,4 @@
-package main
+package cli
 
 import (
 	"bytes"
@@ -10,7 +10,7 @@ import (
 )
 
 const (
-	testdata = "../../pkg/persofile/testdata"
+	testdata = "../testdata"
 	tkDES    = "0123456789abcdef"
 	tk3DES   = "0123456789abcdeffedcba9876543210"
 	labOP    = "cdc202d5123e20f62b6d676ac72cb318"
@@ -19,7 +19,7 @@ const (
 func runCLI(t *testing.T, stdin string, args ...string) (int, string, string) {
 	t.Helper()
 	var out, errOut bytes.Buffer
-	code := run(args, strings.NewReader(stdin), &out, &errOut)
+	code := Run(args, strings.NewReader(stdin), &out, &errOut)
 	return code, out.String(), errOut.String()
 }
 
@@ -93,5 +93,26 @@ func TestTemplateAndAliases(t *testing.T) {
 	_, out, _ = runCLI(t, "", "aliases")
 	if !strings.Contains(out, "PIN_ADM") && !strings.Contains(out, "PINADM") {
 		t.Error(out)
+	}
+}
+
+type upper struct{}
+
+func (upper) Name() string         { return "test format" }
+func (upper) Detect(b []byte) bool { return bytes.HasPrefix(b, []byte("TEST-FORMAT")) }
+func (upper) Convert(b []byte) (string, error) {
+	return strings.TrimPrefix(string(b), "TEST-FORMAT\n"), nil
+}
+
+func TestConverter(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "x")
+	body, _ := os.ReadFile(filepath.Join(testdata, "generic.out"))
+	if err := os.WriteFile(p, append([]byte("TEST-FORMAT\n"), body...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	if code := Run([]string{"check", p}, strings.NewReader(""), &out, &errOut, upper{}); code != 0 || !strings.Contains(errOut.String(), "read as test format") {
+		t.Errorf("exit %d %s", code, errOut.String())
 	}
 }
