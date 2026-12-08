@@ -48,7 +48,9 @@ Never hand-edit the JSON files: change the generator.
   `open_question`, `card_dependent_body`) are absent when false.
 * Field names are stable from the first commit of each file; later commits only add fields.
 * Lab values are labelled as such (`lab`, `lab_config`, `sd_defaults_for_missing_fields`); everything
-  else is transport-neutral (no file paths, no addresses outside the labelled lab blocks).
+  else is transport-neutral (no file paths, no addresses outside the labelled lab blocks), except the
+  illustrative G1 `learn_note_56_byte_trigger` (documentation address 192.0.2.10, see G1) and the SGP.11
+  templates' own example values (`127.0.0.1`, `localhost`).
 
 ### G1 `g1_trigger.json`
 
@@ -187,7 +189,7 @@ Choices not in lab.yaml (ours, recorded here):
   and TS 31.111 7.1.1 require), and `scp80_sgp11_pid96` keeps the literal form. TS 103 481 prints device
   identities `82 81`; SGP.11 `83 81` (network to UICC), which we use.
 * `learn_note_56_byte_trigger` is illustrative (from our own learning notes, not a spec): CR-set tags, values
-  `card0001`, `ota.lab`, `/ras`, port 2560 and 192.0.2.10 (documentation range); it is a parser test only.
+  `card0001`, `ota.lab`, `/ras`, port 443 and 192.0.2.10 (documentation range); it is a parser test only.
 * Lab trigger with the PSK identity and Agent ID is 208 bytes: it needs two SMS. `lab_trigger_short`
   (host + URI only) fits one SMS and relies on the SD defaults.
 
@@ -345,7 +347,9 @@ max_fragment_length, so MFL is covered by the G3 pcaps, not by the replay tools.
 
 0. **Resume before any response** (G6 `drop_before_first_response`): Amendment B 3.5 applies resume mode "after
    valid requests have been exchanged". We read a completely sent first POST as enough; another reading needs a
-   RAS response first (then the card starts a new session without `X-Admin-Resume`). A RAS should accept both.
+   RAS response first (then the card starts a new session without `X-Admin-Resume`). The card cannot know
+   whether the RAS received the POST, so a RAS should accept both: a resumed POST for a request it never saw
+   is handled as a new session.
 1. **Retry attempts**: Amendment B 3.7.4 gives a "retry counter" without saying whether it counts the first
    attempt; G6 `connect_refused_retry_exhausted` reads it as 1 + counter.
 2. **Malformed template** (missing end-of-contents, body not starting with AA/AE): TS 102 226 defines Bad

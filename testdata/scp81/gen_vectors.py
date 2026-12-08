@@ -234,7 +234,7 @@ def g1():
          "our sending form: Timer value tag 25 (CR clear); parsers accept 25 and A5"),
         ("sgp11_open_scp81_session_with_no_ip_address", S + "OPEN_SCP81_SESSION_WITH_NO_IP_ADDRESS",
          trigger(conn_sgp11(with_ip=False), sgp_http), LAB["trigger"]["tar"], "no data destination address"),
-        ("learn_note_56_byte_trigger", "illustrative trigger from our own learning notes, not a spec template (CR-set tags; values card0001, ota.lab, /ras, port 2560, 192.0.2.10 are illustrative)",
+        ("learn_note_56_byte_trigger", "illustrative trigger from our own learning notes, not a spec template (CR-set tags; values card0001, ota.lab, /ras, port 443, 192.0.2.10 are illustrative)",
          h("81 36 83 34 84 13 B5 01 03 B9 02 04 00 BC 03 02 01 BB BE 05 21 C0 00 02 0A"
            " 85 0C 08 63 61 72 64 30 30 30 31 02 40 01"
            " 89 0F 8A 07 6F 74 61 2E 6C 61 62 8C 04 2F 72 61 73"), LAB["trigger"]["tar"],

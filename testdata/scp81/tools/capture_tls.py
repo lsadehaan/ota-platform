@@ -268,8 +268,8 @@ def matrix():
               "suite": "cbc", "mfl": None, "hint": "none", "opaque": (74, "binary"), "client_identity_flip_last": True,
               "negative": "opaque identity unknown to the server (last octet differs)"})
     M.append({"name": "g8_opaque128_text_unknown_py313", "server": "python", "client": "openssl", "port": P_OPENSSL,
-              "suite": "gcm", "mfl": None, "hint": "none", "opaque": (128, "text"), "client_opaque": (74, "text"),
-              "negative": "server holds a 128-octet opaque identity, client sends a 74-octet one"})
+              "suite": "gcm", "mfl": None, "hint": "none", "opaque": (128, "text"), "client_prefix": 74,
+              "negative": "server holds a 128-octet opaque identity, client sends its first 74 octets (prefix)"})
     M.append({"name": "g8_wrong_psk_gnutls", "server": "gnutls", "client": "openssl", "port": P_GNUTLS, "suite": "gcm",
               "mfl": None, "hint": "none", "server_psk": "00" * 16, "negative": "wrong PSK (server holds another key)"})
     M.append({"name": "g8_tls11_server_hello", "server": "openssl-tls11", "client": "openssl", "port": P_OPENSSL,
@@ -286,8 +286,8 @@ def server_identity(m):
 
 
 def client_identity(m):
-    if m.get("client_opaque"):
-        return OPAQUE[m["client_opaque"]]
+    if m.get("client_prefix"):
+        return OPAQUE[m["opaque"]][:m["client_prefix"]]
     if m.get("opaque"):
         i = OPAQUE[m["opaque"]]
         return i[:-1] + bytes([i[-1] ^ 0x01]) if m.get("client_identity_flip_last") else i
