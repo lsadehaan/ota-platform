@@ -11,7 +11,9 @@
  *   1. TLS handshake under a deadline. The PSK callback asks the engine's
  *      key service (key.sock) for the PSK of the raw identity and gets a
  *      one-time ticket with it; an unknown identity aborts the handshake.
- *      A failed handshake with a known identity is reported (FAIL ticket).
+ *      A failed handshake with a known identity is reported (FAIL ticket);
+ *      an established connection that ends with a fatal TLS error too (END
+ *      ticket), before admin.sock closes.
  *   2. Connect to admin.sock, send "SCP81/1 <ticket> <cipher> <version>
  *      <peer> <mfl>\r\n", then relay plaintext both ways until either side
  *      closes or the idle timeout.
@@ -316,7 +318,28 @@ static int mfl_bytes(SSL *ssl)
 	return 0;
 }
 
-static void relay(SSL *ssl, int tcp, int adm)
+/*
+ * tls_failed classifies an SSL_read/SSL_write failure: 1 for a fatal TLS
+ * error on an established connection (bad record MAC, decode error, a fatal
+ * alert from the peer), 0 for the end of the transport (close_notify, TCP
+ * close or reset, unexpected EOF), which Amendment B 3.5 lets the card
+ * resume. On 1 the reason token is in reason.
+ */
+static int tls_failed(SSL *ssl, int r, char *reason, size_t reasonsz)
+{
+	int e = SSL_get_error(ssl, r);
+	if (e != SSL_ERROR_SSL)
+		return 0;
+	unsigned long err = ERR_peek_last_error();
+	if (ERR_GET_LIB(err) == ERR_LIB_SSL && ERR_GET_REASON(err) == SSL_R_UNEXPECTED_EOF_WHILE_READING)
+		return 0;
+	reason_token(reason, reasonsz, err);
+	return 1;
+}
+
+/* relay copies between the card's TLS connection and admin.sock. It returns
+ * 1 if the connection ended with a fatal TLS error (reason set), else 0. */
+static int relay(SSL *ssl, int tcp, int adm, char *reason, size_t reasonsz)
 {
 	unsigned char buf[16384];
 	struct pollfd p[2] = {{.fd = tcp, .events = POLLIN}, {.fd = adm, .events = POLLIN}};
@@ -326,33 +349,34 @@ static void relay(SSL *ssl, int tcp, int adm)
 		if (r < 0) {
 			if (errno == EINTR)
 				continue;
-			return;
+			return 0;
 		}
 		if (r == 0 && !pending) {
 			logf_("idle timeout");
-			return;
+			return 0;
 		}
 		if (pending || (p[0].revents & (POLLIN | POLLHUP | POLLERR))) {
+			ERR_clear_error();
 			int n = SSL_read(ssl, buf, sizeof buf);
 			if (n <= 0) {
-				int e = SSL_get_error(ssl, n);
-				if (e == SSL_ERROR_WANT_READ)
+				if (SSL_get_error(ssl, n) == SSL_ERROR_WANT_READ)
 					continue;
-				return;
+				return tls_failed(ssl, n, reason, reasonsz);
 			}
 			if (write_all(adm, buf, (size_t)n) < 0)
-				return;
+				return 0;
 		}
 		if (p[1].revents & (POLLIN | POLLHUP | POLLERR)) {
 			ssize_t n = read(adm, buf, sizeof buf);
 			if (n < 0 && errno == EINTR)
 				continue;
 			if (n <= 0)
-				return;
+				return 0;
 			for (ssize_t off = 0; off < n;) {
+				ERR_clear_error();
 				int w = SSL_write(ssl, buf + off, (int)(n - off));
 				if (w <= 0)
-					return;
+					return tls_failed(ssl, w, reason, reasonsz);
 				off += w;
 			}
 		}
@@ -395,9 +419,19 @@ static void *serve(void *arg)
 		goto done;
 	set_timeouts(adm, cfg.idle_ms);
 	set_timeouts(c->fd, cfg.idle_ms);
-	relay(ssl, c->fd, adm);
-	SSL_shutdown(ssl);
-	logf_("peer=%s identity=%s closed", c->peer, c->ident);
+	char why[80];
+	if (relay(ssl, c->fd, adm, why, sizeof why)) {
+		/* Tell the engine before closing admin.sock, so the session ends
+		 * instead of waiting for a resume (Amendment B 3.3.1, 3.3.4). */
+		logf_("peer=%s identity=%s TLS failure: %s", c->peer, c->ident, why);
+		char req[8 + TICKET_LEN + 80];
+		int n = snprintf(req, sizeof req, "END %s %s\n", c->ticket, why);
+		char resp[16];
+		keysvc(req, (size_t)n, resp, sizeof resp);
+	} else {
+		SSL_shutdown(ssl);
+		logf_("peer=%s identity=%s closed", c->peer, c->ident);
+	}
 done:
 	OPENSSL_cleanse(c->ticket, sizeof c->ticket);
 	if (adm >= 0)

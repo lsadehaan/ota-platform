@@ -28,7 +28,12 @@ import (
 //	<- NO\n                            unknown identity: abort the handshake
 //
 //	-> FAIL <ticket> <reason>\n        handshake with that key failed
-//	<- OK\n
+//	<- OK\n                            (telemetry only: the peer never proved the key)
+//
+//	-> END <ticket> <reason>\n         an established connection (its ticket
+//	<- OK\n                            already claimed by admin.sock) ended with
+//	                                   a fatal TLS error, sent before the
+//	                                   terminator closes its admin.sock side
 //
 // The ticket (16 random bytes, hex) names the key lookup; the terminator
 // sends it in the admin socket header, and the admin server accepts a
@@ -39,6 +44,12 @@ const (
 	maxIdentityLen = 255
 	ticketTTL      = 2 * time.Minute
 	maxTickets     = 4096
+	// maxKeyRequests caps key service requests in progress; more wait in
+	// the accept queue. keyRequestTimeout bounds one request, the lookup
+	// (database, HSM, deriver) included.
+	maxKeyRequests    = 64
+	keyRequestTimeout = 5 * time.Second
+	maxKeyLine        = 1024
 )
 
 var reasonRE = regexp.MustCompile(`^[a-z0-9_.:-]{1,64}$`)
@@ -49,10 +60,39 @@ type ticket struct {
 	issued   time.Time
 }
 
-// ticketTable holds issued tickets until claimed or expired.
+// ticketTable holds issued tickets until claimed or expired, and the
+// tickets of established connections (claimed by admin.sock) until they
+// close, so the terminator can report how a connection ended.
 type ticketTable struct {
-	mu sync.Mutex
-	m  map[string]ticket
+	mu   sync.Mutex
+	m    map[string]ticket
+	live map[string]*ConnInfo
+}
+
+// bind records the connection a claimed ticket belongs to.
+func (t *ticketTable) bind(id string, ci *ConnInfo) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.live == nil {
+		t.live = map[string]*ConnInfo{}
+	}
+	t.live[id] = ci
+}
+
+// unbind forgets a closed connection's ticket.
+func (t *ticketTable) unbind(ci *ConnInfo) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if ci.ticket != "" && t.live[ci.ticket] == ci {
+		delete(t.live, ci.ticket)
+	}
+}
+
+// conn returns the established connection of a ticket.
+func (t *ticketTable) conn(id string) *ConnInfo {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.live[id]
 }
 
 func (t *ticketTable) issue(ref keystore.KeyRef, identity []byte) (string, error) {
@@ -104,12 +144,21 @@ type KeyService struct {
 	logger  *zap.Logger
 	// onHandshakeFailure is called for a failed handshake with a known key.
 	onHandshakeFailure func(ref keystore.KeyRef, reason string)
+	// onConnFailure is called when an established connection ended with a
+	// fatal TLS error.
+	onConnFailure func(ci *ConnInfo, reason string)
 }
 
 // Serve accepts connections on ln until ctx ends.
 func (k *KeyService) Serve(ctx context.Context, ln net.Listener) error {
 	go func() { <-ctx.Done(); _ = ln.Close() }()
+	sem := make(chan struct{}, maxKeyRequests)
 	for {
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+			return nil
+		}
 		c, err := ln.Accept()
 		if err != nil {
 			if ctx.Err() != nil {
@@ -117,11 +166,15 @@ func (k *KeyService) Serve(ctx context.Context, ln net.Listener) error {
 			}
 			var ne net.Error
 			if errors.As(err, &ne) && ne.Timeout() {
+				<-sem
 				continue
 			}
 			return err
 		}
-		go k.handle(ctx, c)
+		go func() {
+			defer func() { <-sem }()
+			k.handle(ctx, c)
+		}()
 	}
 }
 
@@ -131,12 +184,16 @@ func (k *KeyService) handle(ctx context.Context, c net.Conn) {
 		k.logger.Warn("scp81 key service: refused connection", zap.Error(err))
 		return
 	}
-	_ = c.SetDeadline(time.Now().Add(5 * time.Second))
-	line, err := bufio.NewReaderSize(c, 1024).ReadString('\n')
-	if err != nil || len(line) > 1000 {
+	ctx, cancel := context.WithTimeout(ctx, keyRequestTimeout)
+	defer cancel()
+	_ = c.SetDeadline(time.Now().Add(keyRequestTimeout))
+	// ReadSlice is bounded by the buffer: a longer line fails at once
+	// (bufio.ErrBufferFull) instead of growing.
+	raw, err := bufio.NewReaderSize(c, maxKeyLine).ReadSlice('\n')
+	if err != nil {
 		return
 	}
-	verb, arg, _ := strings.Cut(strings.TrimRight(line, "\r\n"), " ")
+	verb, arg, _ := strings.Cut(strings.TrimRight(string(raw), "\r\n"), " ")
 	switch verb {
 	case "PSK":
 		k.lookup(ctx, arg, c)
@@ -150,6 +207,18 @@ func (k *KeyService) handle(ctx context.Context, c net.Conn) {
 				zap.String("key", tk.ref.String()), zap.String("identity", printableIdentity(tk.identity)), zap.String("reason", reason))
 			if k.onHandshakeFailure != nil {
 				k.onHandshakeFailure(tk.ref, reason)
+			}
+		}
+		_, _ = c.Write([]byte("OK\n"))
+	case "END":
+		tid, reason, _ := strings.Cut(arg, " ")
+		if !reasonRE.MatchString(reason) {
+			reason = "unspecified"
+		}
+		if ci := k.tickets.conn(tid); ci != nil {
+			k.logger.Info("scp81: TLS connection failed", zap.String("key", ci.Ref.String()), zap.Uint64("conn", ci.ID), zap.String("reason", reason))
+			if k.onConnFailure != nil {
+				k.onConnFailure(ci, reason)
 			}
 		}
 		_, _ = c.Write([]byte("OK\n"))

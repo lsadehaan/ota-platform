@@ -2,6 +2,7 @@ package scp81
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -200,6 +201,11 @@ func (s *Store) PutCardSettings(ctx context.Context, cardID string, in CardSetti
 		if n := len(in.OpaqueIdentity); n > maxIdentityLen {
 			return fmt.Errorf("scp81: an identity has at most %d bytes, got %d", maxIdentityLen, n)
 		}
+		if _, ok := scp81.ParseSGP02Identity(in.OpaqueIdentity); ok && in.IdentityFormat == scp81.IdentityFormatOpaque {
+			// An SGP.02-shaped identity is looked up case-insensitively (as
+			// an SGP.02 identity); an opaque one must match byte for byte.
+			return fmt.Errorf("scp81: the opaque identity has the SGP.02 identity format; use identity_format sgp02")
+		}
 		if len(in.OpaqueIdentity) > 0 {
 			var owner string
 			if err := tx.Raw(`SELECT card_id::text FROM scp81_cards WHERE opaque_identity = ? AND card_id <> ?`,
@@ -267,20 +273,46 @@ func (s *Store) Keys(ctx context.Context, cardID string) ([]keystore.KeyInfo, er
 	return s.keys.Infos(ctx, s.db, id)
 }
 
-// PendingKeyset returns the clear keys of a pending key set, for PUT KEY.
-// The caller zeroizes the values.
-func (s *Store) PendingKeyset(ctx context.Context, cardID string, kvn byte) ([]keystore.KeyValue, error) {
+// pendingRevisionSQL fingerprints a pending key set: its rows' key
+// identifiers, types and wrapped values (each wrap has a fresh nonce, so any
+// re-import changes it). No key material is revealed by it.
+const pendingRevisionSQL = `SELECT coalesce(encode(sha256(string_agg(convert_to(kid::text || ':' || key_type || ':', 'UTF8') || wrapped_key,
+	'\x00'::bytea ORDER BY kid)), 'hex'), '') FROM card_keys WHERE card_id = ? AND kvn = ? AND status = 'pending'`
+
+// PendingKeyset returns the clear keys of a pending key set, for PUT KEY,
+// and the set's revision, read in one snapshot. The caller zeroizes the
+// values.
+func (s *Store) PendingKeyset(ctx context.Context, cardID string, kvn byte) (keys []keystore.KeyValue, revision string, err error) {
 	id, err := uuid.Parse(cardID)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	return s.keys.Values(ctx, s.db, id, kvn, []string{keystore.StatusPending}, nil)
+	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Raw(pendingRevisionSQL, cardID, int(kvn)).Scan(&revision).Error; err != nil {
+			return err
+		}
+		keys, err = s.keys.Values(ctx, tx, id, kvn, []string{keystore.StatusPending}, nil)
+		return err
+	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	return keys, revision, err
 }
 
 // ActivateKeyset makes key set newKVN the card's active one after the card
-// accepted it, and retires oldKVN.
-func (s *Store) ActivateKeyset(ctx context.Context, cardID string, newKVN, oldKVN byte) error {
+// accepted it, and retires oldKVN. revision is the pending set's revision
+// when PUT KEY was built: if the set was replaced since (a new import), the
+// card holds other keys than the pending ones and nothing is activated.
+func (s *Store) ActivateKeyset(ctx context.Context, cardID string, newKVN, oldKVN byte, revision string) error {
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec(`SELECT 1 FROM card_keys WHERE card_id = ? AND kvn = ? AND status = 'pending' FOR UPDATE`, cardID, int(newKVN)).Error; err != nil {
+			return err
+		}
+		var now string
+		if err := tx.Raw(pendingRevisionSQL, cardID, int(newKVN)).Scan(&now).Error; err != nil {
+			return err
+		}
+		if revision == "" || now != revision {
+			return fmt.Errorf("scp81: pending key set %02X changed after PUT KEY was sent; not activated", newKVN)
+		}
 		res := tx.Exec(`UPDATE card_keys SET status = 'active', updated_at = now() WHERE card_id = ? AND kvn = ? AND status = 'pending'`, cardID, int(newKVN))
 		if res.Error != nil {
 			return res.Error

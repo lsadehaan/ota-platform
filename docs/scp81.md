@@ -24,13 +24,23 @@ engine executor --SMPP (go-smsc)--> trigger SMS (SCP80, TAR B20100) --> card
 - The PSK callback asks the engine over `key.sock` (`PSK <hex identity>` →
   `OK <ticket> <hex psk>` or `NO`); an unknown identity aborts the handshake. The PSK
   is cleansed after use and never logged; the identity is logged sanitised. A handshake
-  that fails after the identity was known is reported (`FAIL <ticket> <reason>`).
+  that fails after the identity was known is reported (`FAIL <ticket> <reason>`); it is
+  telemetry only, since the peer never proved the key (see below).
+- An established connection that ends with a fatal TLS error (bad record MAC, decode
+  error, a fatal alert from the card) is reported as `END <ticket> <reason>` before the
+  terminator closes its side of `admin.sock`. A close_notify, a TCP close or reset and
+  an unexpected EOF are transport ends, not reported.
 - Plaintext goes to `admin.sock` behind a header line
   `SCP81/1 <ticket> <cipher> <version> <peer> <mfl>\r\n`. The ticket is one-time
   (2 minutes, at most 4096 outstanding) and ties the connection to the identity that
   was resolved; the admin server never trusts an identity from the plaintext side.
 - Both sockets live in `SCP81_SOCKET_DIR` (0700), mode 0600; the engine checks the
-  peer uid with `SO_PEERCRED` (`SCP81_SIDECAR_UID`).
+  peer uid with `SO_PEERCRED` (`SCP81_SIDECAR_UID`). A terminator under its own uid
+  needs `SCP81_SOCKET_GID`, a group only the engine and the terminator share: the
+  directory is then 0750 and the sockets 0660 in that group (the uid check stays).
+  The engine refuses to start with a foreign sidecar uid and no group.
+- The key service reads one bounded line per connection (1 KiB), serves at most 64
+  requests at a time and gives each 5 seconds, the key lookup included.
 
 Why a separate C terminator rather than Go `crypto/tls`: Go's TLS has no PSK cipher
 suites. The alternatives were cgo OpenSSL inside the engine or a young pure-Go PSK
@@ -72,6 +82,7 @@ SCP81 is on when `SCP81_SOCKET_DIR` is set.
 |---|---|
 | `SCP81_SOCKET_DIR` | directory for `key.sock` and `admin.sock` |
 | `SCP81_SIDECAR_UID` | uid of `scp81-tlsd` (default: the engine's) |
+| `SCP81_SOCKET_GID` | group shared with `scp81-tlsd` when it runs under its own uid |
 | `SCP81_CONNECT`, `SCP81_HTTP_HOST` | deployment default endpoint ('84', '8A') |
 | `SCP81_ADMIN_PATH` | first POST URI ('8C'), default `/scp81/admin` |
 | `SCP81_BEARER`, `SCP81_BUFFER_SIZE`, `SCP81_APN` | OPEN CHANNEL parameters |
@@ -93,8 +104,36 @@ on delivery waits for the connection (`awaiting_session`). When the card connect
 the identity of that card, the session runs (`in_session`); the admin server sends the
 plan's scripts, collects the responses and finishes the card `completed` or `failed`.
 A card that does not connect before the deadline fails; another attempt
-(`max_attempts`) sends a new trigger. An interrupted session can resume within
-`SCP81_RESUME_WINDOW_SEC` (Amendment B 3.5, `X-Admin-Resume`).
+(`max_attempts`) sends a new trigger.
+
+Failures and recovery:
+
+- A failed TLS handshake with the card's identity does not end the card's pending
+  session: whoever sent the identity never proved the key, and an attacker who knows
+  an identity must not be able to fail a card or burn its attempts. The failure is
+  logged with the key reference; a card that really holds another key runs into the
+  session deadline, and the retry sends a new trigger.
+- A fatal TLS error on an authenticated connection (`END` from the terminator) ends the
+  session at once (Amendment B 3.3.1, 3.3.4: a TLS failure ends administration),
+  retryable with a new trigger.
+- A dropped connection (transport) leaves the session interrupted for
+  `SCP81_RESUME_WINDOW_SEC`. The card resumes with `X-Admin-Resume: true` on the first
+  request of a new connection (Amendment B 3.5), either repeating its last request
+  (same URI, body, `Content-Type` and `X-Admin-Script-Status`), which gets the same
+  response again, or posting the results of the last script to its Next-URI. Only the
+  last exchange can be repeated: an older URI or a different body is refused (400)
+  without touching the session, so no script runs twice through a resume. A valid
+  resume takes the session over from the old connection, whose requests then get 409.
+- A fresh first POST (no resume) to the admin path on an interrupted session restarts
+  the plan from its first script. This is a recovery extension for cards that do not
+  resume, with the same effect as the retry trigger: scripts that ran already run
+  again, so plans should be idempotent (reads, updates to fixed values). A PUT KEY
+  that the card executed before the interruption is refused when sent again (P1 '00'
+  adds a key set, which then exists); the key set
+  stays pending and the old one active.
+
+Scripts for SGP.02 cards (`identity_format` `sgp02`) always go in the indefinite length
+coding SGP.02 2.4.4.4 requires; a custom plan's definite length script is re-encoded.
 
 `GET /api/v1/scp81/sessions` lists sessions (TLS cipher, version, max fragment length,
 scripts and responses, error); the console shows them on the card page.
@@ -236,7 +275,9 @@ not necessarily the SGP.02 format): it looks the identity up.
   set) or `opaque` (bytes stored per card, any content).
 - Opaque identities are 1 to 255 bytes (OpenSSL's server-side limit is 256);
   operator identities of 74 bytes and longer are covered by tests with
-  synthetic values. They match exactly, byte for byte.
+  synthetic values. They match exactly, byte for byte. An opaque identity cannot
+  have the SGP.02 format (it would be matched as SGP.02, case-insensitively): such a
+  card uses `identity_format` `sgp02`.
 - `scp81_identities` maps `lookup_key` (primary key, so an exact-match index)
   to (card, KVN, KID). The lookup key is `opaque:` + the exact bytes, or for a
   valid SGP.02 identity `sgp02:` + the decoded TLVs, so SGP.02 hex matches in
@@ -272,8 +313,24 @@ master key; none is implemented or assumed here. A card set to `derived` with
 an unknown deriver fails the handshake (the key service answers NO and logs the
 reason).
 
-Derived PSKs cannot be rotated with PUT KEY from stored values; such cards keep
-their DEK (`scp81_dek`) in the key store for other key loads.
+Derived PSKs cannot be rotated with PUT KEY from stored values (the server would go
+on deriving the old PSK): a put_key script for such a card fails before anything is
+sent. Such cards keep their DEK (`scp81_dek`) in the key store for other key loads.
+
+## PSK rotation (PUT KEY)
+
+A `scp81_rotate_psk` plan loads the card's pending key set `rotate_kvn` with PUT KEY,
+ciphered under the session key set's DEK (GlobalPlatform Amendment B 3.8). Checks:
+
+- before sending: the pending set holds the PSK at the card's `psk_kid` and its DEK at
+  `psk_kid + 1` (consecutive key identifiers); the card's PSK is stored, not derived;
+- the card's answer: the new KVN, optionally followed by the key check values of the
+  keys sent (GP Card Specification 11.8.3); anything else leaves the old set active;
+- activation: the pending set's revision (a hash of its wrapped rows, taken in the same
+  snapshot as the keys PUT KEY carried) must be unchanged; if an import replaced the
+  set meanwhile, nothing is activated, the session fails and says so. Then, in one
+  transaction, the new set becomes active, the old one retired, the card's KVN moves
+  and its identities are rebuilt.
 
 ## Interop tests
 
@@ -296,11 +353,14 @@ Cases:
   suites); the session record shows the cipher, TLS 1.2 and MFL 512;
 - `ssl_client2` handshakes (both suites, MFL 512 negotiated both ways, no tickets);
 - an unknown identity (text, 128 bytes, an SGP.02 identity with another KVN) gets
-  alert 115 (`unknown_psk_identity`); a wrong PSK fails the handshake and the
-  pending session of the card (retryable); TLS 1.1 gets alert 70
+  alert 115 (`unknown_psk_identity`); a wrong PSK fails the handshake and leaves the
+  card's pending session waiting; TLS 1.1 gets alert 70
   (`protocol_version`); PSK-NULL-SHA256 gets alert 40 unless `--allow-null`; no
   session ID and no ticket in the ServerHello, and `gnutls-cli -r` gets a full
   handshake; client renegotiation is refused;
+- a record with a corrupted GCM tag after the first exchange
+  (`cmd/scp81-tlsd/interop/corrupt_record.py`) gets alert 20 (`bad_record_mac`) and
+  ends the session as a TLS failure, without a resume window;
 - the G4/G6/G8 vector scenarios a RAS takes part in (`testdata/scp81`), played by
   `cmd/scp81-tlsd/interop/replay_adaptive.py`. It is the vectors' `replay_client.py`
   with two changes: requests follow the Next-URIs the RAS sends (the vectors' RAS

@@ -1,11 +1,14 @@
 package scp81
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"strings"
 	"time"
@@ -28,11 +31,14 @@ const maxBody = 64 << 10
 //   - POST to the last X-Admin-Next-URI with the results: the next script,
 //     or 204 to end; a failed script also ends the session.
 //   - X-Admin-Resume: true on the first POST of a new connection continues
-//     an interrupted session; a POST to a URI already answered gets the same
-//     response again (idempotent replay), and only as such a resume.
+//     an interrupted session: either the card repeats its last request (same
+//     URI, body and script status), which gets the same response again, or
+//     it posts the results to the last Next-URI. Older URIs are refused.
 //   - Wrong X-Admin-Protocol, Content-Type or URI: 400 and the connection
 //     closes; the session fails.
-//   - Another connection for a card that has one open: 409, closed.
+//   - A request on a connection that no longer carries the session (another
+//     connection took it over with a resume, or the card already has one
+//     open): 409, closed; the session is not touched.
 func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ci := connInfoFrom(r.Context())
 	if ci == nil {
@@ -51,8 +57,15 @@ func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusRequestEntityTooLarge)
 		return
 	}
-	resume := strings.EqualFold(strings.TrimSpace(r.Header.Get(scp81.HeaderResume)), "true")
-	path := r.URL.Path
+	req := &adminRequest{
+		path:         r.URL.Path,
+		resume:       strings.EqualFold(strings.TrimSpace(r.Header.Get(scp81.HeaderResume)), "true"),
+		from:         r.Header.Get(scp81.HeaderFrom),
+		scriptStatus: r.Header.Get(scp81.HeaderScriptStatus),
+		mediaType:    mediaType(r.Header.Get("Content-Type")),
+		bodySum:      sha256.Sum256(body),
+	}
+	path := req.path
 	log := m.logger.With(zap.String("card_id", ci.Ref.CardID), zap.Uint64("conn", ci.ID), zap.String("uri", path))
 
 	if path != m.cfg.AdminPath && !strings.HasPrefix(path, m.cfg.AdminPath+"/") {
@@ -62,79 +75,128 @@ func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeEnd(w, http.StatusBadRequest)
 		return
 	}
-	s, code, why := m.sessionFor(r.Context(), ci, path, resume, r.Header.Get(scp81.HeaderFrom))
+	s, code, why := m.sessionFor(r.Context(), ci, req)
 	if s == nil {
 		log.Info("scp81: no session for request", zap.Int("status", code), zap.String("reason", why))
 		writeEnd(w, code)
+		return
+	}
+
+	// Everything below runs under s.mu, so a takeover by another connection
+	// cannot interleave with this request's checks and state changes.
+	s.mu.Lock()
+	if s.connID != ci.ID {
+		s.mu.Unlock()
+		log.Info("scp81: request on a connection that no longer carries the session", zap.String("session_id", s.id))
+		writeEnd(w, http.StatusConflict)
+		return
+	}
+	if s.done {
+		s.mu.Unlock()
+		writeEnd(w, http.StatusNoContent)
 		return
 	}
 	if r.Header.Get(scp81.HeaderProtocol) != scp81.ProtocolValue {
 		s.protocolError(w, "X-Admin-Protocol is not "+scp81.ProtocolValue)
 		return
 	}
-
-	s.mu.Lock()
-	if s.done {
-		s.mu.Unlock()
-		writeEnd(w, http.StatusNoContent)
-		return
-	}
 	s.postsOnConn++
-	if resume && s.postsOnConn > 1 {
-		s.mu.Unlock()
+	if req.resume && s.postsOnConn > 1 {
 		s.protocolError(w, "X-Admin-Resume on a request that is not the first of its connection")
 		return
 	}
-	if c, ok := s.answered[path]; ok {
-		if !resume || s.postsOnConn != 1 {
-			s.mu.Unlock()
+	if s.last != nil && path == s.last.path {
+		switch {
+		case !req.resume || s.postsOnConn != 1:
 			s.protocolError(w, "repeated request without X-Admin-Resume")
-			return
+		case !s.last.sameRequest(req):
+			s.protocolError(w, "the resumed request differs from the original")
+		default:
+			c := s.last.resp
+			s.mu.Unlock()
+			log.Info("scp81: resumed request replayed", zap.String("session_id", s.id))
+			writeCached(w, c)
 		}
-		s.mu.Unlock()
-		log.Info("scp81: resumed request replayed", zap.String("session_id", s.id))
-		writeCached(w, c)
 		return
 	}
 	switch {
 	case s.sent < 0:
 		if path != m.cfg.AdminPath || len(body) != 0 {
-			s.mu.Unlock()
 			s.protocolError(w, "the first request must be an empty POST to "+m.cfg.AdminPath)
 			return
 		}
 	case path == s.expectURI:
 		ok, perr := s.takeResults(r.Context(), r.Header, body)
 		if perr != nil {
-			s.mu.Unlock()
 			s.protocolError(w, perr.Error())
 			return
 		}
 		if !ok {
-			c := s.cacheEnd(path)
+			c := s.cacheEnd(req)
+			errText := s.lastError()
+			done := s.markDone("failed", errText)
 			s.mu.Unlock()
 			writeCached(w, c)
-			s.finish("failed", s.lastError(), false)
+			if done {
+				s.afterFinish("failed", errText, false)
+			}
 			return
 		}
 	default:
-		s.mu.Unlock()
-		s.protocolError(w, "request to an unknown URI")
+		s.protocolError(w, "request to an unknown or obsolete URI")
 		return
 	}
-	c, finished, failure := s.nextResponse(r.Context(), path)
-	s.mu.Unlock()
-	writeCached(w, c)
+	c, finished, failure := s.nextResponse(r.Context(), req)
+	status := ""
 	switch {
 	case failure != "":
-		s.finish("failed", failure, false)
+		status = "failed"
 	case finished:
-		s.finish("completed", "", false)
+		status = "completed"
+	}
+	done := status != "" && s.markDone(status, failure)
+	s.mu.Unlock()
+	writeCached(w, c)
+	if done {
+		s.afterFinish(status, failure, false)
 	}
 }
 
+// adminRequest is what the session logic needs of a card's POST.
+type adminRequest struct {
+	path, from   string
+	resume       bool
+	scriptStatus string
+	mediaType    string
+	bodySum      [sha256.Size]byte
+}
+
+// exchange is the last request answered and its response: the only one a
+// resume may repeat (Amendment B 3.5).
+type exchange struct {
+	path         string
+	scriptStatus string
+	mediaType    string
+	bodySum      [sha256.Size]byte
+	resp         *cachedResponse
+}
+
+func (x *exchange) sameRequest(r *adminRequest) bool {
+	return x.scriptStatus == r.scriptStatus && x.mediaType == r.mediaType && x.bodySum == r.bodySum
+}
+
+// resumeTarget reports whether a resume request may continue the session:
+// it repeats the last request exactly, or posts to the last Next-URI.
+// Called with s.mu held.
+func (s *session) resumeTarget(r *adminRequest) bool {
+	if s.last != nil && r.path == s.last.path {
+		return s.last.sameRequest(r)
+	}
+	return s.expectURI != "" && r.path == s.expectURI
+}
+
 // sessionFor finds or starts the session of the request's card.
-func (m *Manager) sessionFor(ctx context.Context, ci *ConnInfo, path string, resume bool, from string) (*session, int, string) {
+func (m *Manager) sessionFor(ctx context.Context, ci *ConnInfo, r *adminRequest) (*session, int, string) {
 	card := ci.Ref.CardID
 	m.mu.Lock()
 	s := m.sessions[card]
@@ -145,15 +207,22 @@ func (m *Manager) sessionFor(ctx context.Context, ci *ConnInfo, path string, res
 			s.mu.Unlock()
 			m.mu.Unlock()
 			return s, 0, ""
-		case resume:
-			// A resume on a new TLS connection (authenticated with the card's
-			// key) takes the session over, also before the old connection's
-			// close was seen: the card only resumes after losing it. Requests
-			// still arriving on the old connection then get 409.
+		case r.resume:
+			// A valid resume on a new TLS connection (authenticated with the
+			// card's key) takes the session over, also before the old
+			// connection's close was seen: the card only resumes after losing
+			// it. Requests still arriving on the old connection then get 409.
+			// An invalid one is refused without touching the session.
+			if s.done || !s.resumeTarget(r) {
+				s.mu.Unlock()
+				m.mu.Unlock()
+				return nil, http.StatusBadRequest, "resume to an unknown or obsolete URI, or with a different request"
+			}
 			if s.connID != 0 {
 				m.logger.Info("scp81: resume takes over a connection not yet seen closed", zap.String("session_id", s.id))
 			}
 			s.connID, s.info, s.postsOnConn, s.state = ci.ID, ci, 0, "connected"
+			s.interruption++ // a resume timer already running is now stale
 			s.resumes++
 			if s.resumeTimer != nil {
 				s.resumeTimer.Stop()
@@ -167,13 +236,16 @@ func (m *Manager) sessionFor(ctx context.Context, ci *ConnInfo, path string, res
 			s.mu.Unlock()
 			m.mu.Unlock()
 			return nil, http.StatusConflict, "the card already has an admin session open"
-		case path == m.cfg.AdminPath:
-			// A fresh first POST after an interruption: restart the plan
-			// (Amendment B 3.5 lets the server continue or restart).
+		case r.path == m.cfg.AdminPath:
+			// A fresh first POST after an interruption: the card did not
+			// resume. Policy: restart the plan from its first script. This is
+			// a recovery extension (Amendment B 3.5 lets the server restart
+			// after a resume request; a retry trigger restarts the plan as
+			// well): scripts already run are sent again, see docs/scp81.md.
 			s.mu.Unlock()
 			s.abandon("restarted by the card")
 			delete(m.sessions, card)
-			ns := m.newSession(s.p, ci, from)
+			ns := m.newSession(s.p, ci, r.from)
 			m.sessions[card] = ns
 			m.mu.Unlock()
 			m.startSession(ctx, ns, false)
@@ -189,12 +261,12 @@ func (m *Manager) sessionFor(ctx context.Context, ci *ConnInfo, path string, res
 		m.mu.Unlock()
 		return nil, http.StatusNoContent, "no admin session is waiting for this card"
 	}
-	if path != m.cfg.AdminPath || resume {
+	if r.path != m.cfg.AdminPath || r.resume {
 		m.mu.Unlock()
 		return nil, http.StatusNoContent, "not a first request"
 	}
 	delete(m.pending, card)
-	ns := m.newSession(p, ci, from)
+	ns := m.newSession(p, ci, r.from)
 	m.sessions[card] = ns
 	m.mu.Unlock()
 	m.startSession(ctx, ns, true)
@@ -218,15 +290,15 @@ func (m *Manager) startSession(ctx context.Context, s *session, announce bool) {
 // nextResponse prepares the response to path: the next script or the end.
 // Called with s.mu held. failure is set when the server could not build a
 // script (the session ends).
-func (s *session) nextResponse(ctx context.Context, path string) (c *cachedResponse, finished bool, failure string) {
+func (s *session) nextResponse(ctx context.Context, r *adminRequest) (c *cachedResponse, finished bool, failure string) {
 	if s.next >= len(s.p.plan.Steps) {
-		return s.cacheEnd(path), true, ""
+		return s.cacheEnd(r), true, ""
 	}
 	step := s.p.plan.Steps[s.next]
 	script, err := s.m.materialize(ctx, s, &step)
 	if err != nil {
 		s.results = append(s.results, StepResult{Name: step.Name, Kind: step.Kind, Target: step.Target, Status: "failed", Error: err.Error()})
-		return s.cacheEnd(path), false, "script " + fmt.Sprint(s.next+1) + ": " + err.Error()
+		return s.cacheEnd(r), false, "script " + fmt.Sprint(s.next+1) + ": " + err.Error()
 	}
 	uri := s.nextURI()
 	h := http.Header{}
@@ -238,7 +310,7 @@ func (s *session) nextResponse(ctx context.Context, path string) (c *cachedRespo
 		h["X-Admin-Targeted-Application"] = []string{step.Target}
 	}
 	c = &cachedResponse{status: http.StatusOK, header: h, body: script}
-	s.answered[path] = c
+	s.remember(r, c)
 	s.expectURI = uri
 	s.sentScript = script
 	s.sent = s.next
@@ -246,12 +318,18 @@ func (s *session) nextResponse(ctx context.Context, path string) (c *cachedRespo
 	return c, false, ""
 }
 
-// cacheEnd records the end-of-session response (204, no Next-URI) for path.
-func (s *session) cacheEnd(path string) *cachedResponse {
+// cacheEnd records the end-of-session response (204, no Next-URI) to r.
+func (s *session) cacheEnd(r *adminRequest) *cachedResponse {
 	c := &cachedResponse{status: http.StatusNoContent, header: http.Header{"X-Admin-Protocol": {scp81.ProtocolValue}}}
-	s.answered[path] = c
+	s.remember(r, c)
 	s.expectURI = ""
 	return c
+}
+
+// remember makes (r, c) the exchange a resume may repeat; earlier ones are
+// forgotten.
+func (s *session) remember(r *adminRequest, c *cachedResponse) {
+	s.last = &exchange{path: r.path, scriptStatus: r.scriptStatus, mediaType: r.mediaType, bodySum: r.bodySum, resp: c}
 }
 
 func (s *session) lastError() string {
@@ -322,7 +400,13 @@ func (s *session) takeResults(ctx context.Context, h http.Header, body []byte) (
 	}
 	res.Status = "ok"
 	if step.Kind == KindPutKey {
-		if err := s.m.store.ActivateKeyset(ctx, s.p.cardID, byte(step.RotateKVN), s.info.Ref.KVN); err != nil {
+		if !s.putKey.confirmsPutKey(out.Last) {
+			res.Status = "failed"
+			res.Error = fmt.Sprintf("the card's PUT KEY response does not confirm key set %02X and its key check values; the old key set stays active", step.RotateKVN)
+			s.results = append(s.results, res)
+			return false, nil
+		}
+		if err := s.m.store.ActivateKeyset(ctx, s.p.cardID, byte(step.RotateKVN), s.info.Ref.KVN, s.putKey.revision); err != nil {
 			res.Status = "failed"
 			res.Error = "the card took the new key set but it could not be activated here: " + err.Error()
 			s.m.logger.Error("scp81: key rotation not recorded", zap.String("card_id", s.p.cardID), zap.Int("kvn", step.RotateKVN), zap.Error(err))
@@ -352,19 +436,79 @@ func outcomeError(o *expanded.Outcome) string {
 // sentScriptHex is the script whose results are due.
 func (s *session) sentScriptHex() string { return hex.EncodeToString(s.sentScript) }
 
+// sameMediaType compares two Content-Type values as media types: type and
+// subtype case-insensitively, parameters by name (case-insensitive) and
+// value (quoted or not).
 func sameMediaType(got, want string) bool {
-	norm := func(v string) string { return strings.ToLower(strings.ReplaceAll(v, " ", "")) }
-	return norm(got) == norm(want)
+	gt, gp, err1 := mime.ParseMediaType(got)
+	wt, wp, err2 := mime.ParseMediaType(want)
+	if err1 != nil || err2 != nil || gt != wt || len(gp) != len(wp) {
+		return false
+	}
+	for k, v := range wp {
+		if gv, ok := gp[k]; !ok || gv != v {
+			return false
+		}
+	}
+	return true
 }
 
-// materialize returns the script bytes of a step; put_key steps are built
-// now from the pending key set, ciphered under the session key set's DEK
-// (same KVN, KID + 1).
-func (m *Manager) materialize(ctx context.Context, s *session, step *Step) ([]byte, error) {
-	if step.Kind != KindPutKey {
-		return hex.DecodeString(step.ScriptHex)
+// mediaType normalizes a Content-Type for comparing repeated requests.
+func mediaType(v string) string {
+	if v == "" {
+		return ""
 	}
-	keys, err := m.store.PendingKeyset(ctx, s.p.cardID, byte(step.RotateKVN))
+	t, p, err := mime.ParseMediaType(v)
+	if err != nil {
+		return "invalid:" + v
+	}
+	return mime.FormatMediaType(t, p)
+}
+
+// cardConfig returns the session card's settings, loaded once per session.
+// Called with s.mu held.
+func (s *session) cardConfig(ctx context.Context) (*CardConfig, error) {
+	if s.card == nil {
+		cc, err := s.m.store.CardConfig(ctx, s.p.cardID)
+		if err != nil {
+			return nil, err
+		}
+		s.card = cc
+	}
+	return s.card, nil
+}
+
+// materialize returns the script bytes of a step. RAM/RFM scripts go to an
+// SGP.02 card in the indefinite length coding SGP.02 2.4.4.4 requires (a
+// definite one from a custom plan is re-encoded). put_key steps are built
+// now from the pending key set, ciphered under the session key set's DEK
+// (same KVN, KID + 1). Called with s.mu held.
+func (m *Manager) materialize(ctx context.Context, s *session, step *Step) ([]byte, error) {
+	cc, err := s.cardConfig(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if step.Kind != KindPutKey {
+		b, err := hex.DecodeString(step.ScriptHex)
+		if err != nil {
+			return nil, err
+		}
+		sc, err := expanded.ParseScript(b)
+		if err != nil {
+			return nil, err
+		}
+		if cc.IdentityFormat == scp81.IdentityFormatSGP02 && sc.Coding != expanded.Indefinite {
+			return expanded.EncodeScript(expanded.Indefinite, sc.Commands)
+		}
+		return b, nil
+	}
+	if cc.PSKSource == keystore.PSKDerived {
+		// The server would go on deriving the old PSK: rotating a derived
+		// PSK is a change of the derivation settings, not a PUT KEY.
+		return nil, fmt.Errorf("the card's PSK is derived (%s): PUT KEY of stored keys does not apply", cc.PSKDeriver)
+	}
+	kvn := byte(step.RotateKVN)
+	keys, revision, err := m.store.PendingKeyset(ctx, s.p.cardID, kvn)
 	if err != nil {
 		return nil, err
 	}
@@ -373,18 +517,41 @@ func (m *Manager) materialize(ctx context.Context, s *session, step *Step) ([]by
 			clear(k.Value)
 		}
 	}()
+	if len(keys) == 0 {
+		return nil, fmt.Errorf("the card has no pending key set %02X", kvn)
+	}
+	// The new set must hold what the card's settings use: the PSK at
+	// psk_kid and its DEK at psk_kid + 1, consecutive key identifiers.
 	var comps []globalplatform.PutKeyComponent
-	var firstKID byte
+	var kcvs []byte
+	firstKID := keys[0].KID
+	hasPSK, hasDEK := false, false
 	for i, k := range keys {
-		if i == 0 {
-			firstKID = k.KID
-		} else if k.KID != firstKID+byte(i) {
-			return nil, fmt.Errorf("pending key set %02X: key identifiers must be consecutive", step.RotateKVN)
+		if k.KID != firstKID+byte(i) {
+			return nil, fmt.Errorf("pending key set %02X: key identifiers must be consecutive", kvn)
+		}
+		switch {
+		case k.KID == cc.PSKKID && k.Type == keystore.TypePSK:
+			hasPSK = true
+		case k.KID == cc.PSKKID+1 && k.Type == keystore.TypeDEK:
+			hasDEK = true
 		}
 		comps = append(comps, globalplatform.PutKeyComponent{Type: keystore.GPKeyType(k.Algorithm), Value: k.Value})
+		switch k.Algorithm {
+		case keystore.AlgPSK:
+			kcvs = append(kcvs, globalplatform.KCVPSK(k.Value)...)
+		case keystore.AlgAES:
+			kcv, err := globalplatform.KCVAES(k.Value)
+			if err != nil {
+				return nil, err
+			}
+			kcvs = append(kcvs, kcv...)
+		default:
+			kcvs = nil
+		}
 	}
-	if len(comps) == 0 {
-		return nil, fmt.Errorf("the card has no pending key set %02X", step.RotateKVN)
+	if !hasPSK || !hasDEK {
+		return nil, fmt.Errorf("pending key set %02X must hold the PSK at key identifier %02X and its DEK at %02X", kvn, cc.PSKKID, cc.PSKKID+1)
 	}
 	dekRef := keystore.KeyRef{CardID: s.p.cardID, KVN: s.info.Ref.KVN, KID: s.info.Ref.KID + 1}
 	req := &globalplatform.PutKeyRequest{NewKVN: byte(step.RotateKVN), FirstKID: firstKID, Keys: comps}
@@ -402,15 +569,32 @@ func (m *Manager) materialize(ctx context.Context, s *session, step *Step) ([]by
 	if err != nil {
 		return nil, err
 	}
+	s.putKey = &putKeyExpect{kvn: kvn, revision: revision, kcvs: kcvs}
 	return expanded.EncodeAPDUs(expanded.Indefinite, apdu)
 }
 
-// protocolError answers 400, closes the connection and fails the session.
+// confirmsPutKey reports whether the card's PUT KEY response confirms the
+// key set sent: data = new KVN, optionally followed by the key check values
+// of the keys (GP Card Specification 11.8.3).
+func (x *putKeyExpect) confirmsPutKey(last *expanded.RAPDU) bool {
+	if x == nil || last == nil || len(last.Data) == 0 || last.Data[0] != x.kvn {
+		return false
+	}
+	return len(last.Data) == 1 || (x.kcvs != nil && bytes.Equal(last.Data[1:], x.kcvs))
+}
+
+// protocolError fails the session, answers 400 and closes the connection.
+// Called with s.mu held; releases it.
 func (s *session) protocolError(w http.ResponseWriter, why string) {
+	errText := "protocol error: " + why
+	done := s.markDone("failed", errText)
+	s.mu.Unlock()
 	w.Header()["X-Admin-Protocol"] = []string{scp81.ProtocolValue}
 	w.Header().Set("Connection", "close")
 	w.WriteHeader(http.StatusBadRequest)
-	s.finish("failed", "protocol error: "+why, false)
+	if done {
+		s.afterFinish("failed", errText, false)
+	}
 }
 
 func writeEnd(w http.ResponseWriter, code int) {

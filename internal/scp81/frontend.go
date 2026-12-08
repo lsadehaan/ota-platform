@@ -39,6 +39,8 @@ type ConnInfo struct {
 	Version  string
 	Peer     string
 	MFL      int // negotiated max fragment length, 0 = none
+
+	ticket string // the key service ticket of its handshake
 }
 
 type connInfoKey struct{}
@@ -142,10 +144,12 @@ func (l *adminListener) prepare(c net.Conn) {
 	}
 	_ = c.SetReadDeadline(time.Time{})
 	ci.ID = l.nextID.Add(1)
-	ci.Ref, ci.Identity = tk.ref, tk.identity
+	ci.Ref, ci.Identity, ci.ticket = tk.ref, tk.identity, tid
+	l.tickets.bind(tid, ci)
 	select {
 	case l.ready <- &infoConn{Conn: c, r: br, info: ci}:
 	case <-l.done:
+		l.tickets.unbind(ci)
 		_ = c.Close()
 	}
 }

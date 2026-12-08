@@ -350,8 +350,10 @@ func TestInterop(t *testing.T) {
 		if err == nil || (!strings.Contains(out, "decrypt error") && !strings.Contains(out, "bad record mac")) {
 			t.Fatalf("wrong PSK: err %v\n%s", err, out)
 		}
-		if rec := e.lastSessionOrPending(t, camp); rec != "failed" {
-			t.Errorf("pending session after a wrong PSK: %s", rec)
+		// A failed handshake is telemetry only (an unauthenticated peer must
+		// not end the card's session): the session stays pending.
+		if rec := e.lastSessionOrPending(t, camp); rec != "still pending" {
+			t.Errorf("session after a wrong PSK: %s", rec)
 		}
 	})
 	t.Run("tls1.1-refused", func(t *testing.T) {
@@ -410,6 +412,35 @@ func TestInterop(t *testing.T) {
 		if !strings.Contains(out.String(), "no renegotiation") && !strings.Contains(out.String(), "alert") {
 			t.Errorf("renegotiation was not refused:\n%s", out.String())
 		}
+	})
+
+	t.Run("tls-failure-ends-session", func(t *testing.T) {
+		// A fatal TLS error after authentication (here a record with a bad
+		// GCM tag) ends the session: no resume window (Amendment B 3.3.1,
+		// 3.3.4), unlike a dropped connection.
+		camp := e.arm(twoStepPlan(t))
+		out, err := run(t, "", python, filepath.Join("..", "..", "cmd", "scp81-tlsd", "interop", "corrupt_record.py"),
+			"--connect", addr, "--identity", ident, "--psk", psk)
+		if err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			e.ev.mu.Lock()
+			for _, ev := range e.ev.events {
+				if ev.Type == EventSessionFinished && ev.CampaignID == camp {
+					e.ev.mu.Unlock()
+					if ev.SessionOK || !ev.Retryable || !strings.Contains(ev.Detail, "TLS connection failed (") {
+						t.Fatalf("%+v", ev)
+					}
+					t.Logf("%s; session ended: %s", strings.TrimSpace(out), ev.Detail)
+					return
+				}
+			}
+			e.ev.mu.Unlock()
+			time.Sleep(20 * time.Millisecond)
+		}
+		t.Fatalf("the session did not end on the TLS failure (resume window %s)\n%s", e.m.cfg.ResumeWindow, out)
 	})
 
 	scenarios := []struct {
