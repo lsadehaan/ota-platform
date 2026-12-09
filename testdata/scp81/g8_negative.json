@@ -605,6 +605,7 @@
    "name": "malformed_ae_length_into_eoc",
    "source": "TS 102 226 5.2.1.0 table 5.2a + 5.2.2",
    "profile": "gp_amdB",
+   "card_dependent_body": true,
    "open_question": true,
    "steps": [
     {
