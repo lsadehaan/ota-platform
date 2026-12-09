@@ -52,8 +52,8 @@ func (f *leaseFixture) exec(sql string, args ...interface{}) {
 
 func (f *leaseFixture) card() string {
 	id := uuid.NewString()
-	f.exec(`INSERT INTO cards (id, iccid, imsi, msisdn, profile_id, enc_key, auth_key) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		id, "test-"+id[:8], "001010000000000", "test-"+id[:8], f.profile, []byte{0}, []byte{0})
+	f.exec(`INSERT INTO cards (id, iccid, imsi, msisdn, profile_id) VALUES (?, ?, ?, ?, ?)`,
+		id, "test-"+id[:8], "001010000000000", "test-"+id[:8], f.profile)
 	f.cards = append(f.cards, id)
 	return id
 }

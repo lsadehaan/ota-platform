@@ -25,7 +25,7 @@ Base path `/api/v1`. JSON only. The engine serves the web console from the same 
 |---|---|
 | `read` | every GET |
 | `operate` | read + cards, card groups, scripts, CAP files, campaigns (create, start, pause, resume, abort, retry), template builds |
-| `admin` | operate + profiles/applications (keysets, TARs), API keys, settings, debug |
+| `admin` | operate + profiles/applications (keysets, TARs), card key imports, API keys, settings, debug |
 
 The key in the engine's `API_KEY` environment variable is the bootstrap admin key
 (name `bootstrap`). Other keys live in the database (only a SHA-256 hash is stored).
@@ -72,23 +72,123 @@ por_protocol, por_ciphered, por_cert_mode}`
 
 Card: `{id, iccid, imsi, msisdn, profile_id, profile_name, status, created_at, busy_campaign_id}`.
 `busy_campaign_id` is the campaign currently exchanging with the card, or null.
-Keys are write-only.
+Keys are write-only: they go to the key store (see Card keys), which lists them by key
+check value, never by value.
 
 | Method and path | Scope | Notes |
 |---|---|---|
 | `GET /cards?q=&profile_id=&status=` | read | `q` matches ICCID, IMSI or MSISDN |
-| `POST /cards` `{iccid, imsi, msisdn, profile_id, kic, kid, kek?, status?}` | operate | 201; 409 if the ICCID or MSISDN exists; 422 on bad digits/keys. `kic`/`kid` are the card's KIc/KID key values in hex (16, 24 or 32 bytes for AES, 8, 16 or 24 for DES, checked against the algorithms of the profile's applications). ICCID 18–20 digits (a trailing F is allowed), IMSI 6–15 digits (not unique), MSISDN 1–15 digits without + |
+| `POST /cards` `{iccid, imsi, msisdn, profile_id, kic, kid, kek?, status?}` | operate | 201; 409 if the ICCID or MSISDN exists; 422 on bad digits/keys. `kic`/`kid` are the card's KIc/KID key values in hex (16, 24 or 32 bytes for AES, 8, 16 or 24 for DES, checked against the algorithms of the profile's applications). ICCID 18–20 digits (a trailing F is allowed), IMSI 6–15 digits (not unique), MSISDN 1–15 digits without +. The keys are stored in every SCP80 key set the profile's applications use (`kic`, `kek` in each `kic_keyset_id`, `kid` in each `kid_keyset_id`; key set 1 if the profile has none) |
 | `GET /cards/:id` | read | |
-| `PUT /cards/:id` (same fields, all optional) | operate | |
+| `PUT /cards/:id` (same fields, all optional) | operate | a given key replaces that key in the profile's key sets; `kek: ""` removes the KIK |
 | `DELETE /cards/:id` | operate | 409 while a campaign exchanges with the card or a running, paused or scheduled campaign targets it |
 | `GET /cards/:id/counters` | read | `[{application_id, application_name, tar, counter}]` |
 | `GET /cards/:id/messages` | read | paginated Message list for this card, newest first |
-| `POST /cards/import` (multipart `file`, CSV `iccid,imsi,msisdn,profile_name,kic,kid`, optional `kek`) | operate | `{data: {created, skipped, errors, details: [string]}}`; `skipped` = ICCID or MSISDN already exists |
+| `GET /cards/:id/keys` | read | `[{kvn, kid, type, usage, algorithm, length, kcv, kcv_method, kcv_source, status, import_batch_id, source_file, source_line, updated_at}]`, no values |
+| `POST /cards/import` (multipart `file`, CSV `iccid,imsi,msisdn,profile_name,kic,kid`, optional `kek`) | operate | `{data: {created, skipped, errors, details: [string]}}`; `skipped` = ICCID or MSISDN already exists. The keys of the created cards are stored as key import batches with source `cards-import` |
 | `GET /cards/export` | read | CSV without keys |
 
 Card groups: `GET/POST /card-groups` (`{id, name, description, created_at, member_count}`, 409 on a
 duplicate name), `GET /card-groups/:id` (the same plus `members: [Card]`), `PUT/DELETE /card-groups/:id`,
 `POST/DELETE /card-groups/:id/members {card_ids}` → `{data: {id, added|removed, member_count}}`.
+
+
+### Card keys (key store)
+
+Every card key is stored by (card, KVN, KID), wrapped under the key store master key
+(AES-256-GCM, the row's card, KVN, KID and type bound as additional data). Key types:
+
+| `type` | `usage` | `algorithm` | Lengths | GP key type |
+|---|---|---|---|---|
+| `scp80_kic` (KID 1 of an SCP80 key set) | `enc` | `des` or `aes` | DES 8/16/24, AES 16/24/32 | '80' / '88' |
+| `scp80_kid` (KID 2) | `mac` | `des` or `aes` | as above | |
+| `scp80_kik` (KID 3, KIK/DEK) | `dek` | `des` or `aes` | as above | |
+| `scp81_psk` | `psk` | `psk` (implied) | 16–64 | '85' |
+| `scp81_dek` | `dek` | `aes` (implied) | 16/24/32 | '88' |
+
+KCV methods: `aes_zero` (AES-ECB of 16 zero bytes), `aes_01` (of 16 '01' bytes, GPCS
+Amendment D), `des_zero` ((3)DES-ECB of 8 zero bytes), `sha1` (SHA-1 of the PSK,
+Amendment B 3.8); the first 3 bytes. A KCV that comes with a key is checked against the
+value (any method for the algorithm unless `kcv_method` names one; `kcv_source:
+received`); without one the store computes it (`aes_01`, `des_zero` or `sha1`; `kcv_source:
+computed`).
+
+| Method and path | Scope | Body / result |
+|---|---|---|
+| `POST /key-imports` | admin | Loads the keys of up to 100 000 cards in one transaction: all or nothing. 201 `{data: ImportResult}`; with `dry_run` 200 and nothing stored; 422 `{error, error_count, details: [{line, iccid, kvn, kid, message}]}` (at most 1000 details) and nothing stored. No response carries key material |
+| `GET /key-imports` | admin | paginated `[{id, source, mode, verify_kcv, cards, keys, created_by, created_at}]` (committed batches) |
+
+Request:
+
+```json
+{
+  "source": "vendor-order-7.out",
+  "mode": "insert-only",
+  "verify_kcv": true,
+  "dry_run": false,
+  "cards": [
+    {"iccid": "8988200000000000017", "imsi": "001010000000017", "line": 4,
+     "keysets": [
+       {"kvn": 2, "status": "active", "keys": [
+         {"kid": 1, "type": "scp80_kic", "algorithm": "aes", "value": "<32 hex>", "kcv": "<6 hex>"},
+         {"kid": 2, "type": "scp80_kid", "algorithm": "aes",
+          "wrapped": {"transport_key": "vendor-tk-1", "alg": "aes-ecb", "ciphertext": "<32 hex>"},
+          "kcv": "<6 hex>", "kcv_method": "aes_zero", "line": 5}
+       ]},
+       {"kvn": 64, "keys": [{"kid": 1, "type": "scp81_psk", "value": "<32 hex>"}]}
+     ]}
+  ]
+}
+```
+
+- Cards are found by ICCID (normalised like `POST /cards`) and must exist; `imsi`, when
+  given, must match. `line` (per card, optionally per key) is echoed in errors and stored
+  with each key as `source_line`; without it the card's position (1-based) is used.
+- `mode`: `insert-only` (default; a key the card already has rejects the batch) or
+  `upsert` (replaces it).
+- `verify_kcv`: every key must carry a `kcv`. A given `kcv` is checked either way.
+- A key has `value` (clear hex; lab and test keys) or `wrapped` (under a transport key
+  configured on the engine, `OTA_KEYSTORE_TRANSPORT_KEYS_FILE`; `alg` `aes-ecb`,
+  `aes-cbc`, `3des-ecb` or `3des-cbc`, CBC with a zero IV, no padding). The KCV is checked
+  after unwrapping.
+- `status` of a key set: `active` (default), `pending` (loaded for a later PUT KEY
+  rotation) or `retired`.
+- SCP81 PSK identities of the affected cards are rebuilt in the same transaction.
+
+ImportResult: `{batch_id, dry_run, cards, keys, inserted, updated, results: [{iccid, line,
+card_id, status: inserted|updated|rejected, inserted, updated}], error_count, errors}`.
+
+### SCP81 (admin over HTTPS)
+
+Present when the engine runs with SCP81 (`SCP81_SOCKET_DIR`); otherwise these return
+409 and the SCP81 templates are not listed. See [scp81.md](scp81.md).
+
+| Method | Path | Scope | |
+|---|---|---|---|
+| GET | `/scp81` | read | `{enabled, admin_path, connect_ip, connect_port, http_host, rfm_aid, psk_derivers}` |
+| GET | `/cards/:id/scp81` | read | the card's settings and the endpoint in force (404 if none) |
+| PUT | `/cards/:id/scp81` | admin | create or replace the settings |
+| PUT | `/card-groups/:id/scp81-endpoint` | operate | `{connect_ip, connect_port, http_host}` for the group's cards |
+| DELETE | `/card-groups/:id/scp81-endpoint` | operate | remove it |
+| GET | `/scp81/sessions` | read | `?card_id=&campaign_id=&status=`, newest first |
+
+`PUT /cards/:id/scp81`:
+
+```json
+{"sd_aid": "a000000151000000", "identity_format": "opaque", "opaque_identity": "<1–255 bytes hex>",
+ "kvn": 64, "psk_kid": 1, "psk_source": "stored",
+ "connect_ip": "192.0.2.10", "connect_port": 8443, "http_host": "ras.example"}
+```
+
+- `identity_format` `sgp02` (the identity is built from `eid`, SGP.02 2.4.4) or `opaque`
+  (the exact bytes the card sends; unique across cards, 409 if another card has it).
+- `psk_source` `stored` (the PSK is key `psk_kid` of key set `kvn` in the key store) or
+  `derived` (`psk_deriver`, one of the registered derivers, and `psk_master_key_ref`).
+- `connect_ip` must be an IP address; a host name needs the Amendment B v1.2 DNS tags
+  (not supported).
+
+Card statuses of SCP81 campaigns add `awaiting_session` (trigger delivered, waiting for
+the card to connect) and `in_session` (admin session running).
 
 ## Files and templates
 
