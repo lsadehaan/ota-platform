@@ -92,6 +92,9 @@ def main():
     try:
         for n, st in enumerate(sc["steps"]):
             who, kind = st["from"], st["kind"]
+            if who == "card" and kind == "either":
+                st = st["options"][0]          # the card's answer: the first option, as replay_client.py
+                who, kind = st["from"], st["kind"]
             if who == "card" and kind == "request":
                 if conn is None:
                     conn, peer = connect()
