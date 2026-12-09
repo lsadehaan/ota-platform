@@ -430,9 +430,12 @@ def g8():
         {"from": "card", "kind": "either", "on_close": "end", "options": [
             request(c, U2, h("AF 80 90 01 02 00 00"), status="ok"),
             request(c, U2, h("AF 80 90 01 03 00 00"), status="ok"),
+            request(c, U2, h("AF 80 23 02 67 00 90 01 03 00 00"), status="ok"),
             card_close("closing the session is also acceptable")],
-         "note": "open question: length 09 covers the final 00 00, so a BER parser finds no end-of-contents (03), "
-                 "while stripping the end-of-contents first gives a length overrun (02); our card answers 02"},
+         "note": "open question: length 09 covers the final 00 00. Stripping the end-of-contents first gives a "
+                 "length overrun (02). A BER parser finds no end-of-contents (03); processed sequentially as in "
+                 "malformed_ae_missing_eoc (TS 102 226 5.2.2), the 9-byte C-APDU (Lc 02 and 2 more bytes) runs "
+                 "first and is refused by the card (6700 on the telco-lab card; the SW is card-dependent), then 03"},
         r204(), card_close(),
     ], open_question=True))
     no_eoc = bytes([0xAE, 0x80]) + tlv(0x22, h(GET_STATUS_ISD))

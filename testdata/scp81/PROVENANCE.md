@@ -361,7 +361,7 @@ max_fragment_length, so MFL is covered by the G3 pcaps, not by the replay tools.
    end-of-contents: the complete command TLVs before it run, then `90 01 03` (G8 `malformed_ae_missing_eoc`:
    `AF 80 <GET STATUS R-APDU> 90 01 03 00 00`). A body that is no template: the first byte is an unknown tag,
    `AF 80 90 01 01 00 00`, indefinite because SGP.02 2.4.4.4 requires that form over HTTPS and the body has no
-   length form to mirror. Still open: `malformed_ae_length_into_eoc` (`22 09` swallowing the `00 00`).
+   length form to mirror. Still open: `malformed_ae_length_into_eoc` (`22 09` swallowing the `00 00`): three readings are accepted (02; 03; the 9-byte C-APDU run sequentially, its R-APDU, then 03).
 3. **Missing X-Admin-Protocol** in a RAS response: not stated; we close.
 4. **SGP.11 retry timer** `A5 03 00 00 10` is 1 second under the TS 102 223 semi-octet coding; probably 10 s was meant.
 5. **Spec errata seen** (not filed): TS 103 481 C.2.2.3 `AE 02` (should be `AE 80`); TS 103 481 C.2.2.2
