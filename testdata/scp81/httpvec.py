@@ -437,7 +437,7 @@ def g8():
                  "malformed_ae_missing_eoc (TS 102 226 5.2.2), the 9-byte C-APDU (Lc 02 and 2 more bytes) runs "
                  "first and is refused by the card (6700 on the telco-lab card; the SW is card-dependent), then 03"},
         r204(), card_close(),
-    ], open_question=True))
+    ], open_question=True, card_dependent_body=True))
     no_eoc = bytes([0xAE, 0x80]) + tlv(0x22, h(GET_STATUS_ISD))
     gs_rapdu = isd_response()[2:-2]                                  # 23 L <GET STATUS R-APDU>
     sc.append(scenario("malformed_ae_missing_eoc", "TS 102 226 5.2.1.0 table 5.2a + 5.2.2 (end-of-contents missing)", [

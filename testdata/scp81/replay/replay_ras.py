@@ -31,7 +31,7 @@ def main():
     ap.add_argument("--accept-timeout", type=float, default=60.0, help="wait for the card to connect (s)")
     ap.add_argument("--no-retry-window", type=float, default=3.0, help="tls_failure: seconds with no reconnect")
     ap.add_argument("--body", choices=["exact", "shape", "auto"], default="auto",
-                    help="card bodies: exact bytes, AF 80..00 00 shape only, or shape for card_dependent_body scenarios")
+                    help="card bodies: exact bytes; shape (AF 80..00 00, TLV tags in order, all but R-APDU contents exact); auto = shape for card_dependent_body scenarios")
     ap.add_argument("--quiet", action="store_true")
     ap.add_argument("--force", action="store_true",
                     help="serve a scenario marked tests=ras (a card cannot produce it) anyway, without checking requests")

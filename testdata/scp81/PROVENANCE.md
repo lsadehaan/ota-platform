@@ -98,7 +98,7 @@ Never hand-edit the JSON files: change the generator.
 
 `lab_config` {`host`, `agent_id`, `uri`, `isd_aid`} and `scenarios[]`. A scenario has `name`, `source`,
 `profile` (`gp_amdB`: Content-Length or chunked; `sgp02`: chunked required), optional flags
-(`card_dependent_body`: the card's R-APDU data is simulated, compare the shape only; `tests: "ras"`: a card
+(`card_dependent_body`: the card's R-APDU data is simulated; compare the shape: the TLV tags in order, every TLV but the R-APDU (23) exactly; `tests: "ras"`: a card
 cannot produce the card side (only `replay_client` plays it, against a RAS; `replay_ras` exits 2 unless `--force`);
 `receive_only`: the RAS bytes are a tolerated variant our RAS never sends, with `tolerance` `"required"` (HTTP or
 Amendment B rule: a card must accept it) or `"optional"` (only an SGP.02 example form, which conflicts with
@@ -341,7 +341,7 @@ without `00` (see G3); the RAS warns at start for identities it cannot receive a
 `--lab` fills in the lab identity/PSK from `g1_trigger.json`. The RAS checks the PSK identity in its PSK
 callback (unknown identity = handshake failure), uses a fresh TLS context per connection (no resumption),
 serves RAS steps byte-exact, checks card requests against `expect` (header names case-insensitive, any
-order; bodies exact, or AF-shape only with `--body shape` / `card_dependent_body`), and writes a JSON-lines
+order; bodies exact, or by shape with `--body shape` / `card_dependent_body`: TLV tags in order, all but the R-APDU contents exact), and writes a JSON-lines
 transcript. The client compares RAS responses semantically by default (status code, X-Admin headers,
 Content-Type, de-framed body) or byte-exact with `--exact`. Exit status: 0 pass, 1 fail, 2 not applicable
 (connection refusal cannot be replayed by a listening server). Python's `ssl` cannot request
