@@ -17,7 +17,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 
-	migrations "ota-platform/db/migrations"
+	"ota-platform/internal/migrate"
 )
 
 // EnvURL names the variable holding the test database URL.
@@ -98,18 +98,5 @@ func resetSchema(database *gorm.DB) error {
 			return err
 		}
 	}
-	files, err := migrations.UpFiles()
-	if err != nil {
-		return err
-	}
-	for _, name := range files {
-		sql, err := migrations.Files.ReadFile(name)
-		if err != nil {
-			return err
-		}
-		if err := database.Exec(string(sql)).Error; err != nil {
-			return fmt.Errorf("%s: %w", name, err)
-		}
-	}
-	return nil
+	return migrate.All(context.Background(), database, migrate.Env{})
 }

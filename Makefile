@@ -30,8 +30,10 @@ run-db-migrate:
 run-smsc:
 	go run ./cmd/mock-smsc
 
+# The schema has Go steps (card keys are encrypted with the key store master
+# key), so only cmd/db-migrate applies it.
 migrate-up:
-	migrate -path db/migrations -database "$$DATABASE_URL" up
+	go run ./cmd/db-migrate
 
 migrate-down:
 	migrate -path db/migrations -database "$$DATABASE_URL" down

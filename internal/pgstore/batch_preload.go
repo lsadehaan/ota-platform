@@ -19,12 +19,18 @@ type CardKeyCacheWriter interface {
 	PreloadCardKeys(keys map[string]*keystore.CardKeyMaterial)
 }
 
+// CardKeyLoader loads many cards' key material at once (keystore.Store).
+type CardKeyLoader interface {
+	LoadMany(ctx context.Context, cardIDs []string) (map[string]*keystore.CardKeyMaterial, error)
+}
+
 // BatchPreloader batch-loads card data from Postgres and populates
 // process-local caches before shard events are published to the executor.
 // This eliminates per-card Postgres queries during campaign execution.
 type BatchPreloader struct {
 	db           *gorm.DB
 	counterStore *CounterStore
+	keys         CardKeyLoader
 	cardKeyCache CardKeyCacheWriter
 	logger       *zap.Logger
 
@@ -39,10 +45,11 @@ type campaignCommandMeta struct {
 }
 
 // NewBatchPreloader creates a BatchPreloader that populates the given caches.
-func NewBatchPreloader(db *gorm.DB, counterStore *CounterStore, cardKeyCache CardKeyCacheWriter, logger *zap.Logger) *BatchPreloader {
+func NewBatchPreloader(db *gorm.DB, counterStore *CounterStore, keys CardKeyLoader, cardKeyCache CardKeyCacheWriter, logger *zap.Logger) *BatchPreloader {
 	return &BatchPreloader{
 		db:           db,
 		counterStore: counterStore,
+		keys:         keys,
 		cardKeyCache: cardKeyCache,
 		logger:       logger,
 		campaignMeta: make(map[string]*campaignCommandMeta),
@@ -88,61 +95,13 @@ func (p *BatchPreloader) PreloadShard(ctx context.Context, campaignID string, ca
 
 // preloadCardKeys batch-SELECTs card key material and populates the executor cache.
 func (p *BatchPreloader) preloadCardKeys(ctx context.Context, cardIDs []string) error {
-	uuids := make([]uuid.UUID, 0, len(cardIDs))
-	for _, id := range cardIDs {
-		u, err := uuid.Parse(id)
-		if err != nil {
-			continue
-		}
-		uuids = append(uuids, u)
+	keys, err := p.keys.LoadMany(ctx, cardIDs)
+	if err != nil {
+		return fmt.Errorf("batch load card keys: %w", err)
 	}
-	if len(uuids) == 0 {
-		return nil
-	}
-
-	type cardKeyRow struct {
-		ID        uuid.UUID `gorm:"column:id"`
-		EncKey    []byte    `gorm:"column:enc_key"`
-		AuthKey   []byte    `gorm:"column:auth_key"`
-		KEK       []byte    `gorm:"column:kek"`
-		ProfileID string    `gorm:"column:profile_id"`
-		MSISDN    string    `gorm:"column:msisdn"`
-	}
-
-	// Use array param instead of IN (1000 UUIDs) for fewer bind params.
-	uuidStrs := make([]string, len(uuids))
-	for i, u := range uuids {
-		uuidStrs[i] = u.String()
-	}
-	arrayLit := "{" + strings.Join(uuidStrs, ",") + "}"
-
-	var rows []cardKeyRow
-	if err := p.db.WithContext(ctx).
-		Table("cards").
-		Select("id, enc_key, auth_key, kek, profile_id, msisdn").
-		Where("id = ANY(?::uuid[])", arrayLit).
-		Find(&rows).Error; err != nil {
-		return fmt.Errorf("batch select card keys: %w", err)
-	}
-
-	keys := make(map[string]*keystore.CardKeyMaterial, len(rows))
-	for _, row := range rows {
-		if row.EncKey == nil && row.AuthKey == nil {
-			continue // skip cards without key material
-		}
-		keys[row.ID.String()] = &keystore.CardKeyMaterial{
-			EncKey:    row.EncKey,
-			AuthKey:   row.AuthKey,
-			KEK:       row.KEK,
-			ProfileID: row.ProfileID,
-			MSISDN:    row.MSISDN,
-		}
-	}
-
 	if len(keys) > 0 {
 		p.cardKeyCache.PreloadCardKeys(keys)
 	}
-
 	p.logger.Debug("preloaded card keys",
 		zap.Int("requested", len(cardIDs)),
 		zap.Int("loaded", len(keys)),

@@ -46,9 +46,6 @@ func BulkInsertCards(ctx context.Context, conn *sql.Conn, cards []Card) (*BulkIn
 			imsi TEXT,
 			msisdn TEXT,
 			profile_id UUID,
-			enc_key BYTEA,
-			auth_key BYTEA,
-			kek BYTEA,
 			status TEXT
 		)
 	`)
@@ -61,10 +58,10 @@ func BulkInsertCards(ctx context.Context, conn *sql.Conn, cards []Card) (*BulkIn
 		pgxConn := driverConn.(*stdlib.Conn).Conn()
 		_, copyErr := pgxConn.CopyFrom(ctx,
 			pgx.Identifier{"_card_import"},
-			[]string{"id", "iccid", "imsi", "msisdn", "profile_id", "enc_key", "auth_key", "kek", "status"},
+			[]string{"id", "iccid", "imsi", "msisdn", "profile_id", "status"},
 			pgx.CopyFromSlice(len(cards), func(i int) ([]any, error) {
 				c := cards[i]
-				return []any{c.ID, c.ICCID, c.IMSI, c.MSISDN, c.ProfileID, c.EncKey, c.AuthKey, c.KEK, c.Status}, nil
+				return []any{c.ID, c.ICCID, c.IMSI, c.MSISDN, c.ProfileID, c.Status}, nil
 			}),
 		)
 		return copyErr
@@ -77,8 +74,8 @@ func BulkInsertCards(ctx context.Context, conn *sql.Conn, cards []Card) (*BulkIn
 
 	// INSERT from temp to real table, skipping conflicts.
 	rows, err := conn.QueryContext(ctx, `
-		INSERT INTO cards (id, iccid, imsi, msisdn, profile_id, enc_key, auth_key, kek, status, created_at)
-		SELECT id, iccid, imsi, msisdn, profile_id, enc_key, auth_key, kek, status, now()
+		INSERT INTO cards (id, iccid, imsi, msisdn, profile_id, status, created_at)
+		SELECT id, iccid, imsi, msisdn, profile_id, status, now()
 		FROM _card_import
 		ON CONFLICT DO NOTHING
 		RETURNING id

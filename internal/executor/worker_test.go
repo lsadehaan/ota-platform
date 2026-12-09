@@ -120,7 +120,7 @@ type fakeKeys struct{}
 func (fakeKeys) GetKeys(_ context.Context, cardID string) (*keystore.CardKeyMaterial, error) {
 	// Placeholder test keys (not any real card's).
 	k, _ := hex.DecodeString("000102030405060708090a0b0c0d0e0f")
-	return &keystore.CardKeyMaterial{EncKey: k, AuthKey: k, ProfileID: "p1", MSISDN: "msisdn-" + cardID}, nil
+	return &keystore.CardKeyMaterial{Keysets: map[byte]*keystore.SCP80Keyset{1: {KIc: k, KID: k}, 3: {KIc: k, KID: k}}, ProfileID: "p1", MSISDN: "msisdn-" + cardID}, nil
 }
 
 type captured struct {
@@ -332,6 +332,24 @@ func TestPoRDecodedAndLinked(t *testing.T) {
 	last := h.states.rows[len(h.states.rows)-1]
 	if last.Status != "completed" || last.PoR == nil || last.PoR.LastSW != "9000" {
 		t.Fatalf("final state row: %+v", last)
+	}
+}
+
+// A report with no user data (PoR by SMS-SUBMIT, or none) is not a
+// response packet: the card keeps waiting and completes on the real PoR.
+func TestEmptyReportPayloadIgnored(t *testing.T) {
+	h := newHarness(t, 1, "camp")
+	h.activate("camp", "card1", 0)
+	mt := h.state("camp", "card1").LastMsgID
+	h.handle(pipeline.CardEvent{Type: "card.mo_received", CampaignID: "camp", CardID: "card1", MsgID: mt,
+		PayloadHex: "", Transport: "deliver_report"})
+	if st := h.state("camp", "card1"); st.Status == "failed" || st.Status == "completed" {
+		t.Fatalf("state after an empty report: %s", st.Status)
+	}
+	h.handle(pipeline.CardEvent{Type: "card.mo_received", CampaignID: "camp", CardID: "card1", MsgID: mt,
+		PayloadHex: porUD(0x00, "019000"), Transport: "mo_sms"})
+	if st := h.state("camp", "card1"); st.Status != "completed" {
+		t.Fatalf("state %s", st.Status)
 	}
 }
 

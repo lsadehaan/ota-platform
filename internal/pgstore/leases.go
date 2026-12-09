@@ -36,8 +36,8 @@ const holderActiveSQL = `EXISTS (
 	SELECT 1 FROM campaigns c
 	JOIN campaign_card_latest l ON l.campaign_id = c.id AND l.card_id = card_leases.card_id
 	WHERE c.id = card_leases.campaign_id
-	  AND ((c.status = 'running' AND l.status IN ('pending', 'awaiting_dlr', 'awaiting_mo'))
-	    OR (c.status = 'paused' AND l.status IN ('awaiting_dlr', 'awaiting_mo'))))`
+	  AND ((c.status = 'running' AND l.status IN ('pending', 'awaiting_dlr', 'awaiting_mo', 'awaiting_session', 'in_session'))
+	    OR (c.status = 'paused' AND l.status IN ('awaiting_dlr', 'awaiting_mo', 'awaiting_session', 'in_session'))))`
 
 // Acquire makes campaignID the owner of the card when the card is free,
 // already owned by campaignID, or owned by a stale lease, and no running
@@ -164,7 +164,7 @@ func (s *LeaseStore) Overdue(ctx context.Context, timeout time.Duration) ([]exec
 		       COALESCE(l.last_msg_id::text, '') AS msg_id, l.status AS status
 		FROM campaign_card_latest l
 		WHERE l.campaign_id IN (SELECT id FROM campaigns WHERE status IN ('running', 'paused'))
-		  AND l.status IN ('awaiting_dlr', 'awaiting_mo')
+		  AND l.status IN ('awaiting_dlr', 'awaiting_mo', 'awaiting_session', 'in_session')
 		  AND l.updated_at < ?`, time.Now().Add(-timeout)).Scan(&rows).Error
 	if err != nil {
 		return nil, fmt.Errorf("overdue cards: %w", err)

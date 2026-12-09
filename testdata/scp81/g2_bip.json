@@ -1,0 +1,171 @@
+{
+ "group": "G2",
+ "title": "BIP proactive commands and events",
+ "generator": "testdata/scp81/gen_vectors.py",
+ "schema_version": 1,
+ "sources": [
+  "3GPP TS 31.124 V19.0.0 27.22.4.27-30, 27.22.7.10-11",
+  "ETSI TS 102 223 V17.0.0 6.6.27, 8.52, 8.55, 8.59",
+  "SGP.11 v4.2.2 Annex F (BIP exchanges)"
+ ],
+ "derived": [
+  {
+   "name": "lab_open_channel",
+   "source": "ETSI TS 102 223 6.6.27.4 (default bearer) from G1 lab_trigger tag 84",
+   "bytes": "D01C810301400182028182350103390205783C030220FB3E05217F000A3D",
+   "len": 30,
+   "fields": {
+    "command_qualifier": "01 (immediate link establishment)",
+    "alpha_identifier": "absent",
+    "bearer_description": "35 01 03",
+    "buffer_size": 1400,
+    "transport": "3C 03 02 20 FB (TCP, UICC client, remote, port 8443)",
+    "data_destination_address": "3E 05 21 7F 00 0A 3D (127.0.10.61)"
+   },
+   "must_match": [
+    "bearer_description",
+    "buffer_size",
+    "transport",
+    "data_destination_address"
+   ],
+   "note": "Comprehension TLVs copied in trigger order from tag 84 (Amendment B 3.7.2). Qualifier 01 is our choice; TS 31.124 seq 3.1 uses 03."
+  },
+  {
+   "name": "lab_terminal_response_open_channel",
+   "source": "TS 102 223 6.8 / TS 31.124 TR 3.1.1A shape, lab values",
+   "bytes": "8103014001820282818301003802810035010339020578"
+  },
+  {
+   "name": "sgp11_open_channel_expected",
+   "source": "SGP.11 v4.2.2 OPEN_SCP81_SESSION step: bearer, buffer, NAN, port, IP checked",
+   "bytes": "D02E81030140018202818235070200000300000239020578470A0947534D4165554943433C03021F413E05217F000001",
+   "len": 48,
+   "must_match": [
+    "bearer_description",
+    "buffer_size",
+    "network_access_name",
+    "transport",
+    "data_destination_address"
+   ],
+   "note": "TS 102 223 6.6.27.2 (packet data bearer) ordering; qualifier and command number are not checked by SGP.11"
+  }
+ ],
+ "templates": {
+  "send_data_immediate": "D0 {L} 81 03 {n} 43 01 82 02 81 21 B6 {L} <data>",
+  "send_data_store": "D0 {L} 81 03 {n} 43 00 82 02 81 21 B6 {L} <data>",
+  "receive_data": "D0 0C 81 03 {n} 42 00 82 02 81 21 B7 01 {len<=255}",
+  "close_channel": "D0 09 81 03 {n} 41 00 82 02 81 21",
+  "event_data_available": "D6 0E 99 01 09 82 02 82 81 B8 02 81 00 B7 01 {avail, FF if >255}",
+  "event_channel_status_link_dropped": "D6 0B 99 01 0A 82 02 82 81 B8 02 01 05",
+  "note": "Channel 1 (device 21, channel status 81 00 = channel 1 link established). The proactive command BER length is at most 2 bytes (<=255), so one SEND DATA carries at most ~240 bytes of channel data."
+ },
+ "sgp11_annex_f_flow": [
+  "ENVELOPE SMS-PP (G1 lab_trigger) -> 91xx",
+  "FETCH -> OPEN CHANNEL (lab_open_channel)",
+  "TERMINAL RESPONSE (lab_terminal_response_open_channel)",
+  "SEND DATA store/immediate (TLS records, ClientHello first; G3)",
+  "ENVELOPE Data available",
+  "RECEIVE DATA ... until all received",
+  "repeat per HTTP exchange (G4)",
+  "CLOSE CHANNEL after the final response (Amendment B 3.3.3)"
+ ],
+ "vectors": [
+  {
+   "name": "open_channel_3_1_1",
+   "source": "3GPP TS 31.124 V19.0.0 27.22.4.27.3.2.4.2 expected sequence 3.1 (default bearer, null alpha)",
+   "bytes": "D01E8103014003820281828500350103390205783C0302AD9C3E052101010101",
+   "len": 32
+  },
+  {
+   "name": "terminal_response_open_channel_3_1_1A",
+   "source": "3GPP TS 31.124 V19.0.0 27.22.4.27.3.2.4.2 TR 3.1.1A",
+   "bytes": "8103014003820282818301003802810035010339020578",
+   "len": 23
+  },
+  {
+   "name": "terminal_response_open_channel_3_1_1B",
+   "source": "3GPP TS 31.124 V19.0.0 27.22.4.27.3.2.4.2 TR 3.1.1B (terminal reports GPRS bearer)",
+   "bytes": "81030140038202828183010038028100350702030403041F0239020578",
+   "len": 29
+  },
+  {
+   "name": "send_data_immediate_1_1_1",
+   "source": "3GPP TS 31.124 V19.0.0 27.22.4.29.1.4.2 sequence 1.1 (SEND DATA 1.1.1, send immediately)",
+   "bytes": "D013810301430182028121B6080001020304050607",
+   "len": 21
+  },
+  {
+   "name": "terminal_response_send_data_1_1_1",
+   "source": "3GPP TS 31.124 V19.0.0 27.22.4.29.1.4.2 sequence 1.1 (TR SEND DATA 1.1.1)",
+   "bytes": "810301430182028281830100B701FF",
+   "len": 15
+  },
+  {
+   "name": "send_data_store_1_2_1",
+   "source": "3GPP TS 31.124 V19.0.0 27.22.4.30.1.4.2 sequence 1.2 (SEND DATA 1.2.1, store mode)",
+   "bytes": "D081D4810301430082028121B681C8000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F202122232425262728292A2B2C2D2E2F303132333435363738393A3B3C3D3E3F404142434445464748494A4B4C4D4E4F505152535455565758595A5B5C5D5E5F606162636465666768696A6B6C6D6E6F707172737475767778797A7B7C7D7E7F808182838485868788898A8B8C8D8E8F909192939495969798999A9B9C9D9E9FA0A1A2A3A4A5A6A7A8A9AAABACADAEAFB0B1B2B3B4B5B6B7B8B9BABBBCBDBEBFC0C1C2C3C4C5C6C7",
+   "len": 215
+  },
+  {
+   "name": "terminal_response_send_data_1_2_1",
+   "source": "3GPP TS 31.124 V19.0.0 27.22.4.30.1.4.2 sequence 1.2 (TR SEND DATA 1.2.1)",
+   "bytes": "810301430082028281830100B701FF",
+   "len": 15
+  },
+  {
+   "name": "send_data_store_1_2_2",
+   "source": "3GPP TS 31.124 V19.0.0 27.22.4.30.1.4.2 sequence 1.2 (SEND DATA 1.2.2, store mode)",
+   "bytes": "D081D4810301430082028121B681C8C8C9CACBCCCDCECFD0D1D2D3D4D5D6D7D8D9DADBDCDDDEDFE0E1E2E3E4E5E6E7E8E9EAEBECEDEEEFF0F1F2F3F4F5F6F7F8F9FAFBFCFDFEFF000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F202122232425262728292A2B2C2D2E2F303132333435363738393A3B3C3D3E3F404142434445464748494A4B4C4D4E4F505152535455565758595A5B5C5D5E5F606162636465666768696A6B6C6D6E6F707172737475767778797A7B7C7D7E7F808182838485868788898A8B8C8D8E8F",
+   "len": 215
+  },
+  {
+   "name": "event_data_available_1_1_1_rx",
+   "source": "3GPP TS 31.124 V19.0.0 27.22.4.29.1.4.2 sequence 1.1 (ENVELOPE Data available, >255 bytes)",
+   "bytes": "D60E99010982028281B8028100B701FF",
+   "len": 16
+  },
+  {
+   "name": "event_data_available_27_22_7_10_1_1",
+   "source": "3GPP TS 31.124 V19.0.0 27.22.7.10.4.2 sequence 1.1 (ENVELOPE Data available, 8 bytes)",
+   "bytes": "D60E99010982028281B8028100B70108",
+   "len": 16
+  },
+  {
+   "name": "receive_data_1_1_1",
+   "source": "3GPP TS 31.124 V19.0.0 27.22.4.29.1.4.2 sequence 1.1 (RECEIVE DATA 1.1.1, 200 bytes)",
+   "bytes": "D00C810301420082028121B701C8",
+   "len": 14
+  },
+  {
+   "name": "terminal_response_receive_data_1_1_1",
+   "source": "3GPP TS 31.124 V19.0.0 27.22.4.29.1.4.2 sequence 1.1 (TR RECEIVE DATA 1.1.1)",
+   "bytes": "810301420082028281830100B681C8000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F202122232425262728292A2B2C2D2E2F303132333435363738393A3B3C3D3E3F404142434445464748494A4B4C4D4E4F505152535455565758595A5B5C5D5E5F606162636465666768696A6B6C6D6E6F707172737475767778797A7B7C7D7E7F808182838485868788898A8B8C8D8E8F909192939495969798999A9B9C9D9E9FA0A1A2A3A4A5A6A7A8A9AAABACADAEAFB0B1B2B3B4B5B6B7B8B9BABBBCBDBEBFC0C1C2C3C4C5C6C7B701FF",
+   "len": 218
+  },
+  {
+   "name": "terminal_response_receive_data_1_1_5",
+   "source": "3GPP TS 31.124 V19.0.0 27.22.4.29.1.4.2 sequence 1.1 (TR RECEIVE DATA 1.1.5, last chunk; XX=01)",
+   "bytes": "810301420082028281830100B681C8202122232425262728292A2B2C2D2E2F303132333435363738393A3B3C3D3E3F404142434445464748494A4B4C4D4E4F505152535455565758595A5B5C5D5E5F606162636465666768696A6B6C6D6E6F707172737475767778797A7B7C7D7E7F808182838485868788898A8B8C8D8E8F909192939495969798999A9B9C9D9E9FA0A1A2A3A4A5A6A7A8A9AAABACADAEAFB0B1B2B3B4B5B6B7B8B9BABBBCBDBEBFC0C1C2C3C4C5C6C7C8C9CACBCCCDCECFD0D1D2D3D4D5D6D7D8D9DADBDCDDDEDFE0E1E2E3E4E5E6E7B70100",
+   "len": 218,
+   "note": "command number XX resolved to 01"
+  },
+  {
+   "name": "close_channel_1_1_1",
+   "source": "3GPP TS 31.124 V19.0.0 27.22.4.28.1.4.2 sequence 1.1 (CLOSE CHANNEL 1.1.1)",
+   "bytes": "D009810301410082028121",
+   "len": 11
+  },
+  {
+   "name": "terminal_response_close_channel_1_1_1",
+   "source": "3GPP TS 31.124 V19.0.0 27.22.4.28.1.4.2 sequence 1.1 (TR CLOSE CHANNEL 1.1.1)",
+   "bytes": "810301410082028281830100",
+   "len": 12
+  },
+  {
+   "name": "event_channel_status_link_dropped",
+   "source": "3GPP TS 31.124 V19.0.0 27.22.7.11.4.2 sequence 1.1 (ENVELOPE Channel status, link dropped)",
+   "bytes": "D60B99010A82028281B8020105",
+   "len": 13
+  }
+ ]
+}

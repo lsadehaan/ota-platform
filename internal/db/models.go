@@ -42,16 +42,14 @@ type Application struct {
 	Profile           Profile   `gorm:"foreignKey:ProfileID" json:"profile,omitempty"`
 }
 
-// Card represents a SIM card with its identity, keys, and profile association.
+// Card represents a SIM card with its identity and profile association. Its
+// keys are in the key store (card_keys, internal/keystore).
 type Card struct {
 	ID        uuid.UUID `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
 	ICCID     string    `gorm:"column:iccid;uniqueIndex;not null" json:"iccid"`
 	IMSI      string    `gorm:"index;not null" json:"imsi"` // not unique: several cards may share an IMSI
 	MSISDN    string    `gorm:"uniqueIndex;not null" json:"msisdn"`
 	ProfileID uuid.UUID `gorm:"type:uuid;not null;index" json:"profile_id"`
-	EncKey    []byte    `gorm:"type:bytea;not null" json:"-"`
-	AuthKey   []byte    `gorm:"type:bytea;not null" json:"-"`
-	KEK       []byte    `gorm:"type:bytea" json:"-"`
 	Status    string    `gorm:"not null;default:'active'" json:"status"`
 	CreatedAt time.Time `json:"created_at"`
 	Profile   Profile   `gorm:"foreignKey:ProfileID" json:"profile,omitempty"`

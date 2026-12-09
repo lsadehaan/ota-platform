@@ -1,6 +1,8 @@
 package controlplane
 
 import (
+	"ota-platform/internal/scp81"
+
 	"errors"
 	"net/http"
 
@@ -14,7 +16,16 @@ func (a *API) listFiles(c *gin.Context) {
 }
 
 func (a *API) listTemplates(c *gin.Context) {
-	single(c, http.StatusOK, rfm.Templates())
+	out := []any{}
+	for _, t := range rfm.Templates() {
+		out = append(out, t)
+	}
+	if a.scp81 != nil {
+		for _, t := range scp81.Templates() {
+			out = append(out, t)
+		}
+	}
+	single(c, http.StatusOK, out)
 }
 
 type templateBuildView struct {

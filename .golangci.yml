@@ -3,6 +3,7 @@ version: "2"
 run:
   build-tags:
     - e2e
+    - scp81interop
 
 linters:
   default: standard

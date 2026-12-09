@@ -1,0 +1,931 @@
+{
+ "group": "G8",
+ "title": "Negative cases",
+ "generator": "testdata/scp81/gen_vectors.py",
+ "schema_version": 1,
+ "sources": [
+  "GP Amendment B v1.1.1 3.4.2, 3.5",
+  "ETSI TS 102 226 V17.0.0 5.2",
+  "SGP.11 v4.2.2 Annex H",
+  "SGP.02 v4.2 2.4.4.1",
+  "RFC 4279, RFC 5246"
+ ],
+ "lab_config": {
+  "host": "ras.lab",
+  "agent_id": "//se-id/eid/89999010000000000000000000000999;//aa-id/aid/A000000151/000000",
+  "uri": "/scp81/admin",
+  "isd_aid": "A000000151000000"
+ },
+ "scenarios": [
+  {
+   "name": "inconsistent_content_type",
+   "source": "GP Amendment B v1.1.1 3.4.2 (Content-Type inconsistent with X-Admin-Protocol: close)",
+   "profile": "gp_amdB",
+   "steps": [
+    {
+     "from": "card",
+     "kind": "request",
+     "canonical": "504F5354202F73637038312F61646D696E20485454502F312E310D0A486F73743A207261732E6C61620D0A582D41646D696E2D50726F746F636F6C3A20676C6F62616C706C6174666F726D2D72656D6F74652D61646D696E2F312E300D0A582D41646D696E2D46726F6D3A202F2F73652D69642F6569642F38393939393031303030303030303030303030303030303030303030303939393B2F2F61612D69642F6169642F413030303030303135312F3030303030300D0A0D0A",
+     "canonical_text": "POST /scp81/admin HTTP/1.1\r\nHost: ras.lab\r\nX-Admin-Protocol: globalplatform-remote-admin/1.0\r\nX-Admin-From: //se-id/eid/89999010000000000000000000000999;//aa-id/aid/A000000151/000000\r\n\r\n",
+     "expect": {
+      "method": "POST",
+      "uri": "/scp81/admin",
+      "headers": {
+       "host": "ras.lab",
+       "x-admin-protocol": "globalplatform-remote-admin/1.0",
+       "x-admin-from": "//se-id/eid/89999010000000000000000000000999;//aa-id/aid/A000000151/000000"
+      },
+      "forbidden_headers": [
+       "content-type",
+       "content-length",
+       "transfer-encoding",
+       "x-admin-script-status",
+       "x-admin-resume"
+      ],
+      "body": "",
+      "body_framing": "none"
+     }
+    },
+    {
+     "from": "ras",
+     "kind": "response",
+     "bytes": "485454502F312E3120323030204F4B0D0A582D41646D696E2D50726F746F636F6C3A20676C6F62616C706C6174666F726D2D72656D6F74652D61646D696E2F312E300D0A582D41646D696E2D4E6578742D5552493A202F73637038312F61646D696E3F636D643D320D0A436F6E74656E742D547970653A20746578742F68746D6C0D0A5472616E736665722D456E636F64696E673A206368756E6B65640D0A0D0A650D0AAE80220880F28000024F000000000D0A300D0A0D0A",
+     "text": "HTTP/1.1 200 OK\r\nX-Admin-Protocol: globalplatform-remote-admin/1.0\r\nX-Admin-Next-URI: /scp81/admin?cmd=2\r\nContent-Type: text/html\r\nTransfer-Encoding: chunked\r\n\r\n",
+     "body": "AE80220880F28000024F00000000",
+     "body_framing": "chunked"
+    },
+    {
+     "from": "card",
+     "kind": "close",
+     "note": "card closes the session without executing the body or posting again"
+    }
+   ]
+  },
+  {
+   "name": "missing_x_admin_protocol",
+   "source": "GP Amendment B v1.1.1 3.4.2 (X-Admin-Protocol is mandatory in every response)",
+   "profile": "gp_amdB",
+   "open_question": true,
+   "steps": [
+    {
+     "from": "card",
+     "kind": "request",
+     "canonical": "504F5354202F73637038312F61646D696E20485454502F312E310D0A486F73743A207261732E6C61620D0A582D41646D696E2D50726F746F636F6C3A20676C6F62616C706C6174666F726D2D72656D6F74652D61646D696E2F312E300D0A582D41646D696E2D46726F6D3A202F2F73652D69642F6569642F38393939393031303030303030303030303030303030303030303030303939393B2F2F61612D69642F6169642F413030303030303135312F3030303030300D0A0D0A",
+     "canonical_text": "POST /scp81/admin HTTP/1.1\r\nHost: ras.lab\r\nX-Admin-Protocol: globalplatform-remote-admin/1.0\r\nX-Admin-From: //se-id/eid/89999010000000000000000000000999;//aa-id/aid/A000000151/000000\r\n\r\n",
+     "expect": {
+      "method": "POST",
+      "uri": "/scp81/admin",
+      "headers": {
+       "host": "ras.lab",
+       "x-admin-protocol": "globalplatform-remote-admin/1.0",
+       "x-admin-from": "//se-id/eid/89999010000000000000000000000999;//aa-id/aid/A000000151/000000"
+      },
+      "forbidden_headers": [
+       "content-type",
+       "content-length",
+       "transfer-encoding",
+       "x-admin-script-status",
+       "x-admin-resume"
+      ],
+      "body": "",
+      "body_framing": "none"
+     }
+    },
+    {
+     "from": "ras",
+     "kind": "response",
+     "bytes": "485454502F312E3120323030204F4B0D0A582D41646D696E2D4E6578742D5552493A202F73637038312F61646D696E3F636D643D320D0A436F6E74656E742D547970653A206170706C69636174696F6E2F766E642E676C6F62616C706C6174666F726D2E636172642D636F6E74656E742D6D67743B76657273696F6E3D312E300D0A5472616E736665722D456E636F64696E673A206368756E6B65640D0A0D0A650D0AAE80220880F28000024F000000000D0A300D0A0D0A",
+     "text": "HTTP/1.1 200 OK\r\nX-Admin-Next-URI: /scp81/admin?cmd=2\r\nContent-Type: application/vnd.globalplatform.card-content-mgt;version=1.0\r\nTransfer-Encoding: chunked\r\n\r\n",
+     "body": "AE80220880F28000024F00000000",
+     "body_framing": "chunked"
+    },
+    {
+     "from": "card",
+     "kind": "close",
+     "note": "our reading: a response without X-Admin-Protocol is not an admin response; close"
+    }
+   ]
+  },
+  {
+   "name": "http_400_mid_session",
+   "source": "GP Amendment B v1.1.1 3.4.2 (error status: the SD closes the administration session)",
+   "profile": "gp_amdB",
+   "card_dependent_body": true,
+   "steps": [
+    {
+     "from": "card",
+     "kind": "request",
+     "canonical": "504F5354202F73637038312F61646D696E20485454502F312E310D0A486F73743A207261732E6C61620D0A582D41646D696E2D50726F746F636F6C3A20676C6F62616C706C6174666F726D2D72656D6F74652D61646D696E2F312E300D0A582D41646D696E2D46726F6D3A202F2F73652D69642F6569642F38393939393031303030303030303030303030303030303030303030303939393B2F2F61612D69642F6169642F413030303030303135312F3030303030300D0A0D0A",
+     "canonical_text": "POST /scp81/admin HTTP/1.1\r\nHost: ras.lab\r\nX-Admin-Protocol: globalplatform-remote-admin/1.0\r\nX-Admin-From: //se-id/eid/89999010000000000000000000000999;//aa-id/aid/A000000151/000000\r\n\r\n",
+     "expect": {
+      "method": "POST",
+      "uri": "/scp81/admin",
+      "headers": {
+       "host": "ras.lab",
+       "x-admin-protocol": "globalplatform-remote-admin/1.0",
+       "x-admin-from": "//se-id/eid/89999010000000000000000000000999;//aa-id/aid/A000000151/000000"
+      },
+      "forbidden_headers": [
+       "content-type",
+       "content-length",
+       "transfer-encoding",
+       "x-admin-script-status",
+       "x-admin-resume"
+      ],
+      "body": "",
+      "body_framing": "none"
+     }
+    },
+    {
+     "from": "ras",
+     "kind": "response",
+     "bytes": "485454502F312E3120323030204F4B0D0A582D41646D696E2D50726F746F636F6C3A20676C6F62616C706C6174666F726D2D72656D6F74652D61646D696E2F312E300D0A582D41646D696E2D4E6578742D5552493A202F73637038312F61646D696E3F636D643D320D0A436F6E74656E742D547970653A206170706C69636174696F6E2F766E642E676C6F62616C706C6174666F726D2E636172642D636F6E74656E742D6D67743B76657273696F6E3D312E300D0A5472616E736665722D456E636F64696E673A206368756E6B65640D0A0D0A650D0AAE80220880F28000024F000000000D0A300D0A0D0A",
+     "text": "HTTP/1.1 200 OK\r\nX-Admin-Protocol: globalplatform-remote-admin/1.0\r\nX-Admin-Next-URI: /scp81/admin?cmd=2\r\nContent-Type: application/vnd.globalplatform.card-content-mgt;version=1.0\r\nTransfer-Encoding: chunked\r\n\r\n",
+     "body": "AE80220880F28000024F00000000",
+     "body_framing": "chunked"
+    },
+    {
+     "from": "card",
+     "kind": "request",
+     "canonical": "504F5354202F73637038312F61646D696E3F636D643D3220485454502F312E310D0A486F73743A207261732E6C61620D0A582D41646D696E2D50726F746F636F6C3A20676C6F62616C706C6174666F726D2D72656D6F74652D61646D696E2F312E300D0A582D41646D696E2D46726F6D3A202F2F73652D69642F6569642F38393939393031303030303030303030303030303030303030303030303939393B2F2F61612D69642F6169642F413030303030303135312F3030303030300D0A436F6E74656E742D547970653A206170706C69636174696F6E2F766E642E676C6F62616C706C6174666F726D2E636172642D636F6E74656E742D6D67742D726573706F6E73653B76657273696F6E3D312E300D0A5472616E736665722D456E636F64696E673A206368756E6B65640D0A582D41646D696E2D5363726970742D5374617475733A206F6B0D0A0D0A31330D0AAF80230D08A0000001510000000F9E900000000D0A300D0A0D0A",
+     "canonical_text": "POST /scp81/admin?cmd=2 HTTP/1.1\r\nHost: ras.lab\r\nX-Admin-Protocol: globalplatform-remote-admin/1.0\r\nX-Admin-From: //se-id/eid/89999010000000000000000000000999;//aa-id/aid/A000000151/000000\r\nContent-Type: application/vnd.globalplatform.card-content-mgt-response;version=1.0\r\nTransfer-Encoding: chunked\r\nX-Admin-Script-Status: ok\r\n\r\n<body>",
+     "expect": {
+      "method": "POST",
+      "uri": "/scp81/admin?cmd=2",
+      "headers": {
+       "host": "ras.lab",
+       "x-admin-protocol": "globalplatform-remote-admin/1.0",
+       "x-admin-from": "//se-id/eid/89999010000000000000000000000999;//aa-id/aid/A000000151/000000",
+       "content-type": "application/vnd.globalplatform.card-content-mgt-response;version=1.0",
+       "x-admin-script-status": "ok"
+      },
+      "forbidden_headers": [
+       "x-admin-resume"
+      ],
+      "body": "AF80230D08A0000001510000000F9E90000000",
+      "body_framing": "chunked"
+     }
+    },
+    {
+     "from": "ras",
+     "kind": "response",
+     "bytes": "485454502F312E31203430302042616420526571756573740D0A582D41646D696E2D50726F746F636F6C3A20676C6F62616C706C6174666F726D2D72656D6F74652D61646D696E2F312E300D0A436F6E74656E742D4C656E6774683A20300D0A0D0A",
+     "text": "HTTP/1.1 400 Bad Request\r\nX-Admin-Protocol: globalplatform-remote-admin/1.0\r\nContent-Length: 0\r\n\r\n",
+     "body": "",
+     "body_framing": "none"
+    },
+    {
+     "from": "card",
+     "kind": "close",
+     "note": "no retry and no resume: an HTTP error is not a communication breakdown"
+    }
+   ]
+  },
+  {
+   "name": "http_404_mid_session",
+   "source": "GP Amendment B v1.1.1 3.4.2 (error status: the SD closes the administration session)",
+   "profile": "gp_amdB",
+   "card_dependent_body": true,
+   "steps": [
+    {
+     "from": "card",
+     "kind": "request",
+     "canonical": "504F5354202F73637038312F61646D696E20485454502F312E310D0A486F73743A207261732E6C61620D0A582D41646D696E2D50726F746F636F6C3A20676C6F62616C706C6174666F726D2D72656D6F74652D61646D696E2F312E300D0A582D41646D696E2D46726F6D3A202F2F73652D69642F6569642F38393939393031303030303030303030303030303030303030303030303939393B2F2F61612D69642F6169642F413030303030303135312F3030303030300D0A0D0A",
+     "canonical_text": "POST /scp81/admin HTTP/1.1\r\nHost: ras.lab\r\nX-Admin-Protocol: globalplatform-remote-admin/1.0\r\nX-Admin-From: //se-id/eid/89999010000000000000000000000999;//aa-id/aid/A000000151/000000\r\n\r\n",
+     "expect": {
+      "method": "POST",
+      "uri": "/scp81/admin",
+      "headers": {
+       "host": "ras.lab",
+       "x-admin-protocol": "globalplatform-remote-admin/1.0",
+       "x-admin-from": "//se-id/eid/89999010000000000000000000000999;//aa-id/aid/A000000151/000000"
+      },
+      "forbidden_headers": [
+       "content-type",
+       "content-length",
+       "transfer-encoding",
+       "x-admin-script-status",
+       "x-admin-resume"
+      ],
+      "body": "",
+      "body_framing": "none"
+     }
+    },
+    {
+     "from": "ras",
+     "kind": "response",
+     "bytes": "485454502F312E3120323030204F4B0D0A582D41646D696E2D50726F746F636F6C3A20676C6F62616C706C6174666F726D2D72656D6F74652D61646D696E2F312E300D0A582D41646D696E2D4E6578742D5552493A202F73637038312F61646D696E3F636D643D320D0A436F6E74656E742D547970653A206170706C69636174696F6E2F766E642E676C6F62616C706C6174666F726D2E636172642D636F6E74656E742D6D67743B76657273696F6E3D312E300D0A5472616E736665722D456E636F64696E673A206368756E6B65640D0A0D0A650D0AAE80220880F28000024F000000000D0A300D0A0D0A",
+     "text": "HTTP/1.1 200 OK\r\nX-Admin-Protocol: globalplatform-remote-admin/1.0\r\nX-Admin-Next-URI: /scp81/admin?cmd=2\r\nContent-Type: application/vnd.globalplatform.card-content-mgt;version=1.0\r\nTransfer-Encoding: chunked\r\n\r\n",
+     "body": "AE80220880F28000024F00000000",
+     "body_framing": "chunked"
+    },
+    {
+     "from": "card",
+     "kind": "request",
+     "canonical": "504F5354202F73637038312F61646D696E3F636D643D3220485454502F312E310D0A486F73743A207261732E6C61620D0A582D41646D696E2D50726F746F636F6C3A20676C6F62616C706C6174666F726D2D72656D6F74652D61646D696E2F312E300D0A582D41646D696E2D46726F6D3A202F2F73652D69642F6569642F38393939393031303030303030303030303030303030303030303030303939393B2F2F61612D69642F6169642F413030303030303135312F3030303030300D0A436F6E74656E742D547970653A206170706C69636174696F6E2F766E642E676C6F62616C706C6174666F726D2E636172642D636F6E74656E742D6D67742D726573706F6E73653B76657273696F6E3D312E300D0A5472616E736665722D456E636F64696E673A206368756E6B65640D0A582D41646D696E2D5363726970742D5374617475733A206F6B0D0A0D0A31330D0AAF80230D08A0000001510000000F9E900000000D0A300D0A0D0A",
+     "canonical_text": "POST /scp81/admin?cmd=2 HTTP/1.1\r\nHost: ras.lab\r\nX-Admin-Protocol: globalplatform-remote-admin/1.0\r\nX-Admin-From: //se-id/eid/89999010000000000000000000000999;//aa-id/aid/A000000151/000000\r\nContent-Type: application/vnd.globalplatform.card-content-mgt-response;version=1.0\r\nTransfer-Encoding: chunked\r\nX-Admin-Script-Status: ok\r\n\r\n<body>",
+     "expect": {
+      "method": "POST",
+      "uri": "/scp81/admin?cmd=2",
+      "headers": {
+       "host": "ras.lab",
+       "x-admin-protocol": "globalplatform-remote-admin/1.0",
+       "x-admin-from": "//se-id/eid/89999010000000000000000000000999;//aa-id/aid/A000000151/000000",
+       "content-type": "application/vnd.globalplatform.card-content-mgt-response;version=1.0",
+       "x-admin-script-status": "ok"
+      },
+      "forbidden_headers": [
+       "x-admin-resume"
+      ],
+      "body": "AF80230D08A0000001510000000F9E90000000",
+      "body_framing": "chunked"
+     }
+    },
+    {
+     "from": "ras",
+     "kind": "response",
+     "bytes": "485454502F312E3120343034204E6F7420466F756E640D0A582D41646D696E2D50726F746F636F6C3A20676C6F62616C706C6174666F726D2D72656D6F74652D61646D696E2F312E300D0A436F6E74656E742D4C656E6774683A20300D0A0D0A",
+     "text": "HTTP/1.1 404 Not Found\r\nX-Admin-Protocol: globalplatform-remote-admin/1.0\r\nContent-Length: 0\r\n\r\n",
+     "body": "",
+     "body_framing": "none"
+    },
+    {
+     "from": "card",
+     "kind": "close",
+     "note": "no retry and no resume: an HTTP error is not a communication breakdown"
+    }
+   ]
+  },
+  {
+   "name": "http_500_mid_session",
+   "source": "GP Amendment B v1.1.1 3.4.2 (error status: the SD closes the administration session)",
+   "profile": "gp_amdB",
+   "card_dependent_body": true,
+   "steps": [
+    {
+     "from": "card",
+     "kind": "request",
+     "canonical": "504F5354202F73637038312F61646D696E20485454502F312E310D0A486F73743A207261732E6C61620D0A582D41646D696E2D50726F746F636F6C3A20676C6F62616C706C6174666F726D2D72656D6F74652D61646D696E2F312E300D0A582D41646D696E2D46726F6D3A202F2F73652D69642F6569642F38393939393031303030303030303030303030303030303030303030303939393B2F2F61612D69642F6169642F413030303030303135312F3030303030300D0A0D0A",
+     "canonical_text": "POST /scp81/admin HTTP/1.1\r\nHost: ras.lab\r\nX-Admin-Protocol: globalplatform-remote-admin/1.0\r\nX-Admin-From: //se-id/eid/89999010000000000000000000000999;//aa-id/aid/A000000151/000000\r\n\r\n",
+     "expect": {
+      "method": "POST",
+      "uri": "/scp81/admin",
+      "headers": {
+       "host": "ras.lab",
+       "x-admin-protocol": "globalplatform-remote-admin/1.0",
+       "x-admin-from": "//se-id/eid/89999010000000000000000000000999;//aa-id/aid/A000000151/000000"
+      },
+      "forbidden_headers": [
+       "content-type",
+       "content-length",
+       "transfer-encoding",
+       "x-admin-script-status",
+       "x-admin-resume"
+      ],
+      "body": "",
+      "body_framing": "none"
+     }
+    },
+    {
+     "from": "ras",
+     "kind": "response",
+     "bytes": "485454502F312E3120323030204F4B0D0A582D41646D696E2D50726F746F636F6C3A20676C6F62616C706C6174666F726D2D72656D6F74652D61646D696E2F312E300D0A582D41646D696E2D4E6578742D5552493A202F73637038312F61646D696E3F636D643D320D0A436F6E74656E742D547970653A206170706C69636174696F6E2F766E642E676C6F62616C706C6174666F726D2E636172642D636F6E74656E742D6D67743B76657273696F6E3D312E300D0A5472616E736665722D456E636F64696E673A206368756E6B65640D0A0D0A650D0AAE80220880F28000024F000000000D0A300D0A0D0A",
+     "text": "HTTP/1.1 200 OK\r\nX-Admin-Protocol: globalplatform-remote-admin/1.0\r\nX-Admin-Next-URI: /scp81/admin?cmd=2\r\nContent-Type: application/vnd.globalplatform.card-content-mgt;version=1.0\r\nTransfer-Encoding: chunked\r\n\r\n",
+     "body": "AE80220880F28000024F00000000",
+     "body_framing": "chunked"
+    },
+    {
+     "from": "card",
+     "kind": "request",
+     "canonical": "504F5354202F73637038312F61646D696E3F636D643D3220485454502F312E310D0A486F73743A207261732E6C61620D0A582D41646D696E2D50726F746F636F6C3A20676C6F62616C706C6174666F726D2D72656D6F74652D61646D696E2F312E300D0A582D41646D696E2D46726F6D3A202F2F73652D69642F6569642F38393939393031303030303030303030303030303030303030303030303939393B2F2F61612D69642F6169642F413030303030303135312F3030303030300D0A436F6E74656E742D547970653A206170706C69636174696F6E2F766E642E676C6F62616C706C6174666F726D2E636172642D636F6E74656E742D6D67742D726573706F6E73653B76657273696F6E3D312E300D0A5472616E736665722D456E636F64696E673A206368756E6B65640D0A582D41646D696E2D5363726970742D5374617475733A206F6B0D0A0D0A31330D0AAF80230D08A0000001510000000F9E900000000D0A300D0A0D0A",
+     "canonical_text": "POST /scp81/admin?cmd=2 HTTP/1.1\r\nHost: ras.lab\r\nX-Admin-Protocol: globalplatform-remote-admin/1.0\r\nX-Admin-From: //se-id/eid/89999010000000000000000000000999;//aa-id/aid/A000000151/000000\r\nContent-Type: application/vnd.globalplatform.card-content-mgt-response;version=1.0\r\nTransfer-Encoding: chunked\r\nX-Admin-Script-Status: ok\r\n\r\n<body>",
+     "expect": {
+      "method": "POST",
+      "uri": "/scp81/admin?cmd=2",
+      "headers": {
+       "host": "ras.lab",
+       "x-admin-protocol": "globalplatform-remote-admin/1.0",
+       "x-admin-from": "//se-id/eid/89999010000000000000000000000999;//aa-id/aid/A000000151/000000",
+       "content-type": "application/vnd.globalplatform.card-content-mgt-response;version=1.0",
+       "x-admin-script-status": "ok"
+      },
+      "forbidden_headers": [
+       "x-admin-resume"
+      ],
+      "body": "AF80230D08A0000001510000000F9E90000000",
+      "body_framing": "chunked"
+     }
+    },
+    {
+     "from": "ras",
+     "kind": "response",
+     "bytes": "485454502F312E312035303020496E7465726E616C20536572766572204572726F720D0A582D41646D696E2D50726F746F636F6C3A20676C6F62616C706C6174666F726D2D72656D6F74652D61646D696E2F312E300D0A436F6E74656E742D4C656E6774683A20300D0A0D0A",
+     "text": "HTTP/1.1 500 Internal Server Error\r\nX-Admin-Protocol: globalplatform-remote-admin/1.0\r\nContent-Length: 0\r\n\r\n",
+     "body": "",
+     "body_framing": "none"
+    },
+    {
+     "from": "card",
+     "kind": "close",
+     "note": "no retry and no resume: an HTTP error is not a communication breakdown"
+    }
+   ]
+  },
+  {
+   "name": "http_503_mid_session",
+   "source": "GP Amendment B v1.1.1 3.4.2 (error status: the SD closes the administration session)",
+   "profile": "gp_amdB",
+   "card_dependent_body": true,
+   "steps": [
+    {
+     "from": "card",
+     "kind": "request",
+     "canonical": "504F5354202F73637038312F61646D696E20485454502F312E310D0A486F73743A207261732E6C61620D0A582D41646D696E2D50726F746F636F6C3A20676C6F62616C706C6174666F726D2D72656D6F74652D61646D696E2F312E300D0A582D41646D696E2D46726F6D3A202F2F73652D69642F6569642F38393939393031303030303030303030303030303030303030303030303939393B2F2F61612D69642F6169642F413030303030303135312F3030303030300D0A0D0A",
+     "canonical_text": "POST /scp81/admin HTTP/1.1\r\nHost: ras.lab\r\nX-Admin-Protocol: globalplatform-remote-admin/1.0\r\nX-Admin-From: //se-id/eid/89999010000000000000000000000999;//aa-id/aid/A000000151/000000\r\n\r\n",
+     "expect": {
+      "method": "POST",
+      "uri": "/scp81/admin",
+      "headers": {
+       "host": "ras.lab",
+       "x-admin-protocol": "globalplatform-remote-admin/1.0",
+       "x-admin-from": "//se-id/eid/89999010000000000000000000000999;//aa-id/aid/A000000151/000000"
+      },
+      "forbidden_headers": [
+       "content-type",
+       "content-length",
+       "transfer-encoding",
+       "x-admin-script-status",
+       "x-admin-resume"
+      ],
+      "body": "",
+      "body_framing": "none"
+     }
+    },
+    {
+     "from": "ras",
+     "kind": "response",
+     "bytes": "485454502F312E3120323030204F4B0D0A582D41646D696E2D50726F746F636F6C3A20676C6F62616C706C6174666F726D2D72656D6F74652D61646D696E2F312E300D0A582D41646D696E2D4E6578742D5552493A202F73637038312F61646D696E3F636D643D320D0A436F6E74656E742D547970653A206170706C69636174696F6E2F766E642E676C6F62616C706C6174666F726D2E636172642D636F6E74656E742D6D67743B76657273696F6E3D312E300D0A5472616E736665722D456E636F64696E673A206368756E6B65640D0A0D0A650D0AAE80220880F28000024F000000000D0A300D0A0D0A",
+     "text": "HTTP/1.1 200 OK\r\nX-Admin-Protocol: globalplatform-remote-admin/1.0\r\nX-Admin-Next-URI: /scp81/admin?cmd=2\r\nContent-Type: application/vnd.globalplatform.card-content-mgt;version=1.0\r\nTransfer-Encoding: chunked\r\n\r\n",
+     "body": "AE80220880F28000024F00000000",
+     "body_framing": "chunked"
+    },
+    {
+     "from": "card",
+     "kind": "request",
+     "canonical": "504F5354202F73637038312F61646D696E3F636D643D3220485454502F312E310D0A486F73743A207261732E6C61620D0A582D41646D696E2D50726F746F636F6C3A20676C6F62616C706C6174666F726D2D72656D6F74652D61646D696E2F312E300D0A582D41646D696E2D46726F6D3A202F2F73652D69642F6569642F38393939393031303030303030303030303030303030303030303030303939393B2F2F61612D69642F6169642F413030303030303135312F3030303030300D0A436F6E74656E742D547970653A206170706C69636174696F6E2F766E642E676C6F62616C706C6174666F726D2E636172642D636F6E74656E742D6D67742D726573706F6E73653B76657273696F6E3D312E300D0A5472616E736665722D456E636F64696E673A206368756E6B65640D0A582D41646D696E2D5363726970742D5374617475733A206F6B0D0A0D0A31330D0AAF80230D08A0000001510000000F9E900000000D0A300D0A0D0A",
+     "canonical_text": "POST /scp81/admin?cmd=2 HTTP/1.1\r\nHost: ras.lab\r\nX-Admin-Protocol: globalplatform-remote-admin/1.0\r\nX-Admin-From: //se-id/eid/89999010000000000000000000000999;//aa-id/aid/A000000151/000000\r\nContent-Type: application/vnd.globalplatform.card-content-mgt-response;version=1.0\r\nTransfer-Encoding: chunked\r\nX-Admin-Script-Status: ok\r\n\r\n<body>",
+     "expect": {
+      "method": "POST",
+      "uri": "/scp81/admin?cmd=2",
+      "headers": {
+       "host": "ras.lab",
+       "x-admin-protocol": "globalplatform-remote-admin/1.0",
+       "x-admin-from": "//se-id/eid/89999010000000000000000000000999;//aa-id/aid/A000000151/000000",
+       "content-type": "application/vnd.globalplatform.card-content-mgt-response;version=1.0",
+       "x-admin-script-status": "ok"
+      },
+      "forbidden_headers": [
+       "x-admin-resume"
+      ],
+      "body": "AF80230D08A0000001510000000F9E90000000",
+      "body_framing": "chunked"
+     }
+    },
+    {
+     "from": "ras",
+     "kind": "response",
+     "bytes": "485454502F312E3120353033205365727669636520556E617661696C61626C650D0A582D41646D696E2D50726F746F636F6C3A20676C6F62616C706C6174666F726D2D72656D6F74652D61646D696E2F312E300D0A436F6E74656E742D4C656E6774683A20300D0A0D0A",
+     "text": "HTTP/1.1 503 Service Unavailable\r\nX-Admin-Protocol: globalplatform-remote-admin/1.0\r\nContent-Length: 0\r\n\r\n",
+     "body": "",
+     "body_framing": "none"
+    },
+    {
+     "from": "card",
+     "kind": "close",
+     "note": "no retry and no resume: an HTTP error is not a communication breakdown"
+    }
+   ]
+  },
+  {
+   "name": "ras_rejects_unexpected_uri",
+   "source": "GP Amendment B v1.1.1 3.4.2 (server could not process the POST: error status)",
+   "profile": "gp_amdB",
+   "tests": "ras",
+   "steps": [
+    {
+     "from": "card",
+     "kind": "request",
+     "canonical": "504F5354202F756E657870656374656420485454502F312E310D0A486F73743A207261732E6C61620D0A582D41646D696E2D50726F746F636F6C3A20676C6F62616C706C6174666F726D2D72656D6F74652D61646D696E2F312E300D0A582D41646D696E2D46726F6D3A202F2F73652D69642F6569642F38393939393031303030303030303030303030303030303030303030303939393B2F2F61612D69642F6169642F413030303030303135312F3030303030300D0A0D0A",
+     "canonical_text": "POST /unexpected HTTP/1.1\r\nHost: ras.lab\r\nX-Admin-Protocol: globalplatform-remote-admin/1.0\r\nX-Admin-From: //se-id/eid/89999010000000000000000000000999;//aa-id/aid/A000000151/000000\r\n\r\n",
+     "expect": {
+      "method": "POST",
+      "uri": "/unexpected",
+      "headers": {
+       "host": "ras.lab",
+       "x-admin-protocol": "globalplatform-remote-admin/1.0",
+       "x-admin-from": "//se-id/eid/89999010000000000000000000000999;//aa-id/aid/A000000151/000000"
+      },
+      "forbidden_headers": [
+       "content-type",
+       "content-length",
+       "transfer-encoding",
+       "x-admin-script-status",
+       "x-admin-resume"
+      ],
+      "body": "",
+      "body_framing": "none"
+     },
+     "note": "card side of this scenario is synthetic: used to test the RAS"
+    },
+    {
+     "from": "ras",
+     "kind": "response",
+     "bytes": "485454502F312E31203430302042616420526571756573740D0A582D41646D696E2D50726F746F636F6C3A20676C6F62616C706C6174666F726D2D72656D6F74652D61646D696E2F312E300D0A436F6E74656E742D4C656E6774683A20300D0A0D0A",
+     "text": "HTTP/1.1 400 Bad Request\r\nX-Admin-Protocol: globalplatform-remote-admin/1.0\r\nContent-Length: 0\r\n\r\n",
+     "body": "",
+     "body_framing": "none"
+    },
+    {
+     "from": "card",
+     "kind": "close",
+     "note": "no further POST; TLS close_notify then CLOSE CHANNEL (Amendment B 3.3.3/3.3.4)"
+    }
+   ]
+  },
+  {
+   "name": "malformed_ae_unknown_tag",
+   "source": "TS 102 226 5.2.2 (Bad format TLV inside AE)",
+   "profile": "gp_amdB",
+   "steps": [
+    {
+     "from": "card",
+     "kind": "request",
+     "canonical": "504F5354202F73637038312F61646D696E20485454502F312E310D0A486F73743A207261732E6C61620D0A582D41646D696E2D50726F746F636F6C3A20676C6F62616C706C6174666F726D2D72656D6F74652D61646D696E2F312E300D0A582D41646D696E2D46726F6D3A202F2F73652D69642F6569642F38393939393031303030303030303030303030303030303030303030303939393B2F2F61612D69642F6169642F413030303030303135312F3030303030300D0A0D0A",
+     "canonical_text": "POST /scp81/admin HTTP/1.1\r\nHost: ras.lab\r\nX-Admin-Protocol: globalplatform-remote-admin/1.0\r\nX-Admin-From: //se-id/eid/89999010000000000000000000000999;//aa-id/aid/A000000151/000000\r\n\r\n",
+     "expect": {
+      "method": "POST",
+      "uri": "/scp81/admin",
+      "headers": {
+       "host": "ras.lab",
+       "x-admin-protocol": "globalplatform-remote-admin/1.0",
+       "x-admin-from": "//se-id/eid/89999010000000000000000000000999;//aa-id/aid/A000000151/000000"
+      },
+      "forbidden_headers": [
+       "content-type",
+       "content-length",
+       "transfer-encoding",
+       "x-admin-script-status",
+       "x-admin-resume"
+      ],
+      "body": "",
+      "body_framing": "none"
+     }
+    },
+    {
+     "from": "ras",
+     "kind": "response",
+     "bytes": "485454502F312E3120323030204F4B0D0A582D41646D696E2D50726F746F636F6C3A20676C6F62616C706C6174666F726D2D72656D6F74652D61646D696E2F312E300D0A582D41646D696E2D4E6578742D5552493A202F73637038312F61646D696E3F636D643D320D0A436F6E74656E742D547970653A206170706C69636174696F6E2F766E642E676C6F62616C706C6174666F726D2E636172642D636F6E74656E742D6D67743B76657273696F6E3D312E300D0A5472616E736665722D456E636F64696E673A206368756E6B65640D0A0D0A370D0AAE80A0010000000D0A300D0A0D0A",
+     "text": "HTTP/1.1 200 OK\r\nX-Admin-Protocol: globalplatform-remote-admin/1.0\r\nX-Admin-Next-URI: /scp81/admin?cmd=2\r\nContent-Type: application/vnd.globalplatform.card-content-mgt;version=1.0\r\nTransfer-Encoding: chunked\r\n\r\n",
+     "body": "AE80A001000000",
+     "body_framing": "chunked"
+    },
+    {
+     "from": "card",
+     "kind": "request",
+     "canonical": "504F5354202F73637038312F61646D696E3F636D643D3220485454502F312E310D0A486F73743A207261732E6C61620D0A582D41646D696E2D50726F746F636F6C3A20676C6F62616C706C6174666F726D2D72656D6F74652D61646D696E2F312E300D0A582D41646D696E2D46726F6D3A202F2F73652D69642F6569642F38393939393031303030303030303030303030303030303030303030303939393B2F2F61612D69642F6169642F413030303030303135312F3030303030300D0A436F6E74656E742D547970653A206170706C69636174696F6E2F766E642E676C6F62616C706C6174666F726D2E636172642D636F6E74656E742D6D67742D726573706F6E73653B76657273696F6E3D312E300D0A5472616E736665722D456E636F64696E673A206368756E6B65640D0A582D41646D696E2D5363726970742D5374617475733A206F6B0D0A0D0A370D0AAF8090010100000D0A300D0A0D0A",
+     "canonical_text": "POST /scp81/admin?cmd=2 HTTP/1.1\r\nHost: ras.lab\r\nX-Admin-Protocol: globalplatform-remote-admin/1.0\r\nX-Admin-From: //se-id/eid/89999010000000000000000000000999;//aa-id/aid/A000000151/000000\r\nContent-Type: application/vnd.globalplatform.card-content-mgt-response;version=1.0\r\nTransfer-Encoding: chunked\r\nX-Admin-Script-Status: ok\r\n\r\n<body>",
+     "expect": {
+      "method": "POST",
+      "uri": "/scp81/admin?cmd=2",
+      "headers": {
+       "host": "ras.lab",
+       "x-admin-protocol": "globalplatform-remote-admin/1.0",
+       "x-admin-from": "//se-id/eid/89999010000000000000000000000999;//aa-id/aid/A000000151/000000",
+       "content-type": "application/vnd.globalplatform.card-content-mgt-response;version=1.0",
+       "x-admin-script-status": "ok"
+      },
+      "forbidden_headers": [
+       "x-admin-resume"
+      ],
+      "body": "AF809001010000",
+      "body_framing": "chunked"
+     }
+    },
+    {
+     "from": "ras",
+     "kind": "response",
+     "bytes": "485454502F312E3120323034204E6F20436F6E74656E740D0A582D41646D696E2D50726F746F636F6C3A20676C6F62616C706C6174666F726D2D72656D6F74652D61646D696E2F312E300D0A0D0A",
+     "text": "HTTP/1.1 204 No Content\r\nX-Admin-Protocol: globalplatform-remote-admin/1.0\r\n\r\n",
+     "body": "",
+     "body_framing": "none"
+    },
+    {
+     "from": "card",
+     "kind": "close",
+     "note": "no further POST; TLS close_notify then CLOSE CHANNEL (Amendment B 3.3.3/3.3.4)"
+    }
+   ]
+  },
+  {
+   "name": "malformed_ae_length_overrun",
+   "source": "TS 102 226 5.2.2 (length of Command TLV exceeding end of the template)",
+   "profile": "gp_amdB",
+   "note": "C-APDU length 0F exceeds every remaining byte (including the end-of-contents), as in TS 103 481 TC4",
+   "steps": [
+    {
+     "from": "card",
+     "kind": "request",
+     "canonical": "504F5354202F73637038312F61646D696E20485454502F312E310D0A486F73743A207261732E6C61620D0A582D41646D696E2D50726F746F636F6C3A20676C6F62616C706C6174666F726D2D72656D6F74652D61646D696E2F312E300D0A582D41646D696E2D46726F6D3A202F2F73652D69642F6569642F38393939393031303030303030303030303030303030303030303030303939393B2F2F61612D69642F6169642F413030303030303135312F3030303030300D0A0D0A",
+     "canonical_text": "POST /scp81/admin HTTP/1.1\r\nHost: ras.lab\r\nX-Admin-Protocol: globalplatform-remote-admin/1.0\r\nX-Admin-From: //se-id/eid/89999010000000000000000000000999;//aa-id/aid/A000000151/000000\r\n\r\n",
+     "expect": {
+      "method": "POST",
+      "uri": "/scp81/admin",
+      "headers": {
+       "host": "ras.lab",
+       "x-admin-protocol": "globalplatform-remote-admin/1.0",
+       "x-admin-from": "//se-id/eid/89999010000000000000000000000999;//aa-id/aid/A000000151/000000"
+      },
+      "forbidden_headers": [
+       "content-type",
+       "content-length",
+       "transfer-encoding",
+       "x-admin-script-status",
+       "x-admin-resume"
+      ],
+      "body": "",
+      "body_framing": "none"
+     }
+    },
+    {
+     "from": "ras",
+     "kind": "response",
+     "bytes": "485454502F312E3120323030204F4B0D0A582D41646D696E2D50726F746F636F6C3A20676C6F62616C706C6174666F726D2D72656D6F74652D61646D696E2F312E300D0A582D41646D696E2D4E6578742D5552493A202F73637038312F61646D696E3F636D643D320D0A436F6E74656E742D547970653A206170706C69636174696F6E2F766E642E676C6F62616C706C6174666F726D2E636172642D636F6E74656E742D6D67743B76657273696F6E3D312E300D0A5472616E736665722D456E636F64696E673A206368756E6B65640D0A0D0A640D0AAE80220F00A4000C023F0000000D0A300D0A0D0A",
+     "text": "HTTP/1.1 200 OK\r\nX-Admin-Protocol: globalplatform-remote-admin/1.0\r\nX-Admin-Next-URI: /scp81/admin?cmd=2\r\nContent-Type: application/vnd.globalplatform.card-content-mgt;version=1.0\r\nTransfer-Encoding: chunked\r\n\r\n",
+     "body": "AE80220F00A4000C023F000000",
+     "body_framing": "chunked"
+    },
+    {
+     "from": "card",
+     "kind": "request",
+     "canonical": "504F5354202F73637038312F61646D696E3F636D643D3220485454502F312E310D0A486F73743A207261732E6C61620D0A582D41646D696E2D50726F746F636F6C3A20676C6F62616C706C6174666F726D2D72656D6F74652D61646D696E2F312E300D0A582D41646D696E2D46726F6D3A202F2F73652D69642F6569642F38393939393031303030303030303030303030303030303030303030303939393B2F2F61612D69642F6169642F413030303030303135312F3030303030300D0A436F6E74656E742D547970653A206170706C69636174696F6E2F766E642E676C6F62616C706C6174666F726D2E636172642D636F6E74656E742D6D67742D726573706F6E73653B76657273696F6E3D312E300D0A5472616E736665722D456E636F64696E673A206368756E6B65640D0A582D41646D696E2D5363726970742D5374617475733A206F6B0D0A0D0A370D0AAF8090010200000D0A300D0A0D0A",
+     "canonical_text": "POST /scp81/admin?cmd=2 HTTP/1.1\r\nHost: ras.lab\r\nX-Admin-Protocol: globalplatform-remote-admin/1.0\r\nX-Admin-From: //se-id/eid/89999010000000000000000000000999;//aa-id/aid/A000000151/000000\r\nContent-Type: application/vnd.globalplatform.card-content-mgt-response;version=1.0\r\nTransfer-Encoding: chunked\r\nX-Admin-Script-Status: ok\r\n\r\n<body>",
+     "expect": {
+      "method": "POST",
+      "uri": "/scp81/admin?cmd=2",
+      "headers": {
+       "host": "ras.lab",
+       "x-admin-protocol": "globalplatform-remote-admin/1.0",
+       "x-admin-from": "//se-id/eid/89999010000000000000000000000999;//aa-id/aid/A000000151/000000",
+       "content-type": "application/vnd.globalplatform.card-content-mgt-response;version=1.0",
+       "x-admin-script-status": "ok"
+      },
+      "forbidden_headers": [
+       "x-admin-resume"
+      ],
+      "body": "AF809001020000",
+      "body_framing": "chunked"
+     }
+    },
+    {
+     "from": "ras",
+     "kind": "response",
+     "bytes": "485454502F312E3120323034204E6F20436F6E74656E740D0A582D41646D696E2D50726F746F636F6C3A20676C6F62616C706C6174666F726D2D72656D6F74652D61646D696E2F312E300D0A0D0A",
+     "text": "HTTP/1.1 204 No Content\r\nX-Admin-Protocol: globalplatform-remote-admin/1.0\r\n\r\n",
+     "body": "",
+     "body_framing": "none"
+    },
+    {
+     "from": "card",
+     "kind": "close",
+     "note": "no further POST; TLS close_notify then CLOSE CHANNEL (Amendment B 3.3.3/3.3.4)"
+    }
+   ]
+  },
+  {
+   "name": "malformed_ae_length_into_eoc",
+   "source": "TS 102 226 5.2.1.0 table 5.2a + 5.2.2",
+   "profile": "gp_amdB",
+   "open_question": true,
+   "steps": [
+    {
+     "from": "card",
+     "kind": "request",
+     "canonical": "504F5354202F73637038312F61646D696E20485454502F312E310D0A486F73743A207261732E6C61620D0A582D41646D696E2D50726F746F636F6C3A20676C6F62616C706C6174666F726D2D72656D6F74652D61646D696E2F312E300D0A582D41646D696E2D46726F6D3A202F2F73652D69642F6569642F38393939393031303030303030303030303030303030303030303030303939393B2F2F61612D69642F6169642F413030303030303135312F3030303030300D0A0D0A",
+     "canonical_text": "POST /scp81/admin HTTP/1.1\r\nHost: ras.lab\r\nX-Admin-Protocol: globalplatform-remote-admin/1.0\r\nX-Admin-From: //se-id/eid/89999010000000000000000000000999;//aa-id/aid/A000000151/000000\r\n\r\n",
+     "expect": {
+      "method": "POST",
+      "uri": "/scp81/admin",
+      "headers": {
+       "host": "ras.lab",
+       "x-admin-protocol": "globalplatform-remote-admin/1.0",
+       "x-admin-from": "//se-id/eid/89999010000000000000000000000999;//aa-id/aid/A000000151/000000"
+      },
+      "forbidden_headers": [
+       "content-type",
+       "content-length",
+       "transfer-encoding",
+       "x-admin-script-status",
+       "x-admin-resume"
+      ],
+      "body": "",
+      "body_framing": "none"
+     }
+    },
+    {
+     "from": "ras",
+     "kind": "response",
+     "bytes": "485454502F312E3120323030204F4B0D0A582D41646D696E2D50726F746F636F6C3A20676C6F62616C706C6174666F726D2D72656D6F74652D61646D696E2F312E300D0A582D41646D696E2D4E6578742D5552493A202F73637038312F61646D696E3F636D643D320D0A436F6E74656E742D547970653A206170706C69636174696F6E2F766E642E676C6F62616C706C6174666F726D2E636172642D636F6E74656E742D6D67743B76657273696F6E3D312E300D0A5472616E736665722D456E636F64696E673A206368756E6B65640D0A0D0A640D0AAE80220900A4000C023F0000000D0A300D0A0D0A",
+     "text": "HTTP/1.1 200 OK\r\nX-Admin-Protocol: globalplatform-remote-admin/1.0\r\nX-Admin-Next-URI: /scp81/admin?cmd=2\r\nContent-Type: application/vnd.globalplatform.card-content-mgt;version=1.0\r\nTransfer-Encoding: chunked\r\n\r\n",
+     "body": "AE80220900A4000C023F000000",
+     "body_framing": "chunked"
+    },
+    {
+     "from": "card",
+     "kind": "either",
+     "on_close": "end",
+     "options": [
+      {
+       "from": "card",
+       "kind": "request",
+       "canonical": "504F5354202F73637038312F61646D696E3F636D643D3220485454502F312E310D0A486F73743A207261732E6C61620D0A582D41646D696E2D50726F746F636F6C3A20676C6F62616C706C6174666F726D2D72656D6F74652D61646D696E2F312E300D0A582D41646D696E2D46726F6D3A202F2F73652D69642F6569642F38393939393031303030303030303030303030303030303030303030303939393B2F2F61612D69642F6169642F413030303030303135312F3030303030300D0A436F6E74656E742D547970653A206170706C69636174696F6E2F766E642E676C6F62616C706C6174666F726D2E636172642D636F6E74656E742D6D67742D726573706F6E73653B76657273696F6E3D312E300D0A5472616E736665722D456E636F64696E673A206368756E6B65640D0A582D41646D696E2D5363726970742D5374617475733A206F6B0D0A0D0A370D0AAF8090010200000D0A300D0A0D0A",
+       "canonical_text": "POST /scp81/admin?cmd=2 HTTP/1.1\r\nHost: ras.lab\r\nX-Admin-Protocol: globalplatform-remote-admin/1.0\r\nX-Admin-From: //se-id/eid/89999010000000000000000000000999;//aa-id/aid/A000000151/000000\r\nContent-Type: application/vnd.globalplatform.card-content-mgt-response;version=1.0\r\nTransfer-Encoding: chunked\r\nX-Admin-Script-Status: ok\r\n\r\n<body>",
+       "expect": {
+        "method": "POST",
+        "uri": "/scp81/admin?cmd=2",
+        "headers": {
+         "host": "ras.lab",
+         "x-admin-protocol": "globalplatform-remote-admin/1.0",
+         "x-admin-from": "//se-id/eid/89999010000000000000000000000999;//aa-id/aid/A000000151/000000",
+         "content-type": "application/vnd.globalplatform.card-content-mgt-response;version=1.0",
+         "x-admin-script-status": "ok"
+        },
+        "forbidden_headers": [
+         "x-admin-resume"
+        ],
+        "body": "AF809001020000",
+        "body_framing": "chunked"
+       }
+      },
+      {
+       "from": "card",
+       "kind": "request",
+       "canonical": "504F5354202F73637038312F61646D696E3F636D643D3220485454502F312E310D0A486F73743A207261732E6C61620D0A582D41646D696E2D50726F746F636F6C3A20676C6F62616C706C6174666F726D2D72656D6F74652D61646D696E2F312E300D0A582D41646D696E2D46726F6D3A202F2F73652D69642F6569642F38393939393031303030303030303030303030303030303030303030303939393B2F2F61612D69642F6169642F413030303030303135312F3030303030300D0A436F6E74656E742D547970653A206170706C69636174696F6E2F766E642E676C6F62616C706C6174666F726D2E636172642D636F6E74656E742D6D67742D726573706F6E73653B76657273696F6E3D312E300D0A5472616E736665722D456E636F64696E673A206368756E6B65640D0A582D41646D696E2D5363726970742D5374617475733A206F6B0D0A0D0A370D0AAF8090010300000D0A300D0A0D0A",
+       "canonical_text": "POST /scp81/admin?cmd=2 HTTP/1.1\r\nHost: ras.lab\r\nX-Admin-Protocol: globalplatform-remote-admin/1.0\r\nX-Admin-From: //se-id/eid/89999010000000000000000000000999;//aa-id/aid/A000000151/000000\r\nContent-Type: application/vnd.globalplatform.card-content-mgt-response;version=1.0\r\nTransfer-Encoding: chunked\r\nX-Admin-Script-Status: ok\r\n\r\n<body>",
+       "expect": {
+        "method": "POST",
+        "uri": "/scp81/admin?cmd=2",
+        "headers": {
+         "host": "ras.lab",
+         "x-admin-protocol": "globalplatform-remote-admin/1.0",
+         "x-admin-from": "//se-id/eid/89999010000000000000000000000999;//aa-id/aid/A000000151/000000",
+         "content-type": "application/vnd.globalplatform.card-content-mgt-response;version=1.0",
+         "x-admin-script-status": "ok"
+        },
+        "forbidden_headers": [
+         "x-admin-resume"
+        ],
+        "body": "AF809001030000",
+        "body_framing": "chunked"
+       }
+      },
+      {
+       "from": "card",
+       "kind": "close",
+       "note": "closing the session is also acceptable"
+      }
+     ],
+     "note": "open question: length 09 covers the final 00 00, so a BER parser finds no end-of-contents (03), while stripping the end-of-contents first gives a length overrun (02); our card answers 02"
+    },
+    {
+     "from": "ras",
+     "kind": "response",
+     "bytes": "485454502F312E3120323034204E6F20436F6E74656E740D0A582D41646D696E2D50726F746F636F6C3A20676C6F62616C706C6174666F726D2D72656D6F74652D61646D696E2F312E300D0A0D0A",
+     "text": "HTTP/1.1 204 No Content\r\nX-Admin-Protocol: globalplatform-remote-admin/1.0\r\n\r\n",
+     "body": "",
+     "body_framing": "none"
+    },
+    {
+     "from": "card",
+     "kind": "close",
+     "note": "no further POST; TLS close_notify then CLOSE CHANNEL (Amendment B 3.3.3/3.3.4)"
+    }
+   ]
+  },
+  {
+   "name": "malformed_ae_missing_eoc",
+   "source": "TS 102 226 5.2.1.0 table 5.2a (end-of-contents missing)",
+   "profile": "gp_amdB",
+   "open_question": true,
+   "steps": [
+    {
+     "from": "card",
+     "kind": "request",
+     "canonical": "504F5354202F73637038312F61646D696E20485454502F312E310D0A486F73743A207261732E6C61620D0A582D41646D696E2D50726F746F636F6C3A20676C6F62616C706C6174666F726D2D72656D6F74652D61646D696E2F312E300D0A582D41646D696E2D46726F6D3A202F2F73652D69642F6569642F38393939393031303030303030303030303030303030303030303030303939393B2F2F61612D69642F6169642F413030303030303135312F3030303030300D0A0D0A",
+     "canonical_text": "POST /scp81/admin HTTP/1.1\r\nHost: ras.lab\r\nX-Admin-Protocol: globalplatform-remote-admin/1.0\r\nX-Admin-From: //se-id/eid/89999010000000000000000000000999;//aa-id/aid/A000000151/000000\r\n\r\n",
+     "expect": {
+      "method": "POST",
+      "uri": "/scp81/admin",
+      "headers": {
+       "host": "ras.lab",
+       "x-admin-protocol": "globalplatform-remote-admin/1.0",
+       "x-admin-from": "//se-id/eid/89999010000000000000000000000999;//aa-id/aid/A000000151/000000"
+      },
+      "forbidden_headers": [
+       "content-type",
+       "content-length",
+       "transfer-encoding",
+       "x-admin-script-status",
+       "x-admin-resume"
+      ],
+      "body": "",
+      "body_framing": "none"
+     }
+    },
+    {
+     "from": "ras",
+     "kind": "response",
+     "bytes": "485454502F312E3120323030204F4B0D0A582D41646D696E2D50726F746F636F6C3A20676C6F62616C706C6174666F726D2D72656D6F74652D61646D696E2F312E300D0A582D41646D696E2D4E6578742D5552493A202F73637038312F61646D696E3F636D643D320D0A436F6E74656E742D547970653A206170706C69636174696F6E2F766E642E676C6F62616C706C6174666F726D2E636172642D636F6E74656E742D6D67743B76657273696F6E3D312E300D0A5472616E736665722D456E636F64696E673A206368756E6B65640D0A0D0A620D0AAE80220700A4000C023F000D0A300D0A0D0A",
+     "text": "HTTP/1.1 200 OK\r\nX-Admin-Protocol: globalplatform-remote-admin/1.0\r\nX-Admin-Next-URI: /scp81/admin?cmd=2\r\nContent-Type: application/vnd.globalplatform.card-content-mgt;version=1.0\r\nTransfer-Encoding: chunked\r\n\r\n",
+     "body": "AE80220700A4000C023F00",
+     "body_framing": "chunked"
+    },
+    {
+     "from": "card",
+     "kind": "either",
+     "on_close": "end",
+     "options": [
+      {
+       "from": "card",
+       "kind": "request",
+       "canonical": "504F5354202F73637038312F61646D696E3F636D643D3220485454502F312E310D0A486F73743A207261732E6C61620D0A582D41646D696E2D50726F746F636F6C3A20676C6F62616C706C6174666F726D2D72656D6F74652D61646D696E2F312E300D0A582D41646D696E2D46726F6D3A202F2F73652D69642F6569642F38393939393031303030303030303030303030303030303030303030303939393B2F2F61612D69642F6169642F413030303030303135312F3030303030300D0A436F6E74656E742D547970653A206170706C69636174696F6E2F766E642E676C6F62616C706C6174666F726D2E636172642D636F6E74656E742D6D67742D726573706F6E73653B76657273696F6E3D312E300D0A5472616E736665722D456E636F64696E673A206368756E6B65640D0A582D41646D696E2D5363726970742D5374617475733A206F6B0D0A0D0A370D0AAF8090010300000D0A300D0A0D0A",
+       "canonical_text": "POST /scp81/admin?cmd=2 HTTP/1.1\r\nHost: ras.lab\r\nX-Admin-Protocol: globalplatform-remote-admin/1.0\r\nX-Admin-From: //se-id/eid/89999010000000000000000000000999;//aa-id/aid/A000000151/000000\r\nContent-Type: application/vnd.globalplatform.card-content-mgt-response;version=1.0\r\nTransfer-Encoding: chunked\r\nX-Admin-Script-Status: ok\r\n\r\n<body>",
+       "expect": {
+        "method": "POST",
+        "uri": "/scp81/admin?cmd=2",
+        "headers": {
+         "host": "ras.lab",
+         "x-admin-protocol": "globalplatform-remote-admin/1.0",
+         "x-admin-from": "//se-id/eid/89999010000000000000000000000999;//aa-id/aid/A000000151/000000",
+         "content-type": "application/vnd.globalplatform.card-content-mgt-response;version=1.0",
+         "x-admin-script-status": "ok"
+        },
+        "forbidden_headers": [
+         "x-admin-resume"
+        ],
+        "body": "AF809001030000",
+        "body_framing": "chunked"
+       }
+      },
+      {
+       "from": "card",
+       "kind": "close",
+       "note": "closing the session is also acceptable"
+      }
+     ],
+     "note": "open question: the spec does not say how a malformed template is reported; our card answers Bad format 03"
+    },
+    {
+     "from": "ras",
+     "kind": "response",
+     "bytes": "485454502F312E3120323034204E6F20436F6E74656E740D0A582D41646D696E2D50726F746F636F6C3A20676C6F62616C706C6174666F726D2D72656D6F74652D61646D696E2F312E300D0A0D0A",
+     "text": "HTTP/1.1 204 No Content\r\nX-Admin-Protocol: globalplatform-remote-admin/1.0\r\n\r\n",
+     "body": "",
+     "body_framing": "none"
+    },
+    {
+     "from": "card",
+     "kind": "close",
+     "note": "no further POST; TLS close_notify then CLOSE CHANNEL (Amendment B 3.3.3/3.3.4)"
+    }
+   ]
+  },
+  {
+   "name": "malformed_not_expanded",
+   "source": "Amendment B 3.4.2 / TS 102 226 5.2 (body is not an AE/AA template)",
+   "profile": "gp_amdB",
+   "open_question": true,
+   "steps": [
+    {
+     "from": "card",
+     "kind": "request",
+     "canonical": "504F5354202F73637038312F61646D696E20485454502F312E310D0A486F73743A207261732E6C61620D0A582D41646D696E2D50726F746F636F6C3A20676C6F62616C706C6174666F726D2D72656D6F74652D61646D696E2F312E300D0A582D41646D696E2D46726F6D3A202F2F73652D69642F6569642F38393939393031303030303030303030303030303030303030303030303939393B2F2F61612D69642F6169642F413030303030303135312F3030303030300D0A0D0A",
+     "canonical_text": "POST /scp81/admin HTTP/1.1\r\nHost: ras.lab\r\nX-Admin-Protocol: globalplatform-remote-admin/1.0\r\nX-Admin-From: //se-id/eid/89999010000000000000000000000999;//aa-id/aid/A000000151/000000\r\n\r\n",
+     "expect": {
+      "method": "POST",
+      "uri": "/scp81/admin",
+      "headers": {
+       "host": "ras.lab",
+       "x-admin-protocol": "globalplatform-remote-admin/1.0",
+       "x-admin-from": "//se-id/eid/89999010000000000000000000000999;//aa-id/aid/A000000151/000000"
+      },
+      "forbidden_headers": [
+       "content-type",
+       "content-length",
+       "transfer-encoding",
+       "x-admin-script-status",
+       "x-admin-resume"
+      ],
+      "body": "",
+      "body_framing": "none"
+     }
+    },
+    {
+     "from": "ras",
+     "kind": "response",
+     "bytes": "485454502F312E3120323030204F4B0D0A582D41646D696E2D50726F746F636F6C3A20676C6F62616C706C6174666F726D2D72656D6F74652D61646D696E2F312E300D0A582D41646D696E2D4E6578742D5552493A202F73637038312F61646D696E3F636D643D320D0A436F6E74656E742D547970653A206170706C69636174696F6E2F766E642E676C6F62616C706C6174666F726D2E636172642D636F6E74656E742D6D67743B76657273696F6E3D312E300D0A5472616E736665722D456E636F64696E673A206368756E6B65640D0A0D0A370D0A00A4000C023F000D0A300D0A0D0A",
+     "text": "HTTP/1.1 200 OK\r\nX-Admin-Protocol: globalplatform-remote-admin/1.0\r\nX-Admin-Next-URI: /scp81/admin?cmd=2\r\nContent-Type: application/vnd.globalplatform.card-content-mgt;version=1.0\r\nTransfer-Encoding: chunked\r\n\r\n",
+     "body": "00A4000C023F00",
+     "body_framing": "chunked"
+    },
+    {
+     "from": "card",
+     "kind": "either",
+     "on_close": "end",
+     "options": [
+      {
+       "from": "card",
+       "kind": "request",
+       "canonical": "504F5354202F73637038312F61646D696E3F636D643D3220485454502F312E310D0A486F73743A207261732E6C61620D0A582D41646D696E2D50726F746F636F6C3A20676C6F62616C706C6174666F726D2D72656D6F74652D61646D696E2F312E300D0A582D41646D696E2D46726F6D3A202F2F73652D69642F6569642F38393939393031303030303030303030303030303030303030303030303939393B2F2F61612D69642F6169642F413030303030303135312F3030303030300D0A436F6E74656E742D547970653A206170706C69636174696F6E2F766E642E676C6F62616C706C6174666F726D2E636172642D636F6E74656E742D6D67742D726573706F6E73653B76657273696F6E3D312E300D0A5472616E736665722D456E636F64696E673A206368756E6B65640D0A582D41646D696E2D5363726970742D5374617475733A206F6B0D0A0D0A370D0AAF8090010100000D0A300D0A0D0A",
+       "canonical_text": "POST /scp81/admin?cmd=2 HTTP/1.1\r\nHost: ras.lab\r\nX-Admin-Protocol: globalplatform-remote-admin/1.0\r\nX-Admin-From: //se-id/eid/89999010000000000000000000000999;//aa-id/aid/A000000151/000000\r\nContent-Type: application/vnd.globalplatform.card-content-mgt-response;version=1.0\r\nTransfer-Encoding: chunked\r\nX-Admin-Script-Status: ok\r\n\r\n<body>",
+       "expect": {
+        "method": "POST",
+        "uri": "/scp81/admin?cmd=2",
+        "headers": {
+         "host": "ras.lab",
+         "x-admin-protocol": "globalplatform-remote-admin/1.0",
+         "x-admin-from": "//se-id/eid/89999010000000000000000000000999;//aa-id/aid/A000000151/000000",
+         "content-type": "application/vnd.globalplatform.card-content-mgt-response;version=1.0",
+         "x-admin-script-status": "ok"
+        },
+        "forbidden_headers": [
+         "x-admin-resume"
+        ],
+        "body": "AF809001010000",
+        "body_framing": "chunked"
+       }
+      },
+      {
+       "from": "card",
+       "kind": "close",
+       "note": "no further POST; TLS close_notify then CLOSE CHANNEL (Amendment B 3.3.3/3.3.4)"
+      }
+     ],
+     "note": "open question; our card treats the first byte as an unknown tag"
+    },
+    {
+     "from": "ras",
+     "kind": "response",
+     "bytes": "485454502F312E3120323034204E6F20436F6E74656E740D0A582D41646D696E2D50726F746F636F6C3A20676C6F62616C706C6174666F726D2D72656D6F74652D61646D696E2F312E300D0A0D0A",
+     "text": "HTTP/1.1 204 No Content\r\nX-Admin-Protocol: globalplatform-remote-admin/1.0\r\n\r\n",
+     "body": "",
+     "body_framing": "none"
+    },
+    {
+     "from": "card",
+     "kind": "close",
+     "note": "no further POST; TLS close_notify then CLOSE CHANNEL (Amendment B 3.3.3/3.3.4)"
+    }
+   ]
+  }
+ ],
+ "tls_cases": [
+  {
+   "name": "tls_unknown_identity",
+   "source": "RFC 4279 2 + Amendment B 3.5",
+   "expect": "RAS aborts with alert unknown_psk_identity (115) or decrypt_error/handshake_failure; card does not retry",
+   "pcap": "pcap/g8_unknown_identity_py313.pcapng"
+  },
+  {
+   "name": "tls_wrong_psk",
+   "source": "RFC 4279 + RFC 5246 7.4.9",
+   "expect": "Finished verification fails: decrypt_error (51) or bad_record_mac (20); card does not retry",
+   "pcap": "pcap/g8_wrong_psk_gnutls.pcapng"
+  },
+  {
+   "name": "tls11_server_hello",
+   "source": "SGP.11 v4.2.2 (TLS_1_1_SERVER_HELLO -> TLS_ALERT_PROTOCOL_VERSION) + SGP.02 2.4.4.1",
+   "expect": "card (client) answers a TLS 1.1 ServerHello with alert level 02 description 46 (protocol_version)",
+   "alert_record_plaintext": "15030300020246",
+   "pcap": "pcap/g8_tls11_server_hello.pcapng"
+  },
+  {
+   "name": "tls_session_resumption_offer",
+   "source": "SGP.11 Annex H (ClientHello session id length 00) / RFC 5246 7.4.1.2",
+   "expect": "the card's ClientHello carries an empty session_id and no session_ticket; if a client offers a session the RAS performs a full handshake",
+   "pcap": "pcap/g8_resumption_attempt.pcapng"
+  },
+  {
+   "name": "tls_unknown_opaque_identity_binary",
+   "source": "RFC 4279 2 (identity is opaque<0..2^16-1>)",
+   "expect": "server holding a 74-octet binary identity rejects the same identity with its last octet changed; GnuTLS answers bad_record_mac (20) rather than unknown_psk_identity (it hides which identities exist)",
+   "pcap": "pcap/g8_opaque74_binary_unknown_gnutls.pcapng"
+  },
+  {
+   "name": "tls_unknown_opaque_identity_length",
+   "source": "RFC 4279 2",
+   "expect": "server holding a 128-octet identity rejects its first 74 octets (no prefix matching): alert unknown_psk_identity (115)",
+   "pcap": "pcap/g8_opaque128_text_unknown_py313.pcapng"
+  }
+ ],
+ "vectors": []
+}
