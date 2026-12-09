@@ -201,10 +201,14 @@ def g4():
     sc.append(scenario("amdB_a3_security_error", A + "Annex A.3 (targeted SD cannot verify the secured script)", [
         request(c, U),
         r200(U2, ISD_SCRIPT, target="//aid/A000000018/0001"),
-        request(c, U2, None, status="security-error"),
+        {"from": "card", "kind": "either", "options": [
+            request(c, U2, None, status="security-error"),
+            request(c, U2, None, status="unknown-application")],
+         "note": "security-error needs an SD with AID A000000018 0001 and its own key set that rejects the script; "
+                 "a card without that SD answers unknown-application (Amendment B 3.4.1), which is also correct"},
         r204(),
         card_close(),
-    ], requires_card_setup="an SD with AID A000000018 0001 whose own secure channel rejects the script; otherwise see unknown_application"))
+    ], requires_card_setup="security-error only with an SD A000000018 0001 that has its own key set; otherwise unknown-application"))
     sc.append(scenario("unknown_application", A + "3.4.1 (X-Admin-Script-Status: unknown-application, no response string)", [
         request(c, U),
         r200(U2, ISD_SCRIPT, target="//aid/A000000018/0001"),
@@ -216,7 +220,9 @@ def g4():
         request(c, U3, None, resume=True),
         r204(),
         card_close(),
-    ], note="A.4 prints 'X-Admin-Resume: true' without CRLF; we send the CRLF. Full resume flows are in G6."))
+    ], tests="ras",
+        note="A.4 prints 'X-Admin-Resume: true' without CRLF; we send the CRLF. This is a single-message fragment a freshly "
+             "triggered card never produces (it tests a RAS via replay_client); full resume flows are in G6."))
     sc.append(scenario("sgp11_https_session_chunked", "SGP.11 v4.2.2 4.2.1.5 + TC.TP.HTTPS.3 + 4.2.1.7 (lab values; chunked both ways)", [
         request(c, U),
         r200(U, E.script(False, [E.capdu(GET_STATUS_ISD)])),
@@ -424,29 +430,32 @@ def g8():
         {"from": "card", "kind": "either", "on_close": "end", "options": [
             request(c, U2, h("AF 80 90 01 02 00 00"), status="ok"),
             request(c, U2, h("AF 80 90 01 03 00 00"), status="ok"),
+            request(c, U2, h("AF 80 23 02 67 00 90 01 03 00 00"), status="ok"),
             card_close("closing the session is also acceptable")],
-         "note": "open question: length 09 covers the final 00 00, so a BER parser finds no end-of-contents (03), "
-                 "while stripping the end-of-contents first gives a length overrun (02); our card answers 02"},
+         "note": "open question: length 09 covers the final 00 00. Stripping the end-of-contents first gives a "
+                 "length overrun (02). A BER parser finds no end-of-contents (03); processed sequentially as in "
+                 "malformed_ae_missing_eoc (TS 102 226 5.2.2), the 9-byte C-APDU (Lc 02 and 2 more bytes) runs "
+                 "first and is refused by the card (6700 on the telco-lab card; the SW is card-dependent), then 03"},
         r204(), card_close(),
-    ], open_question=True))
-    no_eoc = bytes([0xAE, 0x80]) + h("22 07 00 A4 00 0C 02 3F 00")
-    sc.append(scenario("malformed_ae_missing_eoc", "TS 102 226 5.2.1.0 table 5.2a (end-of-contents missing)", [
+    ], open_question=True, card_dependent_body=True))
+    no_eoc = bytes([0xAE, 0x80]) + tlv(0x22, h(GET_STATUS_ISD))
+    gs_rapdu = isd_response()[2:-2]                                  # 23 L <GET STATUS R-APDU>
+    sc.append(scenario("malformed_ae_missing_eoc", "TS 102 226 5.2.1.0 table 5.2a + 5.2.2 (end-of-contents missing)", [
         request(c, U),
         r200(U2, no_eoc),
-        {"from": "card", "kind": "either", "on_close": "end", "options": [
-            request(c, U2, h("AF 80 90 01 03 00 00"), status="ok"),
-            card_close("closing the session is also acceptable")],
-         "note": "open question: the spec does not say how a malformed template is reported; our card answers Bad format 03"},
+        request(c, U2, bytes([0xAF, 0x80]) + gs_rapdu + h("90 01 03 00 00"), status="ok"),
         r204(), card_close(),
-    ], open_question=True))
+    ], card_dependent_body=True,
+        note="TS 102 226 5.2.2: a bad format is found 'while processing the command script' and processing is "
+             "'aborted at that point', so it is sequential: the complete GET STATUS TLV before the defect runs, then "
+             "the missing end-of-contents gives Bad format 03 (the count, in AB, would include it)"))
     sc.append(scenario("malformed_not_expanded", "Amendment B 3.4.2 / TS 102 226 5.2 (body is not an AE/AA template)", [
         request(c, U),
         r200(U2, h("00 A4 00 0C 02 3F 00")),
-        {"from": "card", "kind": "either", "on_close": "end", "options": [
-            request(c, U2, h("AF 80 90 01 01 00 00"), status="ok"), card_close()],
-         "note": "open question; our card treats the first byte as an unknown tag"},
+        request(c, U2, h("AF 80 90 01 01 00 00"), status="ok"),
         r204(), card_close(),
-    ], open_question=True))
+    ], note="the first byte 00 is an unknown tag: Bad format 01, nothing executed. A body that is no template has no "
+            "length form to mirror, so the answer uses the indefinite form SGP.02 2.4.4.4 requires over HTTPS"))
     tls = [
         {"name": "tls_unknown_identity", "source": "RFC 4279 2 + Amendment B 3.5",
          "expect": "RAS aborts with alert unknown_psk_identity (115) or decrypt_error/handshake_failure; card does not retry",

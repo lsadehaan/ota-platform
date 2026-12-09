@@ -239,14 +239,14 @@ def norm_ct(v):
     return ";".join(p.strip() for p in v.lower().split(";"))
 
 
-def check_expanded_indefinite(body):
-    """Shape check for card-dependent bodies: AF 80 <R-APDU / bad-format TLVs> 00 00."""
+def expanded_tlvs(body):
+    """The TLVs of an AF 80 ... 00 00 response template: [(tag, value)], or an error string."""
     if len(body) < 4 or body[:2] != b"\xAF\x80" or body[-2:] != b"\x00\x00":
         return "not an AF 80 ... 00 00 response template"
-    i, end = 2, len(body) - 2
+    out, i, end = [], 2, len(body) - 2
     while i < end:
         tag = body[i]
-        b = body[i + 1]
+        b = body[i + 1] if i + 1 < end else 0xFF
         if b < 0x80:
             ln, j = b, i + 2
         else:
@@ -254,7 +254,30 @@ def check_expanded_indefinite(body):
             ln, j = int.from_bytes(body[i + 2:i + 2 + n], "big"), i + 2 + n
         if tag not in (0x23, 0x90, 0x81, 0x83) or j + ln > end:
             return "bad TLV at offset %d" % i
+        out.append((tag, body[j:j + ln]))
         i = j + ln
+    return out
+
+
+def check_expanded_indefinite(body, want=None):
+    """Shape check for card-dependent bodies: AF 80 <R-APDU / bad-format TLVs> 00 00.
+
+    With `want` (the expected body), the TLV tags must match in order, and every TLV other than an
+    R-APDU (23) must match exactly: only the R-APDU contents are card-dependent."""
+    got = expanded_tlvs(body)
+    if isinstance(got, str):
+        return got
+    if want is None:
+        return None
+    exp = expanded_tlvs(want)
+    if isinstance(exp, str):
+        return "expected body: " + exp
+    if [t for t, _ in got] != [t for t, _ in exp]:
+        return "TLV tags %s, expected %s" % (" ".join("%02X" % t for t, _ in got),
+                                             " ".join("%02X" % t for t, _ in exp))
+    for (t, v), (_, w) in zip(got, exp):
+        if t != 0x23 and v != w:
+            return "TLV %02X %s, expected %s" % (t, v.hex().upper(), w.hex().upper())
     return None
 
 
@@ -290,7 +313,7 @@ def check_request(msg, expect, profile, tolerant_body=False):
         if msg["framing"] == "none":
             p.append("body without framing")
         if tolerant_body:
-            err = check_expanded_indefinite(msg["body"])
+            err = check_expanded_indefinite(msg["body"], want)
             if err:
                 p.append("body: " + err)
         elif msg["body"] != want:
