@@ -2,7 +2,8 @@
 --
 -- * card_execution_states.counter: the CNTR of the step's command packet, so
 --   that a resend, also after a restart, is the same packet.
--- * may_have_run: an earlier attempt of the step may have reached the card.
+-- * may_have_run: the messages of earlier attempts of the step that may have
+--   reached the card, separated by commas.
 -- * Card status "unknown": the command may have run on the card and nothing
 --   confirmed it. The view gets a count for it.
 --
@@ -11,7 +12,7 @@
 
 ALTER TABLE card_execution_states
     ADD COLUMN counter      BIGINT  NOT NULL DEFAULT 0,
-    ADD COLUMN may_have_run BOOLEAN NOT NULL DEFAULT false;
+    ADD COLUMN may_have_run TEXT    NOT NULL DEFAULT '';
 
 CREATE OR REPLACE VIEW campaign_stats AS
 SELECT campaign_id,

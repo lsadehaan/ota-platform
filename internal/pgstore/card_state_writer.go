@@ -161,7 +161,7 @@ func writeCardStateBatch(ctx context.Context, database *gorm.DB, events []pipeli
 		copyRows = append(copyRows, []interface{}{
 			cardID, campID, ev.Status, ev.CurrentStep, ev.RetryCount,
 			lastMsgID, ev.LastSMPPID, ev.LastError, ev.TransitionSeq, ev.Timestamp, por,
-			ev.Counter, ev.MayHaveRun,
+			ev.Counter, strings.Join(ev.MayHaveRun, ","),
 		})
 	}
 

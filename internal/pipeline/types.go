@@ -136,7 +136,7 @@ type CardStateChange struct {
 	Timestamp     time.Time `json:"timestamp"`
 	TransitionSeq int64     `json:"transition_seq,omitempty"`
 	Counter       int64     `json:"counter,omitempty"`
-	MayHaveRun    bool      `json:"may_have_run,omitempty"`
+	MayHaveRun    []string  `json:"may_have_run,omitempty"`
 	// PoR that decided this state (written with it), or nil.
 	PoR *PoR `json:"por,omitempty"`
 }

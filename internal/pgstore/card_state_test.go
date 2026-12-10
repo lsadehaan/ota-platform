@@ -2,6 +2,7 @@ package pgstore
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -16,18 +17,21 @@ func TestCardStateUnknownOutcome(t *testing.T) {
 	f := newLeaseFixture(t)
 	ctx := context.Background()
 	card, camp := f.card(), f.campaign("running", time.Now())
+	var mayHaveRun []string
 	write := func(status string, seq int64, counter int64) {
 		t.Helper()
 		if err := writeCardStateBatch(ctx, f.db, []pipeline.CardStateChange{{CampaignID: camp, CardID: card, Status: status,
-			CurrentStep: 1, TransitionSeq: seq, Counter: counter, MayHaveRun: counter != 0, Timestamp: time.Now()}}, zaptest.NewLogger(t)); err != nil {
+			CurrentStep: 1, TransitionSeq: seq, Counter: counter, MayHaveRun: mayHaveRun, Timestamp: time.Now()}}, zaptest.NewLogger(t)); err != nil {
 			t.Fatal(err)
 		}
 	}
 	const counter = 0xfedcba9876 // 5 octets
+	mayHaveRun = []string{"m1", "m2"}
 	write("pending", 1, counter)
+	mayHaveRun = nil
 	s := NewCoordinationStore(f.db)
 	st, err := s.GetCardState(ctx, camp, card)
-	if err != nil || st == nil || st.Counter != counter || !st.MayHaveRun {
+	if err != nil || st == nil || st.Counter != counter || !slices.Equal(st.MayHaveRun, []string{"m1", "m2"}) {
 		t.Fatalf("after a restart: %+v %v", st, err)
 	}
 

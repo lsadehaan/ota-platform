@@ -371,12 +371,11 @@ func (g *InProcessGateway) handleSubmitFailure(ctx context.Context, msg *pipelin
 }
 
 // recordPartDLR records the receipt of one part and returns the outcome of the
-// message, once: when the last part is resolved, or as soon as a receipt
-// brings the card's response packet (the card answers only a complete
-// message). A single-part message has the outcome of its part.
-//
-// The card needs every part. So one part that was not delivered means that the
-// message was not; otherwise one unknown part makes the message unknown.
+// message, once: when the last part is resolved, or as soon as one receipt
+// settles it. The card needs every part, so one part that was not delivered
+// means that the message was not, and the card's response packet means that it
+// was. Otherwise one unknown part makes the message unknown. A single-part
+// message has the outcome of its part.
 func (g *InProcessGateway) recordPartDLR(msgID, smscID, status, errCode string, hasPoR bool) (string, string, bool) {
 	val, ok := g.multipart.Load(msgID)
 	if !ok {
@@ -396,7 +395,7 @@ func (g *InProcessGateway) recordPartDLR(msgID, smscID, status, errCode string, 
 		state.reported = true
 		return status, errCode, true
 	}
-	if state.reported || len(state.resolved) < state.total {
+	if state.reported || len(state.resolved) < state.total && !pipeline.NotDelivered(status) {
 		return "", "", false
 	}
 	state.reported = true

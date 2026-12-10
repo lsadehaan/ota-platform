@@ -85,7 +85,9 @@ func TestReceiptOutcome(t *testing.T) {
 	}{
 		{"delivered", 1, []receipt{{1, "DELIVRD", false}}, "DELIVRD", "001"},
 		{"unknown", 1, []receipt{{1, "UNKNOWN", false}}, "UNKNOWN", "001"},
-		{"parts still open", 2, []receipt{{1, "UNDELIV", false}}, "", ""},
+		{"parts still open", 2, []receipt{{1, "UNKNOWN", false}}, "", ""},
+		{"one part missing and the other open", 2, []receipt{{1, "UNDELIV", false}}, "UNDELIV", "001"},
+		{"one part missing and the other late", 2, []receipt{{1, "UNDELIV", false}, {2, "DELIVRD", false}}, "UNDELIV", "001"},
 		{"one part twice", 2, []receipt{{1, "DELIVRD", false}, {1, "DELIVRD", false}}, "", ""},
 		{"all parts delivered", 2, []receipt{{1, "DELIVRD", false}, {2, "DELIVRD", false}}, "DELIVRD", "001"},
 		{"one part unknown", 3, []receipt{{1, "DELIVRD", false}, {2, "UNKNOWN", false}, {3, "DELIVRD", false}}, "UNKNOWN", "002"},

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -407,7 +408,7 @@ func (w *CardWorker) handleActivate(ctx context.Context, event *pipeline.CardEve
 	// refuses it (TS 102 225 5.1.4) instead of running the command twice. An
 	// SCP81 trigger only makes the card connect, and each one is new.
 	var counterVal int64
-	mayHaveRun := false
+	var mayHaveRun []string
 	if prev != nil && campaignParams.CampaignType != "scp81" {
 		counterVal, mayHaveRun = prev.Counter, prev.MayHaveRun
 	}
@@ -593,6 +594,15 @@ func (w *CardWorker) handleReceipt(ctx context.Context, event *pipeline.CardEven
 		"msg_id": event.MsgID, "dlr_status": event.DLRStatus,
 	})
 
+	if state != nil && slices.Contains(state.MayHaveRun, event.MsgID) {
+		// An earlier attempt's report. It did not reach the card after all.
+		if pipeline.NotDelivered(event.DLRStatus) && !event.HasPoR {
+			next := *state
+			next.MayHaveRun = without(state.MayHaveRun, event.MsgID)
+			return w.transition(ctx, event.CampaignID, event.CardID, state, next, dlrErrorText(event), time.Now(), nil)
+		}
+		return nil
+	}
 	if state == nil || event.MsgID != state.LastMsgID || state.Status != "awaiting_dlr" {
 		// An older attempt's report, or the PoR already moved the card on.
 		return nil
@@ -837,13 +847,31 @@ func (w *CardWorker) handleMO(ctx context.Context, event *pipeline.CardEvent) er
 	if por.OK {
 		return w.advanceOrComplete(ctx, event.CampaignID, event.CardID, state, campaignCtx.commands, por)
 	}
-	if state.MayHaveRun && resp.StatusCode != gsm0348.RespOK {
+	if resp.StatusCode != gsm0348.RespOK && len(otherAttempts(state, waiting, event.MsgID)) > 0 {
 		// The card refused this copy (often as a counter it already
-		// processed). That says nothing about the earlier one.
+		// processed). That says nothing about another one.
 		return w.finishWith(ctx, event.CampaignID, event.CardID, state, "unknown", state.CurrentStep, state.RetryCount, state.LastMsgID,
-			errText+"; an earlier attempt may have run the command", por)
+			errText+"; another attempt may have run the command", por)
 	}
 	return w.finishWith(ctx, event.CampaignID, event.CardID, state, "failed", state.CurrentStep, state.RetryCount, state.LastMsgID, errText, por)
+}
+
+// otherAttempts returns the attempts of the step that may have reached the
+// card besides the one it answered. answered is that one's message if known:
+// an answer by SMS-SUBMIT does not say it, but with one candidate it is clear.
+func otherAttempts(state *redispkg.CardState, waiting bool, answered string) []string {
+	ids := state.MayHaveRun
+	if waiting && !slices.Contains(ids, state.LastMsgID) {
+		ids = append(slices.Clone(ids), state.LastMsgID)
+	}
+	if answered == "" && len(ids) == 1 {
+		return nil
+	}
+	return without(ids, answered)
+}
+
+func without(ids []string, id string) []string {
+	return slices.DeleteFunc(slices.Clone(ids), func(s string) bool { return s == id })
 }
 
 // decodePoR turns a parsed response packet into the API's PoR.
@@ -920,13 +948,13 @@ func (w *CardWorker) retryOrFail(ctx context.Context, campaignID, cardID, errTex
 		return fmt.Errorf("load campaign context: %w", err)
 	}
 	// An SCP81 trigger changes nothing on the card.
-	if mayHaveRun && !state.MayHaveRun && campaignCtx.params.CampaignType != "scp81" {
+	if mayHaveRun && campaignCtx.params.CampaignType != "scp81" {
 		s := *state
-		s.MayHaveRun = true
+		s.MayHaveRun = append(slices.Clone(state.MayHaveRun), state.LastMsgID)
 		state = &s
 	}
 	again := state.RetryCount+1 < campaignCtx.params.MaxRetries
-	if cmd := campaignCtx.commandByStep[state.CurrentStep]; again && state.MayHaveRun && !checksCounter(cmd) {
+	if cmd := campaignCtx.commandByStep[state.CurrentStep]; again && len(state.MayHaveRun) > 0 && !checksCounter(cmd) {
 		again = false
 		errText += "; not sent again, because the card does not check the counter and could run the command twice"
 	}
@@ -1025,7 +1053,7 @@ func (w *CardWorker) advanceOrComplete(ctx context.Context, campaignID, cardID s
 	next.Status = "pending"
 	next.CurrentStep = nextStep
 	next.RetryCount = 0
-	next.Counter, next.MayHaveRun = 0, false
+	next.Counter, next.MayHaveRun = 0, nil
 	if err := w.transition(ctx, campaignID, cardID, state, next, "", time.Now(), nil); err != nil {
 		return err
 	}
@@ -1049,7 +1077,7 @@ func (w *CardWorker) finish(ctx context.Context, campaignID, cardID string, prev
 // finishWith is finish with the PoR that decided the final state. Without one,
 // a command that may have run on the card ends as unknown, not failed.
 func (w *CardWorker) finishWith(ctx context.Context, campaignID, cardID string, prev *redispkg.CardState, status string, step, retryCount int, lastMsgID, errText string, por *pipeline.PoR) error {
-	if status == "failed" && por == nil && prev != nil && prev.MayHaveRun {
+	if status == "failed" && por == nil && prev != nil && len(prev.MayHaveRun) > 0 {
 		status = "unknown"
 	}
 	if err := w.transition(ctx, campaignID, cardID, prev, redispkg.CardState{

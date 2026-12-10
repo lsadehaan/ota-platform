@@ -29,9 +29,9 @@ type CardState struct {
 	// Counter is the CNTR of the current step's command packet (0: not built
 	// yet). A resend of the step uses it again.
 	Counter int64 `json:"counter"`
-	// MayHaveRun: an earlier attempt of the current step may have reached the
-	// card, although nothing confirmed it.
-	MayHaveRun bool `json:"may_have_run"`
+	// MayHaveRun: the messages of earlier attempts of the current step that may
+	// have reached the card, although nothing confirmed it. Copy on change.
+	MayHaveRun []string `json:"may_have_run"`
 }
 
 // IsFinalStatus reports whether a card with this status is done in its campaign.

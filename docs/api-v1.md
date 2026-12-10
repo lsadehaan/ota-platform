@@ -305,7 +305,8 @@ nor failed (`UNKNOWN`), no response from the SMSC to the submit, and no receipt 
 
 An answer to any attempt of the step counts until the card's status is final. Later answers are only
 in the message list. If the card refuses a resend, for example with "counter
-too low", while an earlier attempt may have run, the card ends as `unknown`.
+too low", while another attempt may have run, the card ends as `unknown`. A late receipt that an
+attempt was not delivered settles that attempt.
 
 `retry-failed` starts again at the first command with new counters, so commands that already succeeded
 run again. It leaves `unknown` cards out. Check them first, for example by reading the file with

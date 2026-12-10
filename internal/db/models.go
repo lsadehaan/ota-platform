@@ -201,7 +201,7 @@ type CardExecutionState struct {
 	LastError     string     `json:"last_error"`
 	TransitionSeq int64      `gorm:"not null;default:0" json:"transition_seq"`
 	Counter       int64      `gorm:"not null;default:0" json:"counter"`
-	MayHaveRun    bool       `gorm:"not null;default:false" json:"may_have_run"`
+	MayHaveRun    string     `gorm:"not null;default:''" json:"may_have_run"` // message ids, separated by commas
 	UpdatedAt     time.Time  `gorm:"not null" json:"updated_at"`
 }
 

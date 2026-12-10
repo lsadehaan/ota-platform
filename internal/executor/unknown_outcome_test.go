@@ -58,7 +58,7 @@ func TestAnswerToEarlierAttempt(t *testing.T) {
 	h.handle(pipeline.CardEvent{Type: "card.dlr_received", CampaignID: "camp", CardID: "card1", MsgID: mt1,
 		DLRStatus: "DELIVRD", HasPoR: true, PayloadHex: porUD(0x00, "019000")})
 	h.resend() // step 2
-	if st := h.state("camp", "card1"); st.CurrentStep != 2 || st.Status != "awaiting_dlr" || st.Counter != 2 || st.MayHaveRun {
+	if st := h.state("camp", "card1"); st.CurrentStep != 2 || st.Status != "awaiting_dlr" || st.Counter != 2 || len(st.MayHaveRun) != 0 {
 		t.Fatalf("after the first copy's PoR: %+v", st)
 	}
 	h.mo(porUD(0x02, ""))
@@ -103,7 +103,7 @@ func TestResendRefused(t *testing.T) {
 		h.timeoutNow()
 		h.resend()
 		h.mo(porUD(status, ""))
-		h.expect("unknown", "an earlier attempt may have run")
+		h.expect("unknown", "another attempt may have run")
 
 		h = newHarness(t, 2, "camp")
 		h.activate("camp", "card1", 0)
@@ -121,8 +121,47 @@ func TestResendRefused(t *testing.T) {
 		h.resend()
 		h.handle(pipeline.CardEvent{Type: "card.dlr_received", CampaignID: "camp", CardID: "card1",
 			MsgID: h.state("camp", "card1").LastMsgID, DLRStatus: "DELIVRD", HasPoR: true, PayloadHex: porUD(status, "")})
-		h.expect("unknown", "an earlier attempt may have run")
+		h.expect("unknown", "another attempt may have run")
 	}
+}
+
+// The refusal of the only attempt that was sent is certain, also when it comes
+// after the timeout.
+func TestRefusedBeforeTheResend(t *testing.T) {
+	h := newHarness(t, 3, "camp")
+	h.activate("camp", "card1", 0)
+	h.timeoutNow()
+	h.mo(porUD(0x04, "")) // no memory
+	h.expect("failed", "the card refused the command")
+
+	// Two attempts may have arrived: one refusal settles nothing.
+	h = newHarness(t, 3, "camp")
+	h.activate("camp", "card1", 0)
+	h.timeoutNow()
+	h.resend()
+	h.timeoutNow()
+	h.mo(porUD(0x04, ""))
+	h.expect("unknown", "another attempt may have run")
+}
+
+// A late report that an attempt did not arrive settles that attempt.
+func TestLateFailureReport(t *testing.T) {
+	h := newHarness(t, 2, "camp")
+	h.activate("camp", "card1", 0)
+	mt1 := h.state("camp", "card1").LastMsgID
+	late := func(status string) {
+		h.handle(pipeline.CardEvent{Type: "card.dlr_received", CampaignID: "camp", CardID: "card1", MsgID: mt1, DLRStatus: status})
+	}
+	h.timeoutNow()
+	late("UNKNOWN")
+	if st := h.state("camp", "card1"); len(st.MayHaveRun) != 1 {
+		t.Fatalf("after an unknown outcome: %+v", st)
+	}
+	h.resend()
+	late("UNDELIV")
+	h.expect("awaiting_dlr", "")
+	h.receipt("UNDELIV")
+	h.expect("failed", "not delivered (UNDELIV)")
 }
 
 // Without a counter check a second copy could run the command again: no
@@ -180,7 +219,7 @@ func TestQueuedResendKeepsCounter(t *testing.T) {
 	if second := h.packets(); len(second) != 1 || second[0] != first[0] {
 		t.Fatal("another packet after the queue")
 	}
-	if st := h.state("camp", "card1"); !st.MayHaveRun {
+	if st := h.state("camp", "card1"); len(st.MayHaveRun) != 1 {
 		t.Fatal("forgot that the first attempt may have arrived")
 	}
 }

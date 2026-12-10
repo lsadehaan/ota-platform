@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -246,7 +247,9 @@ func (s *CoordinationStore) GetCardState(ctx context.Context, campaignID, cardID
 		LastMsgID:     lastMsgID,
 		TransitionSeq: row.TransitionSeq,
 		Counter:       row.Counter,
-		MayHaveRun:    row.MayHaveRun,
+	}
+	if row.MayHaveRun != "" {
+		state.MayHaveRun = strings.Split(row.MayHaveRun, ",")
 	}
 	if !redispkg.IsFinalStatus(state.Status) {
 		s.cardStates.Store(key, state)
