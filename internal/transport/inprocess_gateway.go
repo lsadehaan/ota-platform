@@ -58,9 +58,9 @@ type multipartState struct {
 	mu       sync.Mutex
 	total    int
 	resolved map[string]bool // SMSC ids of the parts with a receipt
-	status   string // the worst so far: not delivered, then unknown, then DELIVRD
-	errCode  string // of that part
-	reported bool   // the executor has the outcome
+	status   string          // the worst so far: not delivered, then unknown, then DELIVRD
+	errCode  string          // of that part
+	reported bool            // the executor has the outcome
 }
 
 // NewInProcessGateway creates the gateway and its SMPP pool.
