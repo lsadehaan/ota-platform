@@ -6,7 +6,7 @@ RUN go mod download
 COPY . .
 RUN CGO_ENABLED=0 GOOS=linux go build -o /smpp-loadgen ./cmd/smpp-loadgen
 
-FROM alpine:3.21
+FROM alpine:3.24
 RUN apk add --no-cache ca-certificates
 COPY --from=builder /smpp-loadgen /usr/local/bin/smpp-loadgen
 VOLUME ["/artifacts"]
