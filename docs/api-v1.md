@@ -303,7 +303,8 @@ nor failed (`UNKNOWN`), no response from the SMSC to the submit, and no receipt 
 | Card does not check the counter | Does not send again, because the card could run the command twice |
 | No attempt left | The card is `unknown` and `last_error` says why |
 
-An answer to any attempt of the step counts. If the card refuses a resend, for example with "counter
+An answer to any attempt of the step counts until the card's status is final. Later answers are only
+in the message list. If the card refuses a resend, for example with "counter
 too low", while an earlier attempt may have run, the card ends as `unknown`.
 
 `retry-failed` starts again at the first command with new counters, so commands that already succeeded

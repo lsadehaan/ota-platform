@@ -392,13 +392,14 @@ func (g *InProcessGateway) recordPartDLR(msgID, smscID, status, errCode string, 
 	if len(state.resolved) >= state.total {
 		g.multipart.Delete(msgID)
 	}
-	if state.reported || (!hasPoR && len(state.resolved) < state.total) {
+	if hasPoR {
+		state.reported = true
+		return status, errCode, true
+	}
+	if state.reported || len(state.resolved) < state.total {
 		return "", "", false
 	}
 	state.reported = true
-	if hasPoR {
-		return status, errCode, true
-	}
 	return state.status, state.errCode, true
 }
 

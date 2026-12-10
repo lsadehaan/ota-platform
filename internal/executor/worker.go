@@ -633,6 +633,9 @@ func (w *CardWorker) handleReceipt(ctx context.Context, event *pipeline.CardEven
 			return w.awaitSession(ctx, event.CampaignID, event.CardID, state)
 		}
 		if delivered {
+			if event.HasPoR {
+				return nil // the card's answer, handled next, can still refuse the command
+			}
 			return w.advanceOrComplete(ctx, event.CampaignID, event.CardID, state, campaignCtx.commands, nil)
 		}
 	}

@@ -112,6 +112,16 @@ func TestResendRefused(t *testing.T) {
 		h.receipt("DELIVRD")
 		h.mo(porUD(status, ""))
 		h.expect("failed", "the card refused the command")
+
+		// The refusal comes in the resend's delivery receipt.
+		h = newHarness(t, 2, "camp")
+		h.command(noResponse)
+		h.activate("camp", "card1", 0)
+		h.receipt("UNKNOWN")
+		h.resend()
+		h.handle(pipeline.CardEvent{Type: "card.dlr_received", CampaignID: "camp", CardID: "card1",
+			MsgID: h.state("camp", "card1").LastMsgID, DLRStatus: "DELIVRD", HasPoR: true, PayloadHex: porUD(status, "")})
+		h.expect("unknown", "an earlier attempt may have run")
 	}
 }
 
