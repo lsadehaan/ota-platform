@@ -349,8 +349,8 @@ func runCompletionChecker(ctx context.Context, database *gorm.DB, wsHub *control
 		}
 		var rows []db.CampaignStatsRow
 		if err := database.WithContext(ctx).Raw(`
-			SELECT s.* FROM campaign_stats s JOIN campaigns c ON c.id = s.campaign_id
-			WHERE c.status = 'running'`).Scan(&rows).Error; err != nil {
+			SELECT * FROM campaign_stats
+			WHERE campaign_id = ANY(ARRAY(SELECT id FROM campaigns WHERE status = 'running'))`).Scan(&rows).Error; err != nil {
 			logger.Warn("completion check", zap.Error(err))
 			continue
 		}
