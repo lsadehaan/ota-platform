@@ -159,7 +159,10 @@ SMPP connector/user setup, healthchecks, and credential wiring.
 provides:
 
 - configurable bind count
-- configurable SMPP window
+- configurable SMPP window: messages are started at `LOADGEN_RATE_TPS` and up to
+  `LOADGEN_BINDS` x `LOADGEN_WINDOW` of them wait for a response at the same time
+- configurable destinations (`LOADGEN_DEST_PREFIX`, `LOADGEN_DEST_COUNT`) for
+  targets that know their subscribers
 - fixed message corpus replay
 - CSV and JSON result export
 - DLR round-trip latency tracking
