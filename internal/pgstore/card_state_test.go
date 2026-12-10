@@ -46,4 +46,9 @@ func TestCardStateUnknownOutcome(t *testing.T) {
 	if st, _ = s.GetCardState(ctx, camp, card); st.Status != "unknown" {
 		t.Fatalf("after ForgetCardState: %s", st.Status)
 	}
+	// A final state that was only read is not kept either.
+	write("pending", 3, 0)
+	if st, _ = s.GetCardState(ctx, camp, card); st.Status != "pending" {
+		t.Fatalf("after the retry: %s", st.Status)
+	}
 }

@@ -14,10 +14,11 @@ import (
 	redispkg "ota-platform/internal/redis"
 )
 
+// fakeCoordination finds the message for any part, as after its first receipt.
 type fakeCoordination struct{}
 
 func (fakeCoordination) FindMT(context.Context, string) (*redispkg.SMPPMapping, error) {
-	return nil, nil
+	return &redispkg.SMPPMapping{MsgID: "mt", CardID: "card", CampaignID: "camp"}, nil
 }
 func (fakeCoordination) ActiveCampaign(context.Context, string) (string, error) { return "", nil }
 
@@ -85,6 +86,7 @@ func TestReceiptOutcome(t *testing.T) {
 		{"delivered", 1, []receipt{{1, "DELIVRD", false}}, "DELIVRD", "001"},
 		{"unknown", 1, []receipt{{1, "UNKNOWN", false}}, "UNKNOWN", "001"},
 		{"parts still open", 2, []receipt{{1, "UNDELIV", false}}, "", ""},
+		{"one part twice", 2, []receipt{{1, "DELIVRD", false}, {1, "DELIVRD", false}}, "", ""},
 		{"all parts delivered", 2, []receipt{{1, "DELIVRD", false}, {2, "DELIVRD", false}}, "DELIVRD", "001"},
 		{"one part unknown", 3, []receipt{{1, "DELIVRD", false}, {2, "UNKNOWN", false}, {3, "DELIVRD", false}}, "UNKNOWN", "002"},
 		{"one part missing", 3, []receipt{{1, "UNKNOWN", false}, {2, "EXPIRED", false}, {3, "DELIVRD", false}}, "EXPIRED", "002"},

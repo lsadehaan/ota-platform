@@ -216,7 +216,8 @@ func (s *CoordinationStore) evictLoop() {
 }
 
 // GetCardState returns card state from the local cache or Postgres.
-// Returns (nil, nil) if not found.
+// Returns (nil, nil) if not found. A final state read from Postgres is not
+// cached: retry-failed may be about to change it.
 func (s *CoordinationStore) GetCardState(ctx context.Context, campaignID, cardID string) (*redispkg.CardState, error) {
 	key := campaignID + "/" + cardID
 	if v, ok := s.cardStates.Load(key); ok {
@@ -247,6 +248,8 @@ func (s *CoordinationStore) GetCardState(ctx context.Context, campaignID, cardID
 		Counter:       row.Counter,
 		MayHaveRun:    row.MayHaveRun,
 	}
-	s.cardStates.Store(key, state)
+	if !redispkg.IsFinalStatus(state.Status) {
+		s.cardStates.Store(key, state)
+	}
 	return state, nil
 }

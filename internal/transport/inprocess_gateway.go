@@ -57,7 +57,7 @@ type InProcessGateway struct {
 type multipartState struct {
 	mu       sync.Mutex
 	total    int
-	resolved int
+	resolved map[string]bool // SMSC ids of the parts with a receipt
 	status   string // the worst so far: not delivered, then unknown, then DELIVRD
 	errCode  string // of that part
 	reported bool   // the executor has the outcome
@@ -132,7 +132,7 @@ func (g *InProcessGateway) HandleSendSMS(ctx context.Context, msg pipeline.SendS
 	defer func() { g.telemetry.finishSpan(span, handleErr) }()
 
 	if len(msg.Parts) > 1 {
-		g.multipart.Store(msg.MsgID, &multipartState{total: len(msg.Parts)})
+		g.multipart.Store(msg.MsgID, &multipartState{total: len(msg.Parts), resolved: map[string]bool{}})
 	}
 	mapping := &redispkg.SMPPMapping{MsgID: msg.MsgID, CampaignID: msg.CampaignID, CardID: msg.CardID, MSISDN: msg.MSISDN}
 
@@ -237,7 +237,7 @@ func (g *InProcessGateway) handleDLR(d *smpp.Deliver) {
 		}
 	}
 
-	status, errCode, done := g.recordPartDLR(mapping.MsgID, receipt.Status, receipt.ErrorCode, por != nil)
+	status, errCode, done := g.recordPartDLR(mapping.MsgID, smscID, receipt.Status, receipt.ErrorCode, por != nil)
 	if !done {
 		return
 	}
@@ -377,7 +377,7 @@ func (g *InProcessGateway) handleSubmitFailure(ctx context.Context, msg *pipelin
 //
 // The card needs every part. So one part that was not delivered means that the
 // message was not; otherwise one unknown part makes the message unknown.
-func (g *InProcessGateway) recordPartDLR(msgID, status, errCode string, hasPoR bool) (string, string, bool) {
+func (g *InProcessGateway) recordPartDLR(msgID, smscID, status, errCode string, hasPoR bool) (string, string, bool) {
 	val, ok := g.multipart.Load(msgID)
 	if !ok {
 		return status, errCode, true
@@ -385,14 +385,14 @@ func (g *InProcessGateway) recordPartDLR(msgID, status, errCode string, hasPoR b
 	state := val.(*multipartState)
 	state.mu.Lock()
 	defer state.mu.Unlock()
-	state.resolved++
-	if state.resolved == 1 || rank(status) > rank(state.status) {
+	state.resolved[smscID] = true
+	if len(state.resolved) == 1 || rank(status) > rank(state.status) {
 		state.status, state.errCode = status, errCode
 	}
-	if state.resolved >= state.total {
+	if len(state.resolved) >= state.total {
 		g.multipart.Delete(msgID)
 	}
-	if state.reported || (!hasPoR && state.resolved < state.total) {
+	if state.reported || (!hasPoR && len(state.resolved) < state.total) {
 		return "", "", false
 	}
 	state.reported = true

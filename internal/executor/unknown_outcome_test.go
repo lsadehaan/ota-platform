@@ -67,23 +67,52 @@ func TestAnswerToEarlierAttempt(t *testing.T) {
 	h.expect("completed", "")
 }
 
-// The card refuses a resend as already processed: the command ran once. Its
-// result is lost, which matters only to a step that needs it.
-func TestResendRefusedAsReplay(t *testing.T) {
-	h := newHarness(t, 2, "camp")
+// The card's answer can come while the resend is still on its way through the
+// engine: it settles the step, and the old resend is dropped.
+func TestAnswerBeforeTheResend(t *testing.T) {
+	h := newHarness(t, 3, "camp")
+	h.coord.cmds["camp"] = append(h.coord.cmds["camp"], h.coord.cmds["camp"][0])
+	h.coord.cmds["camp"][1].Sequence = 2
 	h.activate("camp", "card1", 0)
+	h.packets()
 	h.timeoutNow()
-	h.resend()
-	h.mo(porUD(0x02, ""))
-	h.expect("unknown", "already processed an earlier attempt")
+	old := h.activations()
+	h.mo(porUDFor(9, 0x00, "019000"))
+	h.expect("pending", "")
+	h.mo(porUD(0x00, "019000"))
+	if st := h.state("camp", "card1"); st.CurrentStep != 2 || st.Status != "pending" {
+		t.Fatalf("after the answer: %+v", st)
+	}
+	next := h.activations()
+	h.handle(old[0])
+	if p := h.packets(); len(p) != 0 {
+		t.Fatal("sent step 1 again")
+	}
+	h.handle(next[0])
+	if p := h.packets(); len(p) != 1 {
+		t.Fatalf("step 2: %d packets", len(p))
+	}
+}
 
-	h = newHarness(t, 2, "camp")
-	h.command(noResponse)
-	h.activate("camp", "card1", 0)
-	h.receipt("UNKNOWN")
-	h.resend()
-	h.mo(porUD(0x02, ""))
-	h.expect("completed", "")
+// A refusal of the resend says nothing about the first attempt. It decides
+// only if that one is known not to have arrived.
+func TestResendRefused(t *testing.T) {
+	for _, status := range []byte{0x02, 0x01, 0x04} { // counter low, CC failed, no memory
+		h := newHarness(t, 2, "camp")
+		h.activate("camp", "card1", 0)
+		h.timeoutNow()
+		h.resend()
+		h.mo(porUD(status, ""))
+		h.expect("unknown", "an earlier attempt may have run")
+
+		h = newHarness(t, 2, "camp")
+		h.activate("camp", "card1", 0)
+		h.receipt("UNDELIV")
+		h.resend()
+		h.receipt("DELIVRD")
+		h.mo(porUD(status, ""))
+		h.expect("failed", "the card refused the command")
+	}
 }
 
 // Without a counter check a second copy could run the command again: no

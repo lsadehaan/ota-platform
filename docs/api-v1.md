@@ -303,15 +303,21 @@ nor failed (`UNKNOWN`), no response from the SMSC to the submit, and no receipt 
 | Card does not check the counter | Does not send again, because the card could run the command twice |
 | No attempt left | The card is `unknown` and `last_error` says why |
 
-An answer to any attempt of the step counts. If the card refuses a resend with "counter too low",
-an earlier attempt arrived: a step without `expect_response` is done, and a step with it ends as
-`unknown` because the result was lost.
+An answer to any attempt of the step counts. If the card refuses a resend, for example with "counter
+too low", while an earlier attempt may have run, the card ends as `unknown`.
 
-`retry-failed` starts the commands again with new counters. It leaves `unknown` cards out. Check them
-first, for example by reading the file with `rfm_read_file`, and then send to them in a new campaign.
-If the SMSC keeps trying for hours, a short response timeout makes more cards `unknown`.
+`retry-failed` starts again at the first command with new counters, so commands that already succeeded
+run again. It leaves `unknown` cards out. Check them first, for example by reading the file with
+`rfm_read_file`, and then send to them in a new campaign. If the SMSC keeps trying for hours, a short
+response timeout makes more cards `unknown`.
 
-An SCP81 trigger only makes the card connect. It has no unknown outcome, and a resend is a new trigger.
+Two cases are not covered:
+
+- SCP81. A trigger only makes the card connect, so a resend is a new trigger. A new session runs the
+  scripts from the first one, also those that a broken session already ran (see `scp81.md`).
+- An engine that is killed within `ENGINE_STATE_WRITER_FLUSH_MS` after it sent a command. It does not
+  know of that send after the restart and sends the command with a new counter. A normal stop writes
+  everything first.
 
 ## Messages
 

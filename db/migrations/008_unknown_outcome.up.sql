@@ -5,18 +5,13 @@
 -- * may_have_run: an earlier attempt of the step may have reached the card.
 -- * Card status "unknown": the command may have run on the card and nothing
 --   confirmed it. The view gets a count for it.
+--
+-- Let running campaigns finish before this upgrade: the counter of a command
+-- that is under way is not known afterwards, and its resend gets a new one.
 
 ALTER TABLE card_execution_states
     ADD COLUMN counter      BIGINT  NOT NULL DEFAULT 0,
     ADD COLUMN may_have_run BOOLEAN NOT NULL DEFAULT false;
-
--- Cards that wait for an answer now: the counter of their last message.
-UPDATE card_execution_states s
-   SET counter = ('x' || lpad(m.counter_hex, 16, '0'))::bit(64)::bigint
-  FROM campaign_card_latest l, message_history m
- WHERE s.campaign_id = l.campaign_id AND s.card_id = l.card_id AND s.transition_seq = l.transition_seq
-   AND l.status IN ('pending', 'queued', 'awaiting_dlr', 'awaiting_mo')
-   AND m.id = l.last_msg_id AND m.counter_hex <> '';
 
 CREATE OR REPLACE VIEW campaign_stats AS
 SELECT campaign_id,

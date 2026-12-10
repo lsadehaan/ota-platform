@@ -342,6 +342,9 @@ func (w *CardWorker) handleActivate(ctx context.Context, event *pipeline.CardEve
 		if isAwaiting(prev.Status) && prev.CurrentStep == event.Step && prev.RetryCount == event.RetryCount {
 			return nil
 		}
+		if event.Step < prev.CurrentStep || event.Step == prev.CurrentStep && event.RetryCount < prev.RetryCount {
+			return nil // the card moved on, e.g. its answer came before this resend
+		}
 	}
 
 	// 4. One campaign at a time per card: take the card's lease or queue.
@@ -616,7 +619,6 @@ func (w *CardWorker) handleReceipt(ctx context.Context, event *pipeline.CardEven
 		if cmd != nil && cmd.ExpectResponse {
 			next := *state
 			next.Status = "awaiting_mo"
-			next.MayHaveRun = campaignCtx.params.CampaignType != "scp81"
 			note := ""
 			if unknown {
 				note = dlrErrorText(event) + "; waiting for the card's answer"
@@ -727,7 +729,10 @@ func (w *CardWorker) handleMO(ctx context.Context, event *pipeline.CardEvent) er
 		logMO("stale", "answer to an earlier message")
 		return nil
 	}
-	if !isAwaiting(state.Status) {
+	// A card about to be sent the same packet again can still answer the copy
+	// it has.
+	waiting := isAwaiting(state.Status)
+	if !waiting && (isFinal(state.Status) || state.Counter == 0) {
 		return stale()
 	}
 	if len(payload) == 0 {
@@ -763,6 +768,9 @@ func (w *CardWorker) handleMO(ctx context.Context, event *pipeline.CardEvent) er
 	// another step does not.
 	sameCounter := err == nil && bytes.Equal(resp.Counter[:], counterBytes(state.Counter))
 	if !sameCounter && (mtID != state.LastMsgID || event.MsgID == "" && err == nil && counterKnown(resp)) {
+		return stale()
+	}
+	if !waiting && (!sameCounter || campaignCtx.params.CampaignType == "scp81") {
 		return stale()
 	}
 	if err != nil {
@@ -826,14 +834,11 @@ func (w *CardWorker) handleMO(ctx context.Context, event *pipeline.CardEvent) er
 	if por.OK {
 		return w.advanceOrComplete(ctx, event.CampaignID, event.CardID, state, campaignCtx.commands, por)
 	}
-	if resp.StatusCode == gsm0348.RespCNTRLow && state.RetryCount > 0 && campaignCtx.params.CampaignType != "scp81" {
-		// The card refused a resend because it has processed this counter: an
-		// earlier attempt arrived. Its result is lost.
-		if !cmd.ExpectResponse {
-			return w.advanceOrComplete(ctx, event.CampaignID, event.CardID, state, campaignCtx.commands, por)
-		}
+	if state.MayHaveRun && resp.StatusCode != gsm0348.RespOK {
+		// The card refused this copy (often as a counter it already
+		// processed). That says nothing about the earlier one.
 		return w.finishWith(ctx, event.CampaignID, event.CardID, state, "unknown", state.CurrentStep, state.RetryCount, state.LastMsgID,
-			"the card refused the resend because it already processed an earlier attempt, whose answer was lost", por)
+			errText+"; an earlier attempt may have run the command", por)
 	}
 	return w.finishWith(ctx, event.CampaignID, event.CardID, state, "failed", state.CurrentStep, state.RetryCount, state.LastMsgID, errText, por)
 }
