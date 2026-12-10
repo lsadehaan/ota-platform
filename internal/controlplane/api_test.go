@@ -164,9 +164,11 @@ func TestProfileValidation(t *testing.T) {
 	}
 	plain := labApplication("b00013")
 	plain["ciphered"], plain["por_ciphered"] = false, false
-	if a3 := e.must(201, "POST", "/api/v1/profiles/"+pid+"/applications", plain).data(); a3["ciphered"] != false {
+	a3 := e.must(201, "POST", "/api/v1/profiles/"+pid+"/applications", plain).data()
+	if a3["ciphered"] != false {
 		t.Fatalf("plain application: %v", a3)
 	}
+	e.must(200, "DELETE", "/api/v1/profiles/"+pid+"/applications/"+a3["id"].(string), nil)
 	upd := e.must(200, "PUT", "/api/v1/profiles/"+pid+"/applications/"+a2["id"].(string), map[string]any{"kic_keyset_id": 2}).data()
 	if upd["kic_keyset_id"].(float64) != 2 || upd["tar"] != "b00012" {
 		t.Fatalf("update application: %v", upd)
