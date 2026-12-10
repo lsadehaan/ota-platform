@@ -58,6 +58,10 @@ updates:
     # Skip releases younger than a week, in case one is withdrawn.
     cooldown:
       default-days: 7
+    ignore:
+      # Raised by hand, to long-term support versions only.
+      - dependency-name: "node"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
     groups:
       minor-and-patch:
         patterns: ["*"]
