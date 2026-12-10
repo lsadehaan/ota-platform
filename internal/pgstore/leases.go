@@ -144,8 +144,8 @@ func (s *LeaseStore) ReadyQueued(ctx context.Context) ([]executor.QueuedCard, er
 		       l.campaign_id::text AS campaign_id, l.card_id::text AS card_id,
 		       l.current_step AS step, l.retry_count AS retry_count
 		FROM campaign_card_latest l JOIN campaigns c ON c.id = l.campaign_id
-		WHERE c.status = 'running' AND l.status = 'queued'
-		  AND l.campaign_id IN (SELECT id FROM campaigns WHERE status = 'running')
+		WHERE l.campaign_id = ANY(ARRAY(SELECT id FROM campaigns WHERE status = 'running'))
+		  AND l.status = 'queued'
 		  AND NOT EXISTS (SELECT 1 FROM card_leases WHERE card_leases.card_id = l.card_id
 		                  AND (card_leases.campaign_id = l.campaign_id OR ` + holderActiveSQL + `))
 		ORDER BY l.card_id, c.started_at NULLS LAST, c.created_at`).Scan(&rows).Error
@@ -163,7 +163,7 @@ func (s *LeaseStore) Overdue(ctx context.Context, timeout time.Duration) ([]exec
 		SELECT l.campaign_id::text AS campaign_id, l.card_id::text AS card_id,
 		       COALESCE(l.last_msg_id::text, '') AS msg_id, l.status AS status
 		FROM campaign_card_latest l
-		WHERE l.campaign_id IN (SELECT id FROM campaigns WHERE status IN ('running', 'paused'))
+		WHERE l.campaign_id = ANY(ARRAY(SELECT id FROM campaigns WHERE status IN ('running', 'paused')))
 		  AND l.status IN ('awaiting_dlr', 'awaiting_mo', 'awaiting_session', 'in_session')
 		  AND l.updated_at < ?`, time.Now().Add(-timeout)).Scan(&rows).Error
 	if err != nil {
