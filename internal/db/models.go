@@ -33,7 +33,7 @@ type Application struct {
 	KIdMode           string    `gorm:"column:kid_mode;not null;default:'TRIPLE_DES_CBC_2_KEYS'" json:"kid_mode"`
 	KIdKeysetID       int16     `gorm:"column:kid_keyset_id;not null;default:1" json:"kid_keyset_id"`
 	CertificationMode string    `gorm:"not null;default:'CC'" json:"certification_mode"`
-	Ciphered          bool      `gorm:"not null;default:true" json:"ciphered"`
+	Ciphered          bool      `gorm:"not null" json:"ciphered"`
 	CounterMode       string    `gorm:"not null;default:'COUNTER_REPLAY_OR_CHECK'" json:"counter_mode"`
 	PORMode           string    `gorm:"column:por_mode;not null;default:'REPLY_ALWAYS'" json:"por_mode"`
 	PORProtocol       string    `gorm:"column:por_protocol;not null;default:'SMS_SUBMIT'" json:"por_protocol"`
@@ -97,7 +97,7 @@ type CampaignCommand struct {
 	Sequence       int         `gorm:"not null" json:"sequence"`
 	ApplicationID  uuid.UUID   `gorm:"type:uuid;not null" json:"application_id"`
 	Script         []byte      `gorm:"type:bytea;not null" json:"script"`
-	ExpectResponse bool        `gorm:"not null;default:true" json:"expect_response"`
+	ExpectResponse bool        `gorm:"not null" json:"expect_response"`
 	Campaign       Campaign    `gorm:"foreignKey:CampaignID" json:"campaign,omitempty"`
 	Application    Application `gorm:"foreignKey:ApplicationID" json:"application,omitempty"`
 }

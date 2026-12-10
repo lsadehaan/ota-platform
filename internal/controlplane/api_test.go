@@ -162,6 +162,11 @@ func TestProfileValidation(t *testing.T) {
 	if r := e.admin("PUT", "/api/v1/profiles/"+pid+"/applications/"+a2["id"].(string), map[string]any{"tar": "b00011"}); r.Status != http.StatusConflict {
 		t.Fatalf("update to duplicate TAR: %d", r.Status)
 	}
+	plain := labApplication("b00013")
+	plain["ciphered"], plain["por_ciphered"] = false, false
+	if a3 := e.must(201, "POST", "/api/v1/profiles/"+pid+"/applications", plain).data(); a3["ciphered"] != false {
+		t.Fatalf("plain application: %v", a3)
+	}
 	upd := e.must(200, "PUT", "/api/v1/profiles/"+pid+"/applications/"+a2["id"].(string), map[string]any{"kic_keyset_id": 2}).data()
 	if upd["kic_keyset_id"].(float64) != 2 || upd["tar"] != "b00012" {
 		t.Fatalf("update application: %v", upd)
@@ -347,12 +352,17 @@ func TestTemplateCampaign(t *testing.T) {
 	// Raw commands.
 	raw := e.must(201, "POST", "/api/v1/campaigns", map[string]any{
 		"name":     "raw",
-		"commands": []any{map[string]any{"application_id": f.appID, "script_hex": "00A4 000C 026F 7B", "expect_response": true}, map[string]any{"application_id": f.appID, "script_hex": "00b0000001"}},
+		"commands": []any{map[string]any{"application_id": f.appID, "script_hex": "00A4 000C 026F 7B", "expect_response": false}, map[string]any{"application_id": f.appID, "script_hex": "00b0000001"}},
 		"card_ids": f.cardIDs,
 	}).data()
 	if raw["campaign_type"] != "script" || raw["summary"] != "2 commands" || raw["template_id"] != nil ||
 		raw["commands"].([]any)[0].(map[string]any)["script_hex"] != "00a4000c026f7b" {
 		t.Fatalf("raw campaign: %v", raw)
+	}
+	for i, want := range []bool{false, true} { // true is the default
+		if got := raw["commands"].([]any)[i].(map[string]any)["expect_response"]; got != want {
+			t.Fatalf("command %d: expect_response %v", i+1, got)
+		}
 	}
 
 	// Validation.
