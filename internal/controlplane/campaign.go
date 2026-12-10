@@ -331,6 +331,11 @@ func (cs *CampaignService) RetryFailed(ctx context.Context, id uuid.UUID) error 
 		if len(reset) == 0 {
 			return errConflict("The campaign has no failed cards.")
 		}
+		if cs.redis != nil {
+			for _, cardID := range reset {
+				cs.redis.ForgetCardState(id.String(), cardID.String())
+			}
+		}
 		if err := setStatus(ctx, tx, id, map[string]any{"status": "running", "completed_at": nil}); err != nil {
 			return err
 		}

@@ -104,6 +104,24 @@ type CardEvent struct {
 	Timestamp time.Time `json:"timestamp"`
 }
 
+// Statuses of a card.dlr_received event for a submit without a receipt.
+const (
+	DLRFailedSubmit        = "FAILED_SUBMIT"         // the SMSC refused the message
+	DLRFailedPartialSubmit = "FAILED_PARTIAL_SUBMIT" // it has some parts, not all
+	DLRUnansweredSubmit    = "UNANSWERED_SUBMIT"     // it may have the whole message
+)
+
+// NotDelivered reports whether a receipt status says for certain that the
+// message did not reach the card. DELIVRD says that it did; with any other
+// status (UNKNOWN) it may have.
+func NotDelivered(status string) bool {
+	switch status {
+	case "UNDELIV", "EXPIRED", "DELETED", "REJECTD", DLRFailedSubmit, DLRFailedPartialSubmit:
+		return true
+	}
+	return false
+}
+
 // CardStateChange represents a card state machine transition.
 type CardStateChange struct {
 	CampaignID    string    `json:"campaign_id"`
@@ -117,6 +135,8 @@ type CardStateChange struct {
 	LastErrCode   string    `json:"last_error_code,omitempty"`
 	Timestamp     time.Time `json:"timestamp"`
 	TransitionSeq int64     `json:"transition_seq,omitempty"`
+	Counter       int64     `json:"counter,omitempty"`
+	MayHaveRun    []string  `json:"may_have_run,omitempty"`
 	// PoR that decided this state (written with it), or nil.
 	PoR *PoR `json:"por,omitempty"`
 }

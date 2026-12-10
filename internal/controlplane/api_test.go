@@ -162,6 +162,13 @@ func TestProfileValidation(t *testing.T) {
 	if r := e.admin("PUT", "/api/v1/profiles/"+pid+"/applications/"+a2["id"].(string), map[string]any{"tar": "b00011"}); r.Status != http.StatusConflict {
 		t.Fatalf("update to duplicate TAR: %d", r.Status)
 	}
+	plain := labApplication("b00013")
+	plain["ciphered"], plain["por_ciphered"] = false, false
+	a3 := e.must(201, "POST", "/api/v1/profiles/"+pid+"/applications", plain).data()
+	if a3["ciphered"] != false {
+		t.Fatalf("plain application: %v", a3)
+	}
+	e.must(200, "DELETE", "/api/v1/profiles/"+pid+"/applications/"+a3["id"].(string), nil)
 	upd := e.must(200, "PUT", "/api/v1/profiles/"+pid+"/applications/"+a2["id"].(string), map[string]any{"kic_keyset_id": 2}).data()
 	if upd["kic_keyset_id"].(float64) != 2 || upd["tar"] != "b00012" {
 		t.Fatalf("update application: %v", upd)
@@ -347,12 +354,17 @@ func TestTemplateCampaign(t *testing.T) {
 	// Raw commands.
 	raw := e.must(201, "POST", "/api/v1/campaigns", map[string]any{
 		"name":     "raw",
-		"commands": []any{map[string]any{"application_id": f.appID, "script_hex": "00A4 000C 026F 7B", "expect_response": true}, map[string]any{"application_id": f.appID, "script_hex": "00b0000001"}},
+		"commands": []any{map[string]any{"application_id": f.appID, "script_hex": "00A4 000C 026F 7B", "expect_response": false}, map[string]any{"application_id": f.appID, "script_hex": "00b0000001"}},
 		"card_ids": f.cardIDs,
 	}).data()
 	if raw["campaign_type"] != "script" || raw["summary"] != "2 commands" || raw["template_id"] != nil ||
 		raw["commands"].([]any)[0].(map[string]any)["script_hex"] != "00a4000c026f7b" {
 		t.Fatalf("raw campaign: %v", raw)
+	}
+	for i, want := range []bool{false, true} { // true is the default
+		if got := raw["commands"].([]any)[i].(map[string]any)["expect_response"]; got != want {
+			t.Fatalf("command %d: expect_response %v", i+1, got)
+		}
 	}
 
 	// Validation.
@@ -603,9 +615,12 @@ func TestCampaignCardsAndMessages(t *testing.T) {
 	// Retry the failed card of the running campaign: back to pending at the
 	// first command, with a new shard.
 	shards := e.count("SELECT count(*) FROM campaign_shards WHERE campaign_id = ?", id)
+	// A card whose command may have run is not sent again with the failed ones.
+	e.exec(`INSERT INTO card_execution_states (card_id, campaign_id, status, current_step, retry_count, transition_seq, updated_at)
+		VALUES (?, ?, 'unknown', 1, 0, 3, now())`, f.cardIDs[0], id)
 	retried := e.must(200, "POST", "/api/v1/campaigns/"+id+"/retry-failed", nil).data()
 	rs := retried["stats"].(map[string]any)
-	if retried["status"] != "running" || rs["failed"].(float64) != 0 || rs["pending"].(float64) != 1 {
+	if retried["status"] != "running" || rs["failed"].(float64) != 0 || rs["pending"].(float64) != 1 || rs["unknown"].(float64) != 1 {
 		t.Fatalf("retry: %v", retried)
 	}
 	if n := e.count("SELECT count(*) FROM campaign_shards WHERE campaign_id = ?", id); n != shards+1 {

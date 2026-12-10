@@ -206,7 +206,7 @@ function CampaignView({ id }: { id: string }) {
   if (campaign.isLoading) return <Loading />
   if (campaign.error) return <ErrorBox error={campaign.error} />
   const c = campaign.data!
-  const st = c.stats ?? { total: 0, pending: 0, queued: 0, in_progress: 0, completed: 0, failed: 0, skipped: 0, progress_percent: 0 }
+  const st = c.stats ?? { total: 0, pending: 0, queued: 0, in_progress: 0, completed: 0, failed: 0, unknown: 0, skipped: 0, progress_percent: 0 }
   const liveRow = openRow ? cards.data?.data.find((r) => r.card_id === openRow.card_id) ?? openRow : null
 
   return (
@@ -240,17 +240,24 @@ function CampaignView({ id }: { id: string }) {
             <Progress value={st.progress_percent} className="h-3" aria-label="Campaign progress" />
             <span className="w-12 text-right text-sm font-medium tabular-nums">{Math.round(st.progress_percent)}%</span>
           </div>
-          <div className="grid grid-cols-3 gap-3 md:grid-cols-6">
+          <div className="grid grid-cols-3 gap-3 md:grid-cols-7">
             <Stat label="Total" value={st.total} />
             <Stat label="Pending" value={st.pending} />
             <Stat label="Queued" value={st.queued} tone={st.queued ? "text-amber-700" : ""} />
             <Stat label="In progress" value={st.in_progress} tone={st.in_progress ? "text-blue-700" : ""} />
             <Stat label="Completed" value={st.completed} tone={st.completed ? "text-green-700" : ""} />
             <Stat label="Failed" value={st.failed} tone={st.failed ? "text-red-700" : ""} />
+            <Stat label="Unknown" value={st.unknown} tone={st.unknown ? "text-amber-700" : ""} />
           </div>
           {st.queued > 0 && (
             <p className="text-xs text-muted-foreground">
               Queued cards are busy with another campaign. A card runs one campaign at a time, in start order.
+            </p>
+          )}
+          {st.unknown > 0 && (
+            <p className="text-xs text-muted-foreground">
+              Unknown cards got the command, or may have, but did not confirm it. &quot;Retry failed cards&quot; leaves them out,
+              because a new send could run the command twice. Read the changed file with a new campaign before you send again.
             </p>
           )}
           <DefinitionList

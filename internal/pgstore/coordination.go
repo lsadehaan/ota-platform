@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -175,7 +176,7 @@ func (s *CoordinationStore) SetCampaignStatus(ctx context.Context, campaignID, s
 func (s *CoordinationStore) SetCardState(_ context.Context, campaignID, cardID string, state *redispkg.CardState) error {
 	key := campaignID + "/" + cardID
 	s.cardStates.Store(key, state)
-	if state.Status != "completed" && state.Status != "failed" && state.Status != "skipped" {
+	if !redispkg.IsFinalStatus(state.Status) {
 		s.evictAt.Delete(key) // e.g. retry-failed put the card back to work
 	}
 	return nil
@@ -188,6 +189,14 @@ func (s *CoordinationStore) SetCardState(_ context.Context, campaignID, cardID s
 func (s *CoordinationStore) EvictCardState(campaignID, cardID string) {
 	s.evictAt.Store(campaignID+"/"+cardID, time.Now().Add(finalStateTTL))
 	s.janitor.Do(func() { go s.evictLoop() })
+}
+
+// ForgetCardState drops the cached state of a card whose database state was
+// changed by someone else than the executor (retry-failed).
+func (s *CoordinationStore) ForgetCardState(campaignID, cardID string) {
+	key := campaignID + "/" + cardID
+	s.evictAt.Delete(key)
+	s.cardStates.Delete(key)
 }
 
 // finalStateTTL is far longer than the batched writer's flush interval.
@@ -208,7 +217,8 @@ func (s *CoordinationStore) evictLoop() {
 }
 
 // GetCardState returns card state from the local cache or Postgres.
-// Returns (nil, nil) if not found.
+// Returns (nil, nil) if not found. A final state read from Postgres is not
+// cached: retry-failed may be about to change it.
 func (s *CoordinationStore) GetCardState(ctx context.Context, campaignID, cardID string) (*redispkg.CardState, error) {
 	key := campaignID + "/" + cardID
 	if v, ok := s.cardStates.Load(key); ok {
@@ -236,7 +246,13 @@ func (s *CoordinationStore) GetCardState(ctx context.Context, campaignID, cardID
 		RetryCount:    row.RetryCount,
 		LastMsgID:     lastMsgID,
 		TransitionSeq: row.TransitionSeq,
+		Counter:       row.Counter,
 	}
-	s.cardStates.Store(key, state)
+	if row.MayHaveRun != "" {
+		state.MayHaveRun = strings.Split(row.MayHaveRun, ",")
+	}
+	if !redispkg.IsFinalStatus(state.Status) {
+		s.cardStates.Store(key, state)
+	}
 	return state, nil
 }

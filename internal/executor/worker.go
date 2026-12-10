@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -342,6 +343,9 @@ func (w *CardWorker) handleActivate(ctx context.Context, event *pipeline.CardEve
 		if isAwaiting(prev.Status) && prev.CurrentStep == event.Step && prev.RetryCount == event.RetryCount {
 			return nil
 		}
+		if event.Step < prev.CurrentStep || event.Step == prev.CurrentStep && event.RetryCount < prev.RetryCount {
+			return nil // the card moved on, e.g. its answer came before this resend
+		}
 	}
 
 	// 4. One campaign at a time per card: take the card's lease or queue.
@@ -352,11 +356,12 @@ func (w *CardWorker) handleActivate(ctx context.Context, event *pipeline.CardEve
 		}
 		if !acquired {
 			if prev == nil || prev.Status != "queued" {
-				if err := w.transition(ctx, event.CampaignID, event.CardID, prev, redispkg.CardState{
-					CurrentStep: event.Step,
-					Status:      "queued",
-					RetryCount:  event.RetryCount,
-				}, "waiting for campaign "+holder, time.Now(), nil); err != nil {
+				queued := redispkg.CardState{CurrentStep: event.Step, Status: "queued", RetryCount: event.RetryCount}
+				if prev != nil {
+					queued.Counter, queued.MayHaveRun = prev.Counter, prev.MayHaveRun
+				}
+				if err := w.transition(ctx, event.CampaignID, event.CardID, prev, queued,
+					"waiting for campaign "+holder, time.Now(), nil); err != nil {
 					return err
 				}
 				w.broadcastCard(event.CampaignID, event.CardID, map[string]interface{}{"status": "queued"})
@@ -398,15 +403,22 @@ func (w *CardWorker) handleActivate(ctx context.Context, event *pipeline.CardEve
 		}
 	}
 
-	// 7. Next counter value. The card accepts a command only if its CNTR is
-	// higher than the last one it processed.
-	counterVal, err := w.counterStore.IncrCounter(ctx, event.CardID, cmd.ApplicationID)
-	if err != nil {
-		return fmt.Errorf("incr counter: %w", err)
+	// 7. Counter value. The first send of a step takes the next one. A resend
+	// keeps it and so is the same packet: a card that already processed it
+	// refuses it (TS 102 225 5.1.4) instead of running the command twice. An
+	// SCP81 trigger only makes the card connect, and each one is new.
+	var counterVal int64
+	var mayHaveRun []string
+	if prev != nil && campaignParams.CampaignType != "scp81" {
+		counterVal, mayHaveRun = prev.Counter, prev.MayHaveRun
 	}
-	var counter [5]byte
-	binary.BigEndian.PutUint32(counter[1:], uint32(counterVal))
-	counter[0] = byte(counterVal >> 32)
+	if counterVal == 0 {
+		counterVal, err = w.counterStore.IncrCounter(ctx, event.CardID, cmd.ApplicationID)
+		if err != nil {
+			return fmt.Errorf("incr counter: %w", err)
+		}
+	}
+	counter := [5]byte(counterBytes(counterVal))
 
 	// 8. Secured packet. For an SCP81 campaign the secured data is the
 	// card's administration session trigger.
@@ -471,6 +483,8 @@ func (w *CardWorker) handleActivate(ctx context.Context, event *pipeline.CardEve
 		RetryCount:  event.RetryCount,
 		LastMsgID:   msgID,
 		LastEventID: event.EventID,
+		Counter:     counterVal,
+		MayHaveRun:  mayHaveRun,
 	}, "", now, nil); err != nil {
 		return err
 	}
@@ -516,7 +530,7 @@ func (w *CardWorker) handleActivate(ctx context.Context, event *pipeline.CardEve
 	opStart = time.Now()
 	if _, err := w.smsProducer.Publish(ctx, event.CardID, smsMsg); err != nil {
 		w.logLogUpdate(ctx, event.CardID, msgID, map[string]interface{}{"status": "send_failed", "error_code": err.Error()})
-		return w.retryOrFail(ctx, event.CampaignID, event.CardID, "could not hand the SMS to the gateway: "+err.Error())
+		return w.retryOrFail(ctx, event.CampaignID, event.CardID, "could not hand the SMS to the gateway: "+err.Error(), false)
 	}
 	w.telemetry.recordOp(ctx, "activate", "send_sms", time.Since(opStart))
 
@@ -580,6 +594,15 @@ func (w *CardWorker) handleReceipt(ctx context.Context, event *pipeline.CardEven
 		"msg_id": event.MsgID, "dlr_status": event.DLRStatus,
 	})
 
+	if state != nil && slices.Contains(state.MayHaveRun, event.MsgID) {
+		// An earlier attempt's report. It did not reach the card after all.
+		if pipeline.NotDelivered(event.DLRStatus) && !event.HasPoR {
+			next := *state
+			next.MayHaveRun = without(state.MayHaveRun, event.MsgID)
+			return w.transition(ctx, event.CampaignID, event.CardID, state, next, dlrErrorText(event), time.Now(), nil)
+		}
+		return nil
+	}
 	if state == nil || event.MsgID != state.LastMsgID || state.Status != "awaiting_dlr" {
 		// An older attempt's report, or the PoR already moved the card on.
 		return nil
@@ -588,46 +611,66 @@ func (w *CardWorker) handleReceipt(ctx context.Context, event *pipeline.CardEven
 		return nil
 	}
 
-	if event.DLRStatus == "DELIVRD" {
+	delivered := event.DLRStatus == "DELIVRD"
+	if !delivered && event.HasPoR {
+		// The handset's report carries the card's response packet: that PoR
+		// (a separate event) says what happened.
+		return nil
+	}
+	unknown := !delivered && !pipeline.NotDelivered(event.DLRStatus)
+	if delivered || unknown {
 		campaignCtx, err := w.loadCampaignContext(ctx, event.CampaignID)
 		if err != nil {
 			return fmt.Errorf("load campaign context: %w", err)
 		}
 		cmd := campaignCtx.commandByStep[state.CurrentStep]
-		if cmd != nil && !cmd.ExpectResponse && campaignCtx.params.CampaignType == "scp81" {
-			return w.awaitSession(ctx, event.CampaignID, event.CardID, state)
-		}
+		// With an unknown outcome the card's answer or its admin session can
+		// still come, and it settles the question.
 		if cmd != nil && cmd.ExpectResponse {
 			next := *state
 			next.Status = "awaiting_mo"
-			if err := w.transition(ctx, event.CampaignID, event.CardID, state, next, "", time.Now(), nil); err != nil {
+			note := ""
+			if unknown {
+				note = dlrErrorText(event) + "; waiting for the card's answer"
+			}
+			if err := w.transition(ctx, event.CampaignID, event.CardID, state, next, note, time.Now(), nil); err != nil {
 				return err
 			}
 			w.broadcastCard(event.CampaignID, event.CardID, map[string]interface{}{"status": "awaiting_mo"})
 			return nil
 		}
-		return w.advanceOrComplete(ctx, event.CampaignID, event.CardID, state, campaignCtx.commands, nil)
+		if cmd != nil && campaignCtx.params.CampaignType == "scp81" {
+			return w.awaitSession(ctx, event.CampaignID, event.CardID, state)
+		}
+		if delivered {
+			if event.HasPoR {
+				return nil // the card's answer, handled next, can still refuse the command
+			}
+			return w.advanceOrComplete(ctx, event.CampaignID, event.CardID, state, campaignCtx.commands, nil)
+		}
 	}
-
-	// Not delivered. When the handset's report carries the card's response
-	// packet, that PoR (a separate event) says what went wrong.
-	if event.HasPoR {
-		return nil
+	reason := "dlr_failure"
+	if unknown {
+		reason = "dlr_unknown"
 	}
-	w.telemetry.recordRetry(ctx, "dlr_failure")
-	return w.retryOrFail(ctx, event.CampaignID, event.CardID, dlrErrorText(event))
+	w.telemetry.recordRetry(ctx, reason)
+	return w.retryOrFail(ctx, event.CampaignID, event.CardID, dlrErrorText(event), unknown)
 }
 
-// dlrErrorText explains a failed delivery in plain words.
+// dlrErrorText explains a receipt that does not confirm the delivery.
 func dlrErrorText(event *pipeline.CardEvent) string {
 	var b strings.Builder
-	switch event.DLRStatus {
-	case "FAILED_SUBMIT":
+	switch {
+	case event.DLRStatus == pipeline.DLRFailedSubmit:
 		b.WriteString("the SMSC refused the message")
-	case "FAILED_PARTIAL_SUBMIT":
-		b.WriteString("the SMSC refused part of the message")
-	default:
+	case event.DLRStatus == pipeline.DLRFailedPartialSubmit:
+		b.WriteString("the SMSC did not accept every part of the message")
+	case event.DLRStatus == pipeline.DLRUnansweredSubmit:
+		b.WriteString("the SMSC did not say whether it accepted the message")
+	case pipeline.NotDelivered(event.DLRStatus):
 		b.WriteString("not delivered (" + event.DLRStatus + ")")
+	default:
+		b.WriteString("the network does not know whether the message was delivered (" + event.DLRStatus + ")")
 	}
 	if event.ErrorCode != "" && event.ErrorCode != "000" {
 		b.WriteString(", error " + event.ErrorCode)
@@ -695,9 +738,15 @@ func (w *CardWorker) handleMO(ctx context.Context, event *pipeline.CardEvent) er
 		mtID = state.LastMsgID
 	}
 	moEntry.MTID = mtID
-	if mtID != state.LastMsgID || !isAwaiting(state.Status) {
+	stale := func() error {
 		logMO("stale", "answer to an earlier message")
 		return nil
+	}
+	// A card about to be sent the same packet again can still answer the copy
+	// it has.
+	waiting := isAwaiting(state.Status)
+	if !waiting && (isFinal(state.Status) || state.Counter == 0) {
+		return stale()
 	}
 	if len(payload) == 0 {
 		// A report without user data (e.g. an RP-ACK whose TP-UD is empty
@@ -727,11 +776,25 @@ func (w *CardWorker) handleMO(ctx context.Context, event *pipeline.CardEvent) er
 	opStart := time.Now()
 	resp, err := buildSecProfileFromCache(cmd).ParseResponsePacket(payload, kic, kid)
 	w.telemetry.recordOp(ctx, "mo", "parse_response", time.Since(opStart))
+	// The answer to an earlier attempt of this step counts: the attempts are
+	// the same packet, and the answer repeats its counter. The answer to
+	// another step does not.
+	sameCounter := err == nil && bytes.Equal(resp.Counter[:], counterBytes(state.Counter))
+	if !sameCounter && (mtID != state.LastMsgID || event.MsgID == "" && err == nil && counterKnown(resp)) {
+		return stale()
+	}
+	if !waiting && (!sameCounter || campaignCtx.params.CampaignType == "scp81") {
+		return stale()
+	}
 	if err != nil {
-		errText := fmt.Sprintf("the card's answer could not be decoded: %v", err)
+		errText := fmt.Sprintf("the card answered, but the answer could not be decoded: %v", err)
 		logMO("undecodable", errText)
 		w.logLogUpdate(ctx, event.CardID, mtID, map[string]interface{}{"status": "failed", "error_code": errText, "mo_id": moID})
-		return w.finish(ctx, event.CampaignID, event.CardID, state, "failed", state.CurrentStep, state.RetryCount, state.LastMsgID, errText)
+		status := "unknown"
+		if campaignCtx.params.CampaignType == "scp81" {
+			status = "failed" // a trigger changes nothing on the card
+		}
+		return w.finish(ctx, event.CampaignID, event.CardID, state, status, state.CurrentStep, state.RetryCount, state.LastMsgID, errText)
 	}
 	if !bytes.Equal(resp.TAR[:], cmd.TAR) {
 		logMO("other_tar", fmt.Sprintf("response for TAR %x, expected %x", resp.TAR[:], cmd.TAR))
@@ -784,7 +847,31 @@ func (w *CardWorker) handleMO(ctx context.Context, event *pipeline.CardEvent) er
 	if por.OK {
 		return w.advanceOrComplete(ctx, event.CampaignID, event.CardID, state, campaignCtx.commands, por)
 	}
+	if resp.StatusCode != gsm0348.RespOK && len(otherAttempts(state, waiting, event.MsgID)) > 0 {
+		// The card refused this copy (often as a counter it already
+		// processed). That says nothing about another one.
+		return w.finishWith(ctx, event.CampaignID, event.CardID, state, "unknown", state.CurrentStep, state.RetryCount, state.LastMsgID,
+			errText+"; another attempt may have run the command", por)
+	}
 	return w.finishWith(ctx, event.CampaignID, event.CardID, state, "failed", state.CurrentStep, state.RetryCount, state.LastMsgID, errText, por)
+}
+
+// otherAttempts returns the attempts of the step that may have reached the
+// card besides the one it answered. answered is that one's message if known:
+// an answer by SMS-SUBMIT does not say it, but with one candidate it is clear.
+func otherAttempts(state *redispkg.CardState, waiting bool, answered string) []string {
+	ids := state.MayHaveRun
+	if waiting && !slices.Contains(ids, state.LastMsgID) {
+		ids = append(slices.Clone(ids), state.LastMsgID)
+	}
+	if answered == "" && len(ids) == 1 {
+		return nil
+	}
+	return without(ids, answered)
+}
+
+func without(ids []string, id string) []string {
+	return slices.DeleteFunc(slices.Clone(ids), func(s string) bool { return s == id })
 }
 
 // decodePoR turns a parsed response packet into the API's PoR.
@@ -833,20 +920,22 @@ func (w *CardWorker) handleTimeout(ctx context.Context, event *pipeline.CardEven
 	errText := fmt.Sprintf("no delivery report within %d s", secs)
 	switch state.Status {
 	case "awaiting_mo":
-		errText = fmt.Sprintf("delivered, but no proof of receipt from the card within %d s", secs)
+		errText = fmt.Sprintf("no proof of receipt from the card within %d s", secs)
 	case "awaiting_session":
-		errText = fmt.Sprintf("trigger delivered, but the card did not open an admin session within %d s", secs)
+		errText = fmt.Sprintf("the card did not open an admin session within %d s", secs)
 	case "in_session":
 		errText = fmt.Sprintf("the admin session did not finish within %d s", secs)
 	}
 	w.logLogUpdate(ctx, event.CardID, event.MsgID, map[string]interface{}{"status": "timeout", "error_code": errText})
 	w.telemetry.recordRetry(ctx, "timeout")
-	return w.retryOrFail(ctx, event.CampaignID, event.CardID, errText)
+	return w.retryOrFail(ctx, event.CampaignID, event.CardID, errText, true)
 }
 
-// retryOrFail resends the card's current step if attempts are left,
-// otherwise marks the card failed.
-func (w *CardWorker) retryOrFail(ctx context.Context, campaignID, cardID, errText string) error {
+// retryOrFail resends the card's current step if attempts are left, otherwise
+// ends the card: failed, or unknown if the command may have run on the card.
+// mayHaveRun says so for the attempt that just ended; then the command is sent
+// again only if the card checks the counter and so refuses a second copy.
+func (w *CardWorker) retryOrFail(ctx context.Context, campaignID, cardID, errText string, mayHaveRun bool) error {
 	state, err := w.redis.GetCardState(ctx, campaignID, cardID)
 	if err != nil {
 		return fmt.Errorf("get card state: %w", err)
@@ -858,7 +947,18 @@ func (w *CardWorker) retryOrFail(ctx context.Context, campaignID, cardID, errTex
 	if err != nil {
 		return fmt.Errorf("load campaign context: %w", err)
 	}
-	if state.RetryCount+1 < campaignCtx.params.MaxRetries {
+	// An SCP81 trigger changes nothing on the card.
+	if mayHaveRun && campaignCtx.params.CampaignType != "scp81" {
+		s := *state
+		s.MayHaveRun = append(slices.Clone(state.MayHaveRun), state.LastMsgID)
+		state = &s
+	}
+	again := state.RetryCount+1 < campaignCtx.params.MaxRetries
+	if cmd := campaignCtx.commandByStep[state.CurrentStep]; again && len(state.MayHaveRun) > 0 && !checksCounter(cmd) {
+		again = false
+		errText += "; not sent again, because the card does not check the counter and could run the command twice"
+	}
+	if again {
 		next := *state
 		next.Status = "pending"
 		next.RetryCount = state.RetryCount + 1
@@ -882,6 +982,7 @@ func (w *CardWorker) retryOrFail(ctx context.Context, campaignID, cardID, errTex
 		})
 		return err
 	}
+	// finish turns failed into unknown for a command that may have run.
 	return w.finish(ctx, campaignID, cardID, state, "failed", state.CurrentStep, state.RetryCount, state.LastMsgID, errText)
 }
 
@@ -952,6 +1053,7 @@ func (w *CardWorker) advanceOrComplete(ctx context.Context, campaignID, cardID s
 	next.Status = "pending"
 	next.CurrentStep = nextStep
 	next.RetryCount = 0
+	next.Counter, next.MayHaveRun = 0, nil
 	if err := w.transition(ctx, campaignID, cardID, state, next, "", time.Now(), nil); err != nil {
 		return err
 	}
@@ -972,8 +1074,12 @@ func (w *CardWorker) finish(ctx context.Context, campaignID, cardID string, prev
 	return w.finishWith(ctx, campaignID, cardID, prev, status, step, retryCount, lastMsgID, errText, nil)
 }
 
-// finishWith is finish with the PoR that decided the final state.
+// finishWith is finish with the PoR that decided the final state. Without one,
+// a command that may have run on the card ends as unknown, not failed.
 func (w *CardWorker) finishWith(ctx context.Context, campaignID, cardID string, prev *redispkg.CardState, status string, step, retryCount int, lastMsgID, errText string, por *pipeline.PoR) error {
+	if status == "failed" && por == nil && prev != nil && len(prev.MayHaveRun) > 0 {
+		status = "unknown"
+	}
 	if err := w.transition(ctx, campaignID, cardID, prev, redispkg.CardState{
 		CurrentStep: step,
 		Status:      status,
@@ -1061,6 +1167,8 @@ func (w *CardWorker) transition(ctx context.Context, campaignID, cardID string, 
 		LastError:     errText,
 		Timestamp:     ts,
 		TransitionSeq: next.TransitionSeq,
+		Counter:       next.Counter,
+		MayHaveRun:    next.MayHaveRun,
 		PoR:           por,
 	}); err != nil {
 		return fmt.Errorf("write card state: %w", err)
@@ -1084,8 +1192,35 @@ func (w *CardWorker) broadcastCard(campaignID, cardID string, data map[string]in
 	w.wsHub.BroadcastToCampaign(campaignID, &WSEvent{Type: "card_status", CampaignID: campaignID, CardID: cardID, Data: data})
 }
 
-func isFinal(status string) bool {
-	return status == "completed" || status == "failed" || status == "skipped"
+func isFinal(status string) bool { return redispkg.IsFinalStatus(status) }
+
+// checksCounter reports whether the card refuses a counter value it has
+// already processed (TS 102 225 5.1.1, b4 and b5 of the first SPI octet).
+func checksCounter(cmd *redispkg.CampaignCommandCache) bool {
+	if cmd == nil {
+		return false
+	}
+	m := parseCounterMode(cmd.CounterMode)
+	return m == gsm0348.CounterReplayCheck || m == gsm0348.CounterStrict
+}
+
+// counterKnown reports whether the answer says which command it belongs to.
+// Its counter is a copy of the command's, but zero without counters or when
+// the card cannot authenticate the sender (TS 102 225 4.1 and 5.2), and after
+// a key or header error the card may not have read it at all.
+func counterKnown(resp *gsm0348.ResponsePacket) bool {
+	switch resp.StatusCode {
+	case gsm0348.RespRCCCDSFailed, gsm0348.RespCipheringError, gsm0348.RespUnidentifiedSecurityError:
+		return false
+	}
+	return resp.Counter != [5]byte{}
+}
+
+// counterBytes is the CNTR field for a counter value.
+func counterBytes(v int64) []byte {
+	var b [8]byte
+	binary.BigEndian.PutUint64(b[:], uint64(v))
+	return b[3:]
 }
 
 func isAwaiting(status string) bool {
@@ -1459,7 +1594,7 @@ func (w *CardWorker) handleSessionFinished(ctx context.Context, event *pipeline.
 	}
 	if event.Retryable {
 		w.telemetry.recordRetry(ctx, "scp81_session")
-		return w.retryOrFail(ctx, event.CampaignID, event.CardID, errText)
+		return w.retryOrFail(ctx, event.CampaignID, event.CardID, errText, false)
 	}
 	return w.finish(ctx, event.CampaignID, event.CardID, state, "failed", state.CurrentStep, state.RetryCount, state.LastMsgID, errText)
 }

@@ -97,6 +97,7 @@ type loadGenerator struct {
 	logger      *zap.Logger
 	pool        *smpp.Pool
 	startedAt   time.Time
+	submitTime  time.Duration // from the first submit to the last
 	submitLat   latencyStats
 	dlrLat      latencyStats
 	corrMu      sync.Mutex
@@ -244,6 +245,7 @@ func (lg *loadGenerator) runSubmits(ctx context.Context) error {
 			lg.submit(i, payload)
 		}()
 	}
+	lg.submitTime = time.Since(lg.startedAt)
 	return nil
 }
 
@@ -351,6 +353,11 @@ func (lg *loadGenerator) buildSummary() resultSummary {
 		dlrTPS = float64(lg.dlrReceived.Load()) / totalSecs
 	}
 
+	offeredTPS := 0.0
+	if lg.submitTime > 0 {
+		offeredTPS = float64(lg.attempts.Load()) / lg.submitTime.Seconds()
+	}
+
 	return resultSummary{
 		StartedAt:          lg.startedAt,
 		FinishedAt:         finished,
@@ -366,6 +373,7 @@ func (lg *loadGenerator) buildSummary() resultSummary {
 		SubmitSuccess:      lg.success.Load(),
 		SubmitFailures:     lg.failures.Load(),
 		SubmitErrors:       lg.errs,
+		OfferedTPS:         offeredTPS,
 		MaxInFlight:        lg.maxInFlight.Load(),
 		DLRReceived:        lg.dlrReceived.Load(),
 		DLRUnknown:         lg.dlrUnknown.Load(),

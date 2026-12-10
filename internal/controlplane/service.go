@@ -15,6 +15,9 @@ import (
 type CoordinationStore interface {
 	CacheCampaignCommands(ctx context.Context, campaignID string, cmds []redispkg.CampaignCommandCache) error
 	SetCampaignStatus(ctx context.Context, campaignID, status string) error
+	// ForgetCardState makes the executor read the card's state from the
+	// database again.
+	ForgetCardState(campaignID, cardID string)
 }
 
 // QueryStore reads campaign card states and message history, and appends the

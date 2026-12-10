@@ -193,6 +193,7 @@ export interface CampaignStats {
   in_progress: number
   completed: number
   failed: number
+  unknown: number
   skipped: number
   progress_percent: number
 }
@@ -249,6 +250,7 @@ export type CampaignCardStatus =
   | "in_session"
   | "completed"
   | "failed"
+  | "unknown"
   | "skipped"
 
 export interface PoR {

@@ -53,11 +53,14 @@ type InProcessGateway struct {
 	telemetry    *gatewayTelemetry
 }
 
+// multipartState collects the receipts of one message's parts.
 type multipartState struct {
-	mu        sync.Mutex
-	total     int
-	resolved  int
-	anyFailed bool
+	mu       sync.Mutex
+	total    int
+	resolved map[string]bool // SMSC ids of the parts with a receipt
+	status   string          // the worst so far: not delivered, then unknown, then DELIVRD
+	errCode  string          // of that part
+	reported bool            // the executor has the outcome
 }
 
 // NewInProcessGateway creates the gateway and its SMPP pool.
@@ -129,7 +132,7 @@ func (g *InProcessGateway) HandleSendSMS(ctx context.Context, msg pipeline.SendS
 	defer func() { g.telemetry.finishSpan(span, handleErr) }()
 
 	if len(msg.Parts) > 1 {
-		g.multipart.Store(msg.MsgID, &multipartState{total: len(msg.Parts)})
+		g.multipart.Store(msg.MsgID, &multipartState{total: len(msg.Parts), resolved: map[string]bool{}})
 	}
 	mapping := &redispkg.SMPPMapping{MsgID: msg.MsgID, CampaignID: msg.CampaignID, CardID: msg.CardID, MSISDN: msg.MSISDN}
 
@@ -153,7 +156,7 @@ func (g *InProcessGateway) HandleSendSMS(ctx context.Context, msg pipeline.SendS
 		}
 		if err != nil {
 			g.telemetry.recordSubmitFailure(ctx, "submit_error")
-			handleErr = g.handleSubmitFailure(ctx, &msg, submitted, fmt.Errorf("part %d: %w", part.Sequence, err))
+			handleErr = g.handleSubmitFailure(ctx, &msg, submitted, err, fmt.Errorf("part %d: %w", part.Sequence, err))
 			return handleErr
 		}
 		g.telemetry.recordSubmit(ctx, "ok", time.Since(submitStart))
@@ -219,20 +222,24 @@ func (g *InProcessGateway) handleDLR(d *smpp.Deliver) {
 		return
 	}
 
-	status, errCode := receipt.Status, receipt.ErrorCode
-	allResolved, anyFailed, err := g.recordPartDLR(mapping.MsgID, status == "DELIVRD")
-	switch {
-	case errors.Is(err, errNoMultipartTracking):
-		// single part
-	case err != nil:
-		g.logger.Error("multipart DLR tracking error", zap.String("msg_id", mapping.MsgID), zap.Error(err))
+	// The handset's report (TLV 0x1400): for SIM data download its user data
+	// is the card's response packet.
+	tpdu := d.TLVs[TagDeliverReport]
+	var por []byte
+	if len(tpdu) > 0 {
+		rep, err := smsframe.ParseDeliverReport(tpdu, receipt.Status != "DELIVRD")
+		if err != nil {
+			g.logger.Warn("undecodable SMS-DELIVER-REPORT in receipt", zap.String("tpdu", hex.EncodeToString(tpdu)), zap.Error(err))
+		} else if udh, _ := gsm0348.SplitResponseUD(rep.UD); udh != nil {
+			// TS 31.115 4.1: a response packet from the UICC may arrive
+			// without TP-UDHI; it is treated as if the bit were set.
+			por = rep.UD
+		}
+	}
+
+	status, errCode, done := g.recordPartDLR(mapping.MsgID, smscID, receipt.Status, receipt.ErrorCode, por != nil)
+	if !done {
 		return
-	case !allResolved:
-		return
-	case anyFailed:
-		status, errCode = "UNDELIV", "multipart_partial_failure"
-	default:
-		status, errCode = "DELIVRD", ""
 	}
 
 	event := pipeline.CardEvent{
@@ -247,21 +254,14 @@ func (g *InProcessGateway) handleDLR(d *smpp.Deliver) {
 		Timestamp:     time.Now(),
 	}
 
-	// The handset's report (TLV 0x1400): for SIM data download its user data
-	// is the card's response packet.
-	if tpdu := d.TLVs[TagDeliverReport]; len(tpdu) > 0 {
+	if len(tpdu) > 0 {
 		event.DeliverReportHex = hex.EncodeToString(tpdu)
-		rep, err := smsframe.ParseDeliverReport(tpdu, status != "DELIVRD")
-		if err != nil {
-			g.logger.Warn("undecodable SMS-DELIVER-REPORT in receipt", zap.String("tpdu", event.DeliverReportHex), zap.Error(err))
-		} else if udh, _ := gsm0348.SplitResponseUD(rep.UD); udh != nil {
-			// TS 31.115 4.1: a response packet from the UICC may arrive
-			// without TP-UDHI; it is treated as if the bit were set.
-			event.HasPoR = true
-			event.PayloadHex = hex.EncodeToString(rep.UD)
-			event.SourceMSISDN = d.SourceAddr
-			event.Transport = "deliver_report"
-		}
+	}
+	if por != nil {
+		event.HasPoR = true
+		event.PayloadHex = hex.EncodeToString(por)
+		event.SourceMSISDN = d.SourceAddr
+		event.Transport = "deliver_report"
 	}
 	g.bus.DLRCh <- event
 }
@@ -323,11 +323,27 @@ func (g *InProcessGateway) handleMO(d *smpp.Deliver) {
 	}
 }
 
-// handleSubmitFailure reports a refused submit as a failed delivery.
-func (g *InProcessGateway) handleSubmitFailure(ctx context.Context, msg *pipeline.SendSMSMessage, submittedParts int, submitErr error) error {
-	status := "FAILED_SUBMIT"
-	if submittedParts > 0 {
-		status = "FAILED_PARTIAL_SUBMIT"
+// unanswered reports whether the SMSC may have accepted the message although
+// the submit failed: no response came, or the SMSC delivers before it answers
+// and does not know the outcome (command_status 0x400, see delivery-retry.md
+// of go-smsc).
+func unanswered(err error) bool {
+	if errors.Is(err, smpp.ErrResponseTimeout) {
+		return true
+	}
+	var se *smpp.StatusError
+	return errors.As(err, &se) && (se.ConnectionLost || se.Status == 0x00000400)
+}
+
+// handleSubmitFailure reports a failed submit. The card needs every part, so
+// only an unanswered submit of the last part can have reached it.
+func (g *InProcessGateway) handleSubmitFailure(ctx context.Context, msg *pipeline.SendSMSMessage, submittedParts int, cause, submitErr error) error {
+	status := pipeline.DLRFailedSubmit
+	switch {
+	case submittedParts == len(msg.Parts)-1 && unanswered(cause):
+		status = pipeline.DLRUnansweredSubmit
+	case submittedParts > 0:
+		status = pipeline.DLRFailedPartialSubmit
 	}
 	event := pipeline.CardEvent{
 		Type:       "card.dlr_received",
@@ -354,27 +370,47 @@ func (g *InProcessGateway) handleSubmitFailure(ctx context.Context, msg *pipelin
 	return nil
 }
 
-var errNoMultipartTracking = errors.New("no multipart tracking")
-
-// recordPartDLR records the receipt of one part. It returns
-// errNoMultipartTracking for single-part messages.
-func (g *InProcessGateway) recordPartDLR(msgID string, delivered bool) (bool, bool, error) {
+// recordPartDLR records the receipt of one part and returns the outcome of the
+// message, once: when the last part is resolved, or as soon as one receipt
+// settles it. The card needs every part, so one part that was not delivered
+// means that the message was not, and the card's response packet means that it
+// was. Otherwise one unknown part makes the message unknown. A single-part
+// message has the outcome of its part.
+func (g *InProcessGateway) recordPartDLR(msgID, smscID, status, errCode string, hasPoR bool) (string, string, bool) {
 	val, ok := g.multipart.Load(msgID)
 	if !ok {
-		return false, false, errNoMultipartTracking
+		return status, errCode, true
 	}
 	state := val.(*multipartState)
 	state.mu.Lock()
 	defer state.mu.Unlock()
-	state.resolved++
-	if !delivered {
-		state.anyFailed = true
+	state.resolved[smscID] = true
+	if len(state.resolved) == 1 || rank(status) > rank(state.status) {
+		state.status, state.errCode = status, errCode
 	}
-	if state.resolved >= state.total {
+	if len(state.resolved) >= state.total {
 		g.multipart.Delete(msgID)
-		return true, state.anyFailed, nil
 	}
-	return false, false, nil
+	if hasPoR {
+		state.reported = true
+		return status, errCode, true
+	}
+	if state.reported || len(state.resolved) < state.total && !pipeline.NotDelivered(status) {
+		return "", "", false
+	}
+	state.reported = true
+	return state.status, state.errCode, true
+}
+
+// rank orders receipt statuses by how much one part decides.
+func rank(status string) int {
+	switch {
+	case status == "DELIVRD":
+		return 0
+	case pipeline.NotDelivered(status):
+		return 2
+	}
+	return 1
 }
 
 // cleanupCorrelations removes expired correlation entries.

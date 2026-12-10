@@ -46,6 +46,7 @@ func statsFromRow(row db.CampaignStatsRow) store.CampaignStats {
 		InProgress: row.InProgress,
 		Completed:  row.Completed,
 		Failed:     row.Failed,
+		Unknown:    row.Unknown,
 		Skipped:    row.Skipped,
 	}
 }
@@ -207,7 +208,7 @@ func (s *QueryStore) InitializeCampaign(ctx context.Context, tx *gorm.DB, campai
 }
 
 // AbortCampaign appends a skipped row (last_error "aborted") for every card
-// that is not completed, failed or skipped, and releases the campaign's card
+// that is not in a final state, and releases the campaign's card
 // leases. It returns the number of skipped cards.
 func (s *QueryStore) AbortCampaign(ctx context.Context, tx *gorm.DB, campaignID uuid.UUID, updatedAt time.Time) (int, error) {
 	conn := s.conn(ctx, tx)
@@ -216,7 +217,7 @@ func (s *QueryStore) AbortCampaign(ctx context.Context, tx *gorm.DB, campaignID 
 			(card_id, campaign_id, status, current_step, retry_count, last_msg_id, last_smpp_id, last_error, transition_seq, updated_at)
 		SELECT card_id, campaign_id, 'skipped', current_step, retry_count, last_msg_id, last_smpp_id, 'aborted', transition_seq + 1, ?
 		FROM campaign_card_latest
-		WHERE campaign_id = ? AND status NOT IN ('completed', 'failed', 'skipped')`,
+		WHERE campaign_id = ? AND status NOT IN ('completed', 'failed', 'unknown', 'skipped')`,
 		updatedAt, campaignID)
 	if res.Error != nil {
 		return 0, fmt.Errorf("skip card states: %w", res.Error)
