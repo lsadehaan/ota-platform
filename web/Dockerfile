@@ -1,6 +1,6 @@
 # Builds the static console (out/). The engine serves these files at / (OTA_WEB_DIR);
 # this image only carries them, e.g. for COPY --from in the engine image.
-FROM node:20-alpine AS build
+FROM node:25-alpine AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund
