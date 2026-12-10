@@ -18,12 +18,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
       - name: golangci-lint
-        uses: golangci/golangci-lint-action@v7
+        uses: golangci/golangci-lint-action@v9
         with:
           version: v2.11.3
 
@@ -47,8 +47,8 @@ jobs:
       # Throwaway CI container, not a secret.
       TEST_DATABASE_URL: postgres://ota:ota@localhost:5432/ota_test?sslmode=disable
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
       - name: Vet
@@ -81,18 +81,18 @@ jobs:
       TEST_DATABASE_URL: postgres://ota:ota@localhost:5432/ota_test?sslmode=disable
       MBEDTLS_VERSION: v3.6.5
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
       - name: Install OpenSSL headers and GnuTLS client
         run: sudo apt-get update -q && sudo apt-get install -y -q libssl-dev gnutls-bin
       - name: Build scp81-tlsd (warnings are errors) and its ASan/UBSan build
         run: make -C cmd/scp81-tlsd scp81-tlsd asan
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         id: mbedtls
         with:
           path: ~/mbedtls-bin
@@ -119,8 +119,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
       - name: Build all binaries
