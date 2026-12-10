@@ -37,6 +37,7 @@ export const CARD_STATUS_LABEL: Record<CampaignCardStatus, string> = {
   in_session: "Admin session running (SCP81)",
   completed: "Done",
   failed: "Failed",
+  unknown: "Unknown: the command may have run on the card",
   skipped: "Skipped",
 }
 
@@ -76,6 +77,7 @@ export function cardTone(s: string): Tone {
     case "in_session":
       return "info"
     case "queued":
+    case "unknown":
       return "warning"
     case "completed":
       return "success"

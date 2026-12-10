@@ -130,6 +130,7 @@ func writeCardStateBatch(ctx context.Context, database *gorm.DB, events []pipeli
 	columns := []string{
 		"card_id", "campaign_id", "status", "current_step", "retry_count",
 		"last_msg_id", "last_smpp_id", "last_error", "transition_seq", "updated_at", "por",
+		"counter", "may_have_run",
 	}
 	copyRows := make([][]interface{}, 0, len(latest))
 	for _, ev := range latest {
@@ -160,6 +161,7 @@ func writeCardStateBatch(ctx context.Context, database *gorm.DB, events []pipeli
 		copyRows = append(copyRows, []interface{}{
 			cardID, campID, ev.Status, ev.CurrentStep, ev.RetryCount,
 			lastMsgID, ev.LastSMPPID, ev.LastError, ev.TransitionSeq, ev.Timestamp, por,
+			ev.Counter, ev.MayHaveRun,
 		})
 	}
 
@@ -215,8 +217,8 @@ func flushCardStatesCopy(ctx context.Context, database *gorm.DB, columns []strin
 // flushCardStatesFallback uses bulk INSERT when pgx COPY is unavailable.
 // Chunks rows to stay under PostgreSQL's 65,535 bind parameter limit.
 func flushCardStatesFallback(ctx context.Context, database *gorm.DB, _ []string, copyRows [][]interface{}) error {
-	const cols = 11
-	const maxRows = 65535 / cols // 6553 rows per chunk
+	const cols = 13
+	const maxRows = 65535 / cols // 5041 rows per chunk
 
 	for start := 0; start < len(copyRows); start += maxRows {
 		end := start + maxRows
@@ -230,16 +232,17 @@ func flushCardStatesFallback(ctx context.Context, database *gorm.DB, _ []string,
 		for i, row := range chunk {
 			base := i * cols
 			placeholders = append(placeholders, fmt.Sprintf(
-				"($%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d::jsonb)",
+				"($%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d::jsonb,$%d,$%d)",
 				base+1, base+2, base+3, base+4, base+5,
-				base+6, base+7, base+8, base+9, base+10, base+11,
+				base+6, base+7, base+8, base+9, base+10, base+11, base+12, base+13,
 			))
 			args = append(args, row...)
 		}
 
 		sql := fmt.Sprintf(`INSERT INTO card_execution_states
 			(card_id, campaign_id, status, current_step, retry_count,
-			 last_msg_id, last_smpp_id, last_error, transition_seq, updated_at, por)
+			 last_msg_id, last_smpp_id, last_error, transition_seq, updated_at, por,
+			 counter, may_have_run)
 			VALUES %s
 			ON CONFLICT (card_id, campaign_id, transition_seq) DO NOTHING`,
 			strings.Join(placeholders, ","))

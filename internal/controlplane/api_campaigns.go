@@ -30,15 +30,16 @@ type campaignStatsView struct {
 	InProgress      int64   `json:"in_progress"`
 	Completed       int64   `json:"completed"`
 	Failed          int64   `json:"failed"`
+	Unknown         int64   `json:"unknown"`
 	Skipped         int64   `json:"skipped"`
 	ProgressPercent float64 `json:"progress_percent"`
 }
 
 func statsView(s store.CampaignStats) campaignStatsView {
 	v := campaignStatsView{Total: s.Total, Pending: s.Pending, Queued: s.Queued, InProgress: s.InProgress,
-		Completed: s.Completed, Failed: s.Failed, Skipped: s.Skipped}
+		Completed: s.Completed, Failed: s.Failed, Unknown: s.Unknown, Skipped: s.Skipped}
 	if s.Total > 0 {
-		v.ProgressPercent = math.Round(float64(s.Completed+s.Failed+s.Skipped)/float64(s.Total)*1000) / 10
+		v.ProgressPercent = math.Round(float64(s.Completed+s.Failed+s.Unknown+s.Skipped)/float64(s.Total)*1000) / 10
 	}
 	return v
 }
@@ -142,7 +143,9 @@ var persistedCardStatuses = map[string][]string{
 	"in_session":       {"in_session"},
 	"completed":        {"completed"},
 	"failed":           {"failed"},
-	"skipped":          {"skipped"},
+	// The command may have run on the card, nothing confirmed it.
+	"unknown": {"unknown"},
+	"skipped": {"skipped"},
 }
 
 // normalizePoR decodes a stored PoR with lowercase hex fields and the counter

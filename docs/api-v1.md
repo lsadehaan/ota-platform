@@ -226,7 +226,7 @@ script_hex, apdus: [{apdu_hex, description}]}}`; 422 with a message on bad param
 Campaign: `{id, name, status, campaign_type, template_id, template_params, summary,
 max_attempts, throttle_sms_per_sec, scheduled_at, started_at, completed_at, created_at,
 updated_at, created_by, stats: {total, pending, queued, in_progress, completed, failed,
-skipped, progress_percent}, commands: [{sequence, application_id, application_name, tar,
+unknown, skipped, progress_percent}, commands: [{sequence, application_id, application_name, tar,
 script_hex, expect_response}]}`
 
 - `status`: `draft` (created, not started), `scheduled`, `running`, `paused`,
@@ -234,7 +234,8 @@ script_hex, expect_response}]}`
   failed), `aborted`.
 - `campaign_type`: `rfm` (from a template) or `script` (raw commands).
 - `created_by`: the API key name.
-- `max_attempts`: sends per card and step (1 = no retry). Default 1.
+- `max_attempts`: sends per card and step (1 = no retry). Default 1. See
+  [resends](#resends-and-unknown-outcomes).
 
 | Method and path | Scope | Body / notes |
 |---|---|---|
@@ -244,7 +245,7 @@ script_hex, expect_response}]}`
 | `GET /campaigns/:id/cards?status=` | read | paginated CampaignCard list |
 | `POST /campaigns/:id/start` | operate | `draft`/`scheduled` → `running`, else 409 |
 | `POST /campaigns/:id/pause`, `/resume`, `/abort` | operate | pause: `running` → `paused`; resume: `paused` → `running`; abort: `draft`/`scheduled`/`running`/`paused` → `aborted` (unfinished cards → `skipped`, `last_error` "aborted"); 409 otherwise |
-| `POST /campaigns/:id/retry-failed` | operate | puts failed cards back to pending at the first command, campaign → running; 409 unless the campaign is `completed_with_errors`, `failed`, or `running`/`paused` with failed cards |
+| `POST /campaigns/:id/retry-failed` | operate | puts failed cards (not `unknown` ones) back to pending at the first command, campaign → running; 409 unless the campaign is `completed_with_errors`, `failed`, or `running`/`paused` with failed cards |
 
 The actions answer `{data: Campaign}`. `completed`, `completed_with_errors` and `failed` are set by the
 engine. A campaign created with `scheduled_at` in the future is `scheduled` and starts at that time
@@ -276,12 +277,41 @@ last_error, updated_at, last_mt_id, por, response_data_hex}`
 
 - `status`: `pending`, `queued` (waiting: another campaign is exchanging with this card;
   a card runs one campaign at a time, in start order), `awaiting_dlr`, `awaiting_por`,
-  `completed`, `failed`, `skipped`.
+  `completed`, `failed` (the command did not run, or the card says that it failed), `unknown` (it
+  may have run), `skipped`.
 - `por`: the decoded PoR of the last exchange (below), or null.
 - `response_data_hex`: the last command's response data from the PoR (e.g. the file
   read by `rfm_read_file`), or "".
 - `step`: 1-based position of the card's current command; `attempts`: sends of that command
   (0 while `pending` or `queued`); `last_mt_id`: the card's last MT message.
+
+### Resends and unknown outcomes
+
+A resend of a step (`max_attempts` above 1) is the same command packet with the same counter. A
+card that already processed it refuses the second copy (TS 102 225 5.1.4), so the command runs
+once. This needs an application whose `counter_mode` is `COUNTER_MUST_BE_HIGHER` or
+`COUNTER_MUST_BE_ONE_HIGHER`.
+
+Three things leave open whether the card got the command: a receipt that says neither delivered
+nor failed (`UNKNOWN`), no response from the SMSC to the submit, and no receipt or PoR within
+`ENGINE_RESPONSE_TIMEOUT_SEC`. Then:
+
+| Step | What the engine does |
+|---|---|
+| Expects a PoR | Waits for it until the response timeout, because it can still come. Then as below. |
+| Card checks the counter | Sends the same packet again while attempts are left |
+| Card does not check the counter | Does not send again, because the card could run the command twice |
+| No attempt left | The card is `unknown` and `last_error` says why |
+
+An answer to any attempt of the step counts. If the card refuses a resend with "counter too low",
+an earlier attempt arrived: a step without `expect_response` is done, and a step with it ends as
+`unknown` because the result was lost.
+
+`retry-failed` starts the commands again with new counters. It leaves `unknown` cards out. Check them
+first, for example by reading the file with `rfm_read_file`, and then send to them in a new campaign.
+If the SMSC keeps trying for hours, a short response timeout makes more cards `unknown`.
+
+An SCP81 trigger only makes the card connect. It has no unknown outcome, and a resend is a new trigger.
 
 ## Messages
 

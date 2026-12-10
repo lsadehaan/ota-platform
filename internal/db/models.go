@@ -200,6 +200,8 @@ type CardExecutionState struct {
 	LastSMPPID    string     `gorm:"column:last_smpp_id" json:"last_smpp_id"`
 	LastError     string     `json:"last_error"`
 	TransitionSeq int64      `gorm:"not null;default:0" json:"transition_seq"`
+	Counter       int64      `gorm:"not null;default:0" json:"counter"`
+	MayHaveRun    bool       `gorm:"not null;default:false" json:"may_have_run"`
 	UpdatedAt     time.Time  `gorm:"not null" json:"updated_at"`
 }
 
@@ -213,6 +215,7 @@ type CampaignStatsRow struct {
 	InProgress int64     `gorm:"not null;default:0" json:"in_progress"`
 	Completed  int64     `gorm:"not null;default:0" json:"completed"`
 	Failed     int64     `gorm:"not null;default:0" json:"failed"`
+	Unknown    int64     `gorm:"not null;default:0" json:"unknown"`
 	Skipped    int64     `gorm:"not null;default:0" json:"skipped"`
 }
 

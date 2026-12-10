@@ -603,9 +603,12 @@ func TestCampaignCardsAndMessages(t *testing.T) {
 	// Retry the failed card of the running campaign: back to pending at the
 	// first command, with a new shard.
 	shards := e.count("SELECT count(*) FROM campaign_shards WHERE campaign_id = ?", id)
+	// A card whose command may have run is not sent again with the failed ones.
+	e.exec(`INSERT INTO card_execution_states (card_id, campaign_id, status, current_step, retry_count, transition_seq, updated_at)
+		VALUES (?, ?, 'unknown', 1, 0, 2, now())`, f.cardIDs[0], id)
 	retried := e.must(200, "POST", "/api/v1/campaigns/"+id+"/retry-failed", nil).data()
 	rs := retried["stats"].(map[string]any)
-	if retried["status"] != "running" || rs["failed"].(float64) != 0 || rs["pending"].(float64) != 1 {
+	if retried["status"] != "running" || rs["failed"].(float64) != 0 || rs["pending"].(float64) != 1 || rs["unknown"].(float64) != 1 {
 		t.Fatalf("retry: %v", retried)
 	}
 	if n := e.count("SELECT count(*) FROM campaign_shards WHERE campaign_id = ?", id); n != shards+1 {

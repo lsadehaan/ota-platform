@@ -234,10 +234,73 @@ func (h *harness) state(campaign, card string) *redispkg.CardState {
 
 // porUD is an unsecured PoR in the SMS-DELIVER-REPORT user data:
 // UDH 027100, RPL, RHL 0a, TAR, CNTR, PCNTR 00, status, data.
-func porUD(status byte, data string) string {
+func porUD(status byte, data string) string { return porUDFor(1, status, data) }
+
+// porUDFor is porUD for the command with this counter.
+func porUDFor(counter int64, status byte, data string) string {
 	d, _ := hex.DecodeString(data)
 	rpl := 1 + 10 + len(d)
-	return fmt.Sprintf("027100%04x0a%x000000000100%02x%s", rpl, tar, status, data)
+	return fmt.Sprintf("027100%04x0a%x%010x00%02x%s", rpl, tar, counter, status, data)
+}
+
+// packets returns the SMS sent since the last call.
+func (h *harness) packets() []string {
+	var out []string
+	for _, m := range h.sms.take() {
+		sms := m.(pipeline.SendSMSMessage)
+		out = append(out, hex.EncodeToString(sms.Parts[0].Payload))
+	}
+	return out
+}
+
+func (h *harness) receipt(status string) {
+	h.handle(pipeline.CardEvent{Type: "card.dlr_received", CampaignID: "camp", CardID: "card1",
+		MsgID: h.state("camp", "card1").LastMsgID, DLRStatus: status})
+}
+
+func (h *harness) timeoutNow() {
+	h.handle(pipeline.CardEvent{Type: "card.response_timeout", CampaignID: "camp", CardID: "card1",
+		MsgID: h.state("camp", "card1").LastMsgID})
+}
+
+// mo is a PoR that the card sends as an SMS-SUBMIT: no MT id comes with it.
+func (h *harness) mo(ud string) {
+	h.handle(pipeline.CardEvent{Type: "card.mo_received", CampaignID: "camp", CardID: "card1", PayloadHex: ud, Transport: "mo_sms"})
+}
+
+// resend runs the one activation that is due.
+func (h *harness) resend() {
+	h.t.Helper()
+	acts := h.activations()
+	if len(acts) != 1 {
+		h.t.Fatalf("%d activations, want 1", len(acts))
+	}
+	h.handle(acts[0])
+}
+
+func (h *harness) expect(status, errText string) {
+	h.t.Helper()
+	if st := h.state("camp", "card1"); st.Status != status {
+		h.t.Fatalf("status %s, want %s", st.Status, status)
+	}
+	if last := h.states.rows[len(h.states.rows)-1]; !strings.Contains(last.LastError, errText) {
+		h.t.Fatalf("error text %q, want %q", last.LastError, errText)
+	}
+}
+
+// command changes the campaign's commands.
+func (h *harness) command(change func(*redispkg.CampaignCommandCache)) {
+	for i := range h.coord.cmds["camp"] {
+		change(&h.coord.cmds["camp"][i])
+	}
+}
+
+func noResponse(c *redispkg.CampaignCommandCache) { c.ExpectResponse = false }
+
+// noCheck: the card takes any counter (AES cannot be used that way).
+func noCheck(c *redispkg.CampaignCommandCache) {
+	c.CounterMode = "COUNTER_NO_REPLAY"
+	c.KIcAlgo, c.KIcMode, c.KIdAlgo, c.KIdMode = "DES", "TRIPLE_DES_CBC_2_KEYS", "DES", "TRIPLE_DES_CBC_2_KEYS"
 }
 
 func (h *harness) activations() []pipeline.CardEvent {
@@ -455,7 +518,7 @@ func TestResponseTimeout(t *testing.T) {
 	mt2 := h.state("camp", "card1").LastMsgID
 	h.handle(pipeline.CardEvent{Type: "card.dlr_received", CampaignID: "camp", CardID: "card1", MsgID: mt2, DLRStatus: "DELIVRD"})
 	h.handle(pipeline.CardEvent{Type: "card.response_timeout", CampaignID: "camp", CardID: "card1", MsgID: mt2})
-	if st := h.state("camp", "card1"); st.Status != "failed" {
+	if st := h.state("camp", "card1"); st.Status != "unknown" {
 		t.Fatalf("after timeout: %s", st.Status)
 	}
 	last := h.states.rows[len(h.states.rows)-1]

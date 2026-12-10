@@ -21,11 +21,26 @@ import (
 type CardState struct {
 	CampaignID    string `json:"campaign_id"`
 	CurrentStep   int    `json:"current_step"`
-	Status        string `json:"status"` // pending, sending, awaiting_dlr, awaiting_mo, completed, failed
+	Status        string `json:"status"` // pending, sending, awaiting_dlr, awaiting_mo, completed, failed, unknown
 	RetryCount    int    `json:"retry_count"`
 	LastMsgID     string `json:"last_msg_id"`
 	LastEventID   string `json:"last_event_id"`
 	TransitionSeq int64  `json:"transition_seq"` // monotonic per card_id, for idempotent projections
+	// Counter is the CNTR of the current step's command packet (0: not built
+	// yet). A resend of the step uses it again.
+	Counter int64 `json:"counter"`
+	// MayHaveRun: an earlier attempt of the current step may have reached the
+	// card, although nothing confirmed it.
+	MayHaveRun bool `json:"may_have_run"`
+}
+
+// IsFinalStatus reports whether a card with this status is done in its campaign.
+func IsFinalStatus(status string) bool {
+	switch status {
+	case "completed", "failed", "unknown", "skipped":
+		return true
+	}
+	return false
 }
 
 func cardStateKey(cardID string) string {

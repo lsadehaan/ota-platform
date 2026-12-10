@@ -121,6 +121,7 @@ export default function CampaignsPage() {
                   <TableCell className="text-sm tabular-nums">
                     {c.stats?.completed ?? 0}/{c.stats?.total ?? 0}
                     {(c.stats?.failed ?? 0) > 0 && <span className="ml-1 text-destructive">({c.stats.failed} failed)</span>}
+                    {(c.stats?.unknown ?? 0) > 0 && <span className="ml-1 text-amber-700">({c.stats.unknown} unknown)</span>}
                   </TableCell>
                   <TableCell className="text-sm">{formatDateTime(c.created_at)}</TableCell>
                   <TableCell className="text-sm">{c.created_by || "—"}</TableCell>

@@ -16,6 +16,7 @@ type CampaignStats struct {
 	InProgress int64
 	Completed  int64
 	Failed     int64
+	Unknown    int64 // the last command may have run on the card
 	Skipped    int64
 }
 

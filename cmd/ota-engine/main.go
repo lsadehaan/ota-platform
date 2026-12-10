@@ -337,7 +337,7 @@ func (a *wsHubAdapter) BroadcastToCampaign(campaignID string, event *executor.WS
 }
 
 // runCompletionChecker closes running campaigns whose cards are all final:
-// completed (none failed), failed (none completed) or completed_with_errors.
+// completed (all of them), failed (all of them) or completed_with_errors.
 func runCompletionChecker(ctx context.Context, database *gorm.DB, wsHub *controlplane.WSHub, logger *zap.Logger) {
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
@@ -360,9 +360,9 @@ func runCompletionChecker(ctx context.Context, database *gorm.DB, wsHub *control
 			}
 			final := "completed_with_errors"
 			switch {
-			case st.Failed == 0 && st.Skipped == 0:
+			case st.Completed == st.Total:
 				final = "completed"
-			case st.Completed == 0 && st.Failed > 0:
+			case st.Completed == 0 && st.Failed > 0 && st.Unknown == 0:
 				final = "failed"
 			}
 			res := database.WithContext(ctx).Model(&db.Campaign{}).
@@ -378,6 +378,7 @@ func runCompletionChecker(ctx context.Context, database *gorm.DB, wsHub *control
 					zap.String("status", final),
 					zap.Int64("completed", st.Completed),
 					zap.Int64("failed", st.Failed),
+					zap.Int64("unknown", st.Unknown),
 				)
 				wsHub.Broadcast(&controlplane.WSEvent{
 					Type:       "campaign_completed",

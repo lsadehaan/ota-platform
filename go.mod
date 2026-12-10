@@ -7,7 +7,7 @@ require (
 	github.com/gin-gonic/gin v1.10.0
 	github.com/google/uuid v1.6.0
 	github.com/gorilla/websocket v1.5.3
-	github.com/idnteq/go-smsc v0.4.1-0.20261208091032-cad6c0090b15
+	github.com/idnteq/go-smsc v0.4.1-0.20261210161302-515c556b970e
 	github.com/jackc/pgx/v5 v5.8.0
 	github.com/json-iterator/go v1.1.12
 	github.com/redis/go-redis/v9 v9.18.0

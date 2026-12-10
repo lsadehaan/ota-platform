@@ -1,0 +1,142 @@
+package transport
+
+import (
+	"context"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"testing"
+
+	"go.uber.org/zap/zaptest"
+
+	"github.com/idnteq/go-smsc/smpp"
+	"ota-platform/internal/pipeline"
+	redispkg "ota-platform/internal/redis"
+)
+
+type fakeCoordination struct{}
+
+func (fakeCoordination) FindMT(context.Context, string) (*redispkg.SMPPMapping, error) {
+	return nil, nil
+}
+func (fakeCoordination) ActiveCampaign(context.Context, string) (string, error) { return "", nil }
+
+// fakeSMSC answers submits in order: nil accepts, an error refuses.
+type fakeSMSC struct {
+	SMPPClient
+	answers []error
+	n       int
+}
+
+func (f *fakeSMSC) Submit(*smpp.SubmitRequest) (*smpp.SubmitResponse, error) {
+	f.n++
+	if f.n <= len(f.answers) && f.answers[f.n-1] != nil {
+		var se *smpp.StatusError
+		if errors.As(f.answers[f.n-1], &se) {
+			return &smpp.SubmitResponse{Error: se}, nil
+		}
+		return nil, f.answers[f.n-1]
+	}
+	return &smpp.SubmitResponse{MessageID: fmt.Sprint("id", f.n)}, nil
+}
+
+type receipt struct {
+	part   int
+	status string
+	por    bool
+}
+
+// send submits a message of n parts and returns the events of the receipts.
+func send(t *testing.T, n int, smsc *fakeSMSC, receipts ...receipt) []pipeline.CardEvent {
+	t.Helper()
+	g := NewInProcessGateway(smpp.Config{}, smpp.PoolConfig{}, pipeline.NewBus(), fakeCoordination{}, nil, zaptest.NewLogger(t))
+	g.smppPool = smsc
+	msg := pipeline.SendSMSMessage{MsgID: "mt", CardID: "card", CampaignID: "camp"}
+	for i := range n {
+		msg.Parts = append(msg.Parts, pipeline.SMSPart{Sequence: i + 1, Total: n})
+	}
+	if err := g.HandleSendSMS(context.Background(), msg); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range receipts {
+		d := &smpp.Deliver{ESMClass: 0x04, TLVs: smpp.TLVSet{},
+			Payload: []byte(fmt.Sprintf("id:id%d sub:001 dlvrd:000 submit date:2612101200 done date:2612101200 stat:%s err:0%02d text:", r.part, r.status, r.part))}
+		if r.por {
+			// SMS-DELIVER-REPORT for RP-ACK: PID, DCS and a response packet.
+			d.TLVs[TagDeliverReport], _ = hex.DecodeString("40077ff6" + "13" + "027100000e0ab0001200000000010000019000")
+		}
+		g.handleDLR(d)
+	}
+	var out []pipeline.CardEvent
+	for len(g.bus.DLRCh) > 0 {
+		out = append(out, <-g.bus.DLRCh)
+	}
+	return out
+}
+
+func TestReceiptOutcome(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		parts    int
+		receipts []receipt
+		status   string // "" = no event yet
+		errCode  string
+	}{
+		{"delivered", 1, []receipt{{1, "DELIVRD", false}}, "DELIVRD", "001"},
+		{"unknown", 1, []receipt{{1, "UNKNOWN", false}}, "UNKNOWN", "001"},
+		{"parts still open", 2, []receipt{{1, "UNDELIV", false}}, "", ""},
+		{"all parts delivered", 2, []receipt{{1, "DELIVRD", false}, {2, "DELIVRD", false}}, "DELIVRD", "001"},
+		{"one part unknown", 3, []receipt{{1, "DELIVRD", false}, {2, "UNKNOWN", false}, {3, "DELIVRD", false}}, "UNKNOWN", "002"},
+		{"one part missing", 3, []receipt{{1, "UNKNOWN", false}, {2, "EXPIRED", false}, {3, "DELIVRD", false}}, "EXPIRED", "002"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			evs := send(t, c.parts, &fakeSMSC{}, c.receipts...)
+			if c.status == "" {
+				if len(evs) != 0 {
+					t.Fatalf("events: %+v", evs)
+				}
+				return
+			}
+			if len(evs) != 1 || evs[0].DLRStatus != c.status || evs[0].ErrorCode != c.errCode || evs[0].MsgID != "mt" {
+				t.Fatalf("events: %+v", evs)
+			}
+		})
+	}
+}
+
+// The card's response packet settles the message: the event goes out with it,
+// and the late receipt of another part adds nothing.
+func TestResponsePacketSettlesMultipart(t *testing.T) {
+	evs := send(t, 2, &fakeSMSC{}, receipt{2, "DELIVRD", true}, receipt{1, "UNKNOWN", false})
+	if len(evs) != 1 || !evs[0].HasPoR || evs[0].DLRStatus != "DELIVRD" {
+		t.Fatalf("events: %+v", evs)
+	}
+}
+
+func TestSubmitFailureOutcome(t *testing.T) {
+	refused := &smpp.StatusError{Command: "submit_sm", Status: smpp.StatusSysErr}
+	lost := &smpp.StatusError{Command: "submit_sm", Status: smpp.StatusSysErr, ConnectionLost: true}
+	noOutcome := &smpp.StatusError{Command: "submit_sm", Status: 0x400}
+	for _, c := range []struct {
+		name    string
+		parts   int
+		answers []error
+		status  string
+	}{
+		{"refused", 1, []error{refused}, pipeline.DLRFailedSubmit},
+		{"no connection", 1, []error{errors.New("pool not connected")}, pipeline.DLRFailedSubmit},
+		{"no response", 1, []error{smpp.ErrResponseTimeout}, pipeline.DLRUnansweredSubmit},
+		{"connection lost", 1, []error{lost}, pipeline.DLRUnansweredSubmit},
+		{"outcome unknown", 1, []error{noOutcome}, pipeline.DLRUnansweredSubmit},
+		{"last part refused", 2, []error{nil, refused}, pipeline.DLRFailedPartialSubmit},
+		{"last part without response", 2, []error{nil, smpp.ErrResponseTimeout}, pipeline.DLRUnansweredSubmit},
+		{"second of three without response", 3, []error{nil, smpp.ErrResponseTimeout}, pipeline.DLRFailedPartialSubmit},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			evs := send(t, c.parts, &fakeSMSC{answers: c.answers})
+			if len(evs) != 1 || evs[0].DLRStatus != c.status {
+				t.Fatalf("events: %+v, want %s", evs, c.status)
+			}
+		})
+	}
+}

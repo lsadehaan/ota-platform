@@ -1,0 +1,193 @@
+package executor
+
+import (
+	"context"
+	"testing"
+
+	"ota-platform/internal/pipeline"
+	redispkg "ota-platform/internal/redis"
+)
+
+// A resend is the same packet, so a card that checks the counter never runs
+// the command twice, whatever happened to the first copy.
+func TestResendIsTheSamePacket(t *testing.T) {
+	for _, why := range []string{"UNDELIV", "UNKNOWN", pipeline.DLRUnansweredSubmit, "timeout"} {
+		t.Run(why, func(t *testing.T) {
+			h := newHarness(t, 2, "camp")
+			h.command(noResponse)
+			h.activate("camp", "card1", 0)
+			first := h.packets()
+			if why == "timeout" {
+				h.timeoutNow()
+			} else {
+				h.receipt(why)
+			}
+			h.resend()
+			second := h.packets()
+			if len(first) != 1 || len(second) != 1 || first[0] != second[0] {
+				t.Fatalf("resent another packet:\n%v\n%v", first, second)
+			}
+		})
+	}
+}
+
+// After an unknown outcome the card's answer can still come: no resend until
+// the response timeout.
+func TestUnknownWaitsForTheAnswer(t *testing.T) {
+	h := newHarness(t, 3, "camp")
+	h.activate("camp", "card1", 0)
+	h.receipt("UNKNOWN")
+	h.expect("awaiting_mo", "waiting for the card's answer")
+	if acts := h.activations(); len(acts) != 0 {
+		t.Fatalf("resent: %+v", acts)
+	}
+	h.mo(porUD(0x00, "019000"))
+	h.expect("completed", "")
+}
+
+// The answer to the first copy settles the step although a resend is under
+// way; the card then refuses the second copy, and that answer is stale.
+func TestAnswerToEarlierAttempt(t *testing.T) {
+	h := newHarness(t, 3, "camp")
+	h.coord.cmds["camp"] = append(h.coord.cmds["camp"], h.coord.cmds["camp"][0])
+	h.coord.cmds["camp"][1].Sequence = 2
+	h.activate("camp", "card1", 0)
+	mt1 := h.state("camp", "card1").LastMsgID
+	h.timeoutNow()
+	h.resend()
+	h.handle(pipeline.CardEvent{Type: "card.dlr_received", CampaignID: "camp", CardID: "card1", MsgID: mt1,
+		DLRStatus: "DELIVRD", HasPoR: true, PayloadHex: porUD(0x00, "019000")})
+	h.resend() // step 2
+	if st := h.state("camp", "card1"); st.CurrentStep != 2 || st.Status != "awaiting_dlr" || st.Counter != 2 || st.MayHaveRun {
+		t.Fatalf("after the first copy's PoR: %+v", st)
+	}
+	h.mo(porUD(0x02, ""))
+	h.expect("awaiting_dlr", "")
+	h.mo(porUDFor(2, 0x00, "019000"))
+	h.expect("completed", "")
+}
+
+// The card refuses a resend as already processed: the command ran once. Its
+// result is lost, which matters only to a step that needs it.
+func TestResendRefusedAsReplay(t *testing.T) {
+	h := newHarness(t, 2, "camp")
+	h.activate("camp", "card1", 0)
+	h.timeoutNow()
+	h.resend()
+	h.mo(porUD(0x02, ""))
+	h.expect("unknown", "already processed an earlier attempt")
+
+	h = newHarness(t, 2, "camp")
+	h.command(noResponse)
+	h.activate("camp", "card1", 0)
+	h.receipt("UNKNOWN")
+	h.resend()
+	h.mo(porUD(0x02, ""))
+	h.expect("completed", "")
+}
+
+// Without a counter check a second copy could run the command again: no
+// resend after an unknown outcome, but still after a known failure.
+func TestNoResendWithoutCounterCheck(t *testing.T) {
+	h := newHarness(t, 3, "camp")
+	h.command(noCheck)
+	h.command(noResponse)
+	h.activate("camp", "card1", 0)
+	h.receipt("UNDELIV")
+	h.resend()
+	h.receipt("UNKNOWN")
+	h.expect("unknown", "does not check the counter")
+	if acts := h.activations(); len(acts) != 0 {
+		t.Fatalf("resent: %+v", acts)
+	}
+
+	h = newHarness(t, 3, "camp")
+	h.command(noCheck)
+	h.activate("camp", "card1", 0)
+	h.receipt("DELIVRD")
+	h.timeoutNow()
+	h.expect("unknown", "no proof of receipt")
+}
+
+// Once an attempt may have arrived, later failures do not make the card
+// failed; the card's own answer does.
+func TestUnknownIsRemembered(t *testing.T) {
+	h := newHarness(t, 2, "camp")
+	h.activate("camp", "card1", 0)
+	h.timeoutNow()
+	h.resend()
+	h.receipt("UNDELIV")
+	h.expect("unknown", "not delivered (UNDELIV)")
+
+	h = newHarness(t, 2, "camp")
+	h.activate("camp", "card1", 0)
+	h.timeoutNow()
+	h.resend()
+	h.mo(porUD(0x00, "016a82"))
+	h.expect("failed", "6A82")
+}
+
+// The engine keeps the packet's counter while the card waits for its turn.
+func TestQueuedResendKeepsCounter(t *testing.T) {
+	h := newHarness(t, 2, "camp", "other")
+	h.activate("camp", "card1", 0)
+	first := h.packets()
+	h.timeoutNow()
+	h.leases.holder["card1"] = "other"
+	h.resend()
+	h.expect("queued", "waiting for campaign other")
+	delete(h.leases.holder, "card1")
+	h.activate("camp", "card1", 1)
+	if second := h.packets(); len(second) != 1 || second[0] != first[0] {
+		t.Fatal("another packet after the queue")
+	}
+	if st := h.state("camp", "card1"); !st.MayHaveRun {
+		t.Fatal("forgot that the first attempt may have arrived")
+	}
+}
+
+// A card without counters answers with counter 0; that answer counts.
+func TestAnswerWithoutCounter(t *testing.T) {
+	h := newHarness(t, 1, "camp")
+	h.command(noCheck)
+	h.command(func(c *redispkg.CampaignCommandCache) { c.CounterMode = "NO_COUNTER" })
+	h.activate("camp", "card1", 0)
+	h.receipt("DELIVRD")
+	h.mo(porUDFor(0, 0x00, "019000"))
+	h.expect("completed", "")
+}
+
+// An answer that cannot be decoded does not say that the command failed.
+func TestUndecodableAnswer(t *testing.T) {
+	h := newHarness(t, 1, "camp")
+	h.activate("camp", "card1", 0)
+	h.mo("0271000005")
+	h.expect("unknown", "could not be decoded")
+}
+
+// An SCP81 trigger changes nothing on the card: a resend is a new trigger, and
+// a card that never connects is failed.
+func TestSCP81Trigger(t *testing.T) {
+	h := newHarness(t, 2, "camp")
+	h.command(noResponse)
+	h.coord.params["camp"].CampaignType = "scp81"
+	h.w.SetSCP81(fakeSCP81{})
+	h.activate("camp", "card1", 0)
+	first := h.packets()
+	h.receipt("UNKNOWN")
+	h.expect("awaiting_session", "")
+	h.timeoutNow()
+	h.resend()
+	if second := h.packets(); len(second) != 1 || second[0] == first[0] {
+		t.Fatal("the old trigger was sent again")
+	}
+	h.timeoutNow()
+	h.expect("failed", "no delivery report")
+}
+
+type fakeSCP81 struct{}
+
+func (fakeSCP81) PrepareTrigger(context.Context, string, string, string, int) ([]byte, error) {
+	return []byte{0x81, 0x00}, nil
+}
+func (fakeSCP81) Release(string, string) {}
