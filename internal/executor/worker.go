@@ -919,9 +919,8 @@ func (w *CardWorker) retryOrFail(ctx context.Context, campaignID, cardID, errTex
 	if err != nil {
 		return fmt.Errorf("load campaign context: %w", err)
 	}
-	if campaignCtx.params.CampaignType == "scp81" {
-		mayHaveRun = false // a trigger changes nothing on the card
-	} else if mayHaveRun && !state.MayHaveRun {
+	// An SCP81 trigger changes nothing on the card.
+	if mayHaveRun && !state.MayHaveRun && campaignCtx.params.CampaignType != "scp81" {
 		s := *state
 		s.MayHaveRun = true
 		state = &s
