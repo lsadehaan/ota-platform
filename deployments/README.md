@@ -160,7 +160,7 @@ The executor uses Kafka transactions (TransactionalRunner) for exactly-once cons
 
 ## What we learned
 
-Best measured single-host results: **~260 TPS** sustained on 200k-card campaigns (4 ARM CPUs, 24GB RAM).
+Best measured single-host results: **~260 TPS** sustained on 200k-card campaigns (4 ARM CPUs, 24GB RAM). These numbers are for the earlier Kafka/ScyllaDB design. The single-binary engine that replaced it averaged about 2,790 cards/s on a similar host: see [the benchmark record](../docs/benchmarks/2026-03-14-single-host-ampere-a1.md).
 
 ### Effective optimizations (in order of impact)
 
