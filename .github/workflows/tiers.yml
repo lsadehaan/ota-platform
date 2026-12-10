@@ -80,7 +80,7 @@ jobs:
     outputs:
       matrix: ${{ steps.m.outputs.matrix }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - id: m
         run: |
           m=$(.github/scripts/fuzz-targets.sh)
@@ -98,8 +98,8 @@ jobs:
       matrix:
         target: ${{ fromJSON(needs.fuzz-targets.outputs.matrix) }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
       - name: go test -fuzz (${{ needs.tier.outputs.fuzztime }})
@@ -110,7 +110,7 @@ jobs:
         run: go test -run '^$' -fuzz "^${NAME}\$" -fuzztime "$FUZZTIME" "$PKG"
       - name: Keep the failing input
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: fuzz-${{ matrix.target.name }}
           path: ${{ matrix.target.pkg }}/testdata/fuzz
@@ -124,7 +124,7 @@ jobs:
     permissions:
       statuses: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Wait for the lab poller's status
         env:
           GH_TOKEN: ${{ github.token }}
