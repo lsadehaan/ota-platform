@@ -24,6 +24,8 @@ type MSISDNResolver interface {
 type SMPPClient interface {
 	Connect(ctx context.Context) error
 	ActiveConnections() int
+	// WindowUtilization is the share of the SMPP window in use, 0 to 1.
+	WindowUtilization() float64
 	Submit(req *smpp.SubmitRequest) (*smpp.SubmitResponse, error)
 	Close() error
 }

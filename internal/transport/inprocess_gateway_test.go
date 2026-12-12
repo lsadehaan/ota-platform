@@ -12,6 +12,8 @@ import (
 	"github.com/idnteq/go-smsc/smpp"
 	"ota-platform/internal/execstate"
 	"ota-platform/internal/pipeline"
+	"ota-platform/internal/stagemetrics"
+	"ota-platform/internal/stagemetrics/stagemetricstest"
 )
 
 // fakeCoordination finds the message for any part, as after its first receipt.
@@ -50,7 +52,14 @@ type receipt struct {
 // send submits a message of n parts and returns the events of the receipts.
 func send(t *testing.T, n int, smsc *fakeSMSC, receipts ...receipt) []pipeline.CardEvent {
 	t.Helper()
+	return sendWith(t, nil, n, smsc, receipts...)
+}
+
+// sendWith is send with the stage outcomes counted by rec (nil: not counted).
+func sendWith(t *testing.T, rec *stagemetrics.Recorder, n int, smsc *fakeSMSC, receipts ...receipt) []pipeline.CardEvent {
+	t.Helper()
 	g := NewInProcessGateway(smpp.Config{}, smpp.PoolConfig{}, pipeline.NewBus(), fakeCoordination{}, nil, zaptest.NewLogger(t))
+	g.SetStageMetrics(rec)
 	g.smppPool = smsc
 	msg := pipeline.SendSMSMessage{MsgID: "mt", CardID: "card", CampaignID: "camp"}
 	for i := range n {
@@ -140,6 +149,73 @@ func TestSubmitFailureOutcome(t *testing.T) {
 			evs := send(t, c.parts, &fakeSMSC{answers: c.answers})
 			if len(evs) != 1 || evs[0].DLRStatus != c.status {
 				t.Fatalf("events: %+v, want %s", evs, c.status)
+			}
+		})
+	}
+}
+
+func TestStageOutcomesOfSubmits(t *testing.T) {
+	throttled := &smpp.StatusError{Command: "submit_sm", Status: smpp.StatusThrottled}
+	queueFull := &smpp.StatusError{Command: "submit_sm", Status: smpp.StatusMsgQFull}
+	invalid := &smpp.StatusError{Command: "submit_sm", Status: smpp.StatusSubmitFail}
+	noOutcome := &smpp.StatusError{Command: "submit_sm", Status: 0x400}
+	for _, c := range []struct {
+		name         string
+		parts        int
+		answers      []error
+		outcome      stagemetrics.Outcome // "" = none
+		backpressure int64
+	}{
+		{"accepted", 1, nil, stagemetrics.Forwarded, 0},
+		{"all parts accepted", 3, nil, stagemetrics.Forwarded, 0},
+		{"throttled", 1, []error{throttled}, "", 1},
+		{"queue full", 2, []error{nil, queueFull}, "", 1},
+		{"refused for good", 1, []error{invalid}, stagemetrics.Rejected, 0},
+		{"no connection", 1, []error{errors.New("pool not connected")}, stagemetrics.Failed, 0},
+		{"no response", 1, []error{smpp.ErrResponseTimeout}, stagemetrics.Failed, 0},
+		{"outcome unknown", 1, []error{noOutcome}, stagemetrics.Failed, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			rec, read := stagemetricstest.New(t)
+			sendWith(t, rec, c.parts, &fakeSMSC{answers: c.answers})
+			got := read()
+			for _, o := range stagemetrics.Outcomes {
+				want := int64(0)
+				if o == c.outcome {
+					want = 1
+				}
+				if got.Messages[o] != want {
+					t.Errorf("%s = %d, want %d", o, got.Messages[o], want)
+				}
+			}
+			if got.Backpressure != c.backpressure {
+				t.Errorf("back-pressure %d, want %d", got.Backpressure, c.backpressure)
+			}
+		})
+	}
+}
+
+func TestReceiptCarriesMAPError(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		nec  []byte
+		want int
+	}{
+		{"unknown subscriber", []byte{3, 0, 1}, 1},
+		{"absent subscriber", []byte{3, 0, 27}, 27},
+		{"not GSM", []byte{8, 1, 50}, 0},
+		{"none", nil, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			g := NewInProcessGateway(smpp.Config{}, smpp.PoolConfig{}, pipeline.NewBus(), fakeCoordination{}, nil, zaptest.NewLogger(t))
+			d := &smpp.Deliver{ESMClass: 0x04, TLVs: smpp.TLVSet{},
+				Payload: []byte("id:id1 sub:001 dlvrd:000 submit date:2612101200 done date:2612101200 stat:UNDELIV err:001 text:")}
+			if c.nec != nil {
+				d.TLVs[smpp.TagNetworkErrorCode] = c.nec
+			}
+			g.handleDLR(d)
+			if ev := <-g.bus.DLRCh; ev.MAPError != c.want {
+				t.Fatalf("event: %+v, want MAP error %d", ev, c.want)
 			}
 		})
 	}
