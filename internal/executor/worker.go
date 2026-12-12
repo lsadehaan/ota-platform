@@ -526,6 +526,9 @@ func (w *CardWorker) handleReceipt(ctx context.Context, event *pipeline.CardEven
 		if event.DLRStatus != "DELIVRD" {
 			updates["error_code"] = dlrErrorText(event)
 		}
+		if event.ServingNode != "" {
+			updates["serving_node"] = event.ServingNode
+		}
 		w.logLogUpdate(ctx, event.CardID, event.MsgID, updates)
 	}
 	w.broadcastCard(event.CampaignID, event.CardID, map[string]interface{}{

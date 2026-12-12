@@ -48,6 +48,7 @@ type env struct {
 	t      *testing.T
 	db     *gorm.DB
 	svc    *controlplane.CampaignService
+	api    *controlplane.API
 	router *gin.Engine
 }
 
@@ -67,7 +68,7 @@ func newEnv(t *testing.T) *env {
 	ks := keystore.NewStore(db, testWrapper(t), nil)
 	svc := controlplane.NewCampaignService(db, pgstore.NewCoordinationStore(db), qs, hub, log)
 	api := controlplane.NewAPI(db, svc, qs, ks, pgstore.NewCardCounterReader(db, log), hub, log)
-	return &env{t: t, db: db, svc: svc, router: api.SetupRouter()}
+	return &env{t: t, db: db, svc: svc, api: api, router: api.SetupRouter()}
 }
 
 // resp is a decoded JSON response.

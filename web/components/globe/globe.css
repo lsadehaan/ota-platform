@@ -1,0 +1,78 @@
+/* Campaign globe page. Uses the shared lab tokens (styles/lab-tokens.css);
+   everything is scoped under .gp so the rest of the console keeps its look. */
+
+.gp {
+  color-scheme: dark;
+  margin: -2rem;
+  min-height: calc(100vh - 3.5rem);
+  box-sizing: border-box;
+  padding: var(--s-6) 48px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-5);
+  font-family: var(--f-body);
+  font-size: var(--fs-body);
+  color: var(--c-text);
+  background-color: var(--c-bg);
+  background-image: linear-gradient(var(--c-grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--c-grid) 1px, transparent 1px);
+  background-size: var(--grid-size) var(--grid-size);
+}
+.gp a { color: var(--c-accent); text-decoration: none; }
+.gp a:hover { color: var(--c-accent-2); }
+.gp :focus-visible { outline: none; box-shadow: var(--focus-ring); border-radius: 4px; }
+.gp .mono { font-family: var(--f-mono); }
+.gp .muted { color: var(--c-text-2); }
+.gp .faint { color: var(--c-text-3); }
+
+.gp-head { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--s-4); }
+.gp-head > div:first-child { display: flex; flex-direction: column; gap: 6px; flex: 1; min-width: 320px; }
+.gp-kicker { font-family: var(--f-mono); font-size: var(--fs-kicker); letter-spacing: var(--ls-kicker); color: var(--c-accent); text-transform: uppercase; }
+.gp h1 { margin: 0; font-family: var(--f-display); font-weight: 600; font-size: var(--fs-title); letter-spacing: -0.01em; line-height: 1.1; }
+.gp-lede { margin: 0; font-size: var(--fs-lede); color: var(--c-text-2); max-width: 820px; }
+
+.gp-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); }
+.gp-select, .gp-input {
+  background: var(--c-well); color: var(--c-text); border: 1px solid var(--c-line-2);
+  border-radius: 8px; padding: 6px 10px; font: inherit; font-size: var(--fs-small);
+}
+.gp-select { max-width: 360px; }
+.gp-input { width: 100%; box-sizing: border-box; }
+.gp-btn {
+  display: inline-flex; align-items: center; gap: 6px;
+  background: transparent; color: var(--c-text); border: 1px solid var(--c-line-2);
+  border-radius: var(--r-pill); padding: 5px 12px; font: inherit; font-size: var(--fs-small);
+  cursor: pointer; transition: border-color var(--t-fast), color var(--t-fast);
+}
+.gp-btn:hover:not(:disabled) { border-color: var(--c-accent); color: var(--c-accent-2); }
+.gp-btn:disabled { opacity: 0.45; cursor: default; }
+.gp-btn.primary { border-color: var(--c-accent); color: var(--c-accent); background: var(--c-select); }
+.gp-btn.danger:hover:not(:disabled) { border-color: var(--c-crit); color: var(--c-crit-2); }
+
+.gp-main { display: flex; gap: var(--s-5); flex: 1; min-height: 0; align-items: stretch; }
+.gp-panel {
+  flex: 1; min-width: 0; align-items: flex-start;
+  background: var(--c-panel); border: 1px solid var(--c-line); border-radius: var(--r-panel);
+  padding: 20px 24px; display: flex; gap: 20px;
+}
+
+.gp-cap { font-family: var(--f-mono); font-size: var(--fs-tiny); letter-spacing: 0.1em; text-transform: uppercase; }
+
+.gp-card {
+  background: var(--c-panel-solid); border: 1px solid var(--c-line); border-radius: var(--r-card);
+  padding: var(--s-4); display: flex; flex-direction: column; gap: 6px;
+}
+.gp-card p { margin: 0; font-size: var(--fs-body); line-height: 1.5; color: var(--c-text-2); }
+.gp-card .gp-cap { letter-spacing: var(--ls-label); }
+.gp-aside { width: 300px; flex: none; display: flex; flex-direction: column; gap: 14px; }
+
+.gp-form { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s-2) var(--s-3); }
+.gp-form label { display: flex; flex-direction: column; gap: 4px; font-size: var(--fs-tiny); color: var(--c-text-2); }
+.gp-form .wide { grid-column: 1 / -1; }
+.gp-error { color: var(--c-crit-2); font-size: var(--fs-small); }
+
+@media (max-width: 1500px) {
+  .gp-main { flex-direction: column; }
+  .gp-aside { width: auto; flex-direction: row; flex-wrap: wrap; }
+  .gp-aside > * { flex: 1 1 260px; }
+}

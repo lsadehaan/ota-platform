@@ -25,6 +25,11 @@ const correlationTTL = 30 * time.Minute
 // the handset's SMS-DELIVER-REPORT TPDU in a delivery receipt.
 const TagDeliverReport smpp.Tag = 0x1400
 
+// TagServingNode is the vendor TLV in which an SMSC returns the global title
+// of the serving MSC/VLR (from SRI-for-SM) in a delivery receipt: E.164
+// digits as ASCII. See docs/campaign-globe.md.
+const TagServingNode smpp.Tag = 0x1402
+
 // How long a receipt waits for its submit's correlation (the receipt can
 // overtake the submit_sm_resp handling on another goroutine, or arrive after
 // a restart, when only message_history knows the message).
@@ -257,6 +262,7 @@ func (g *InProcessGateway) handleDLR(d *smpp.Deliver) {
 	if len(tpdu) > 0 {
 		event.DeliverReportHex = hex.EncodeToString(tpdu)
 	}
+	event.ServingNode = servingNode(d.TLVs[TagServingNode])
 	if por != nil {
 		event.HasPoR = true
 		event.PayloadHex = hex.EncodeToString(por)
@@ -431,4 +437,18 @@ func (g *InProcessGateway) cleanupCorrelations(ctx context.Context) {
 			})
 		}
 	}
+}
+
+// servingNode reads TLV 0x1402: the digits of the global title, at most 15.
+func servingNode(v []byte) string {
+	b := make([]byte, 0, len(v))
+	for _, c := range v {
+		if c >= '0' && c <= '9' {
+			b = append(b, c)
+		}
+	}
+	if len(b) > 15 {
+		return ""
+	}
+	return string(b)
 }

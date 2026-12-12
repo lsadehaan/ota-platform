@@ -144,3 +144,24 @@ func TestSubmitFailureOutcome(t *testing.T) {
 		})
 	}
 }
+
+// The serving MSC/VLR of vendor TLV 0x1402 goes out with the receipt's event.
+func TestReceiptServingNode(t *testing.T) {
+	g := NewInProcessGateway(smpp.Config{}, smpp.PoolConfig{}, pipeline.NewBus(), fakeCoordination{}, nil, zaptest.NewLogger(t))
+	g.smppPool = &fakeSMSC{}
+	msg := pipeline.SendSMSMessage{MsgID: "mt", CardID: "card", CampaignID: "camp", Parts: []pipeline.SMSPart{{Sequence: 1, Total: 1}}}
+	if err := g.HandleSendSMS(context.Background(), msg); err != nil {
+		t.Fatal(err)
+	}
+	d := &smpp.Deliver{ESMClass: 0x04, TLVs: smpp.TLVSet{TagServingNode: []byte("491720000001")},
+		Payload: []byte("id:id1 sub:001 dlvrd:001 submit date:2612101200 done date:2612101200 stat:DELIVRD err:000 text:")}
+	g.handleDLR(d)
+	if ev := <-g.bus.DLRCh; ev.ServingNode != "491720000001" {
+		t.Fatalf("serving node %q", ev.ServingNode)
+	}
+	for in, want := range map[string]string{"491720000001": "491720000001", "+49 172 0000001": "491720000001", "1234567890123456": "", "": ""} {
+		if got := servingNode([]byte(in)); got != want {
+			t.Errorf("servingNode(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
