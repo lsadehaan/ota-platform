@@ -137,7 +137,7 @@ services:
         condition: service_healthy
 
   prometheus-config:
-    image: docker:27-cli
+    image: docker:28-cli
     user: "0:0"
     entrypoint: ["/bin/sh", "/scripts/generate-config.sh"]
     environment:
