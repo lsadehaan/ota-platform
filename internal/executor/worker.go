@@ -202,18 +202,20 @@ func lockCard(cardID string) func() {
 }
 
 // HandleCardEvent processes a card event from the engine's channels. Events
-// of one card are handled one at a time.
+// of one card are handled one at a time; an SMS the event sends is handed to
+// the gateway after that (sendSMS).
 func (w *CardWorker) HandleCardEvent(ctx context.Context, event *pipeline.CardEvent) error {
-	defer lockCard(event.CardID)()
 	ctx, span, started := w.telemetry.startEvent(ctx, event.Type, event.CampaignID, event.CardID, event.Step)
 	var handleErr error
 	defer func() {
 		w.telemetry.finishEvent(ctx, span, started, event.Type, handleErr)
 	}()
 
+	var out *outgoingSMS
+	unlock := lockCard(event.CardID)
 	switch event.Type {
 	case "card.activate":
-		handleErr = w.handleActivate(ctx, event)
+		out, handleErr = w.handleActivate(ctx, event)
 	case "card.dlr_received":
 		handleErr = w.handleDLR(ctx, event)
 	case "card.mo_received":
@@ -227,18 +229,59 @@ func (w *CardWorker) HandleCardEvent(ctx context.Context, event *pipeline.CardEv
 	default:
 		w.logger.Warn("unknown event type", zap.String("type", event.Type))
 	}
+	unlock()
+	if out != nil {
+		handleErr = w.sendSMS(ctx, event, out)
+	}
 	return handleErr
 }
 
-// handleActivate builds and sends the OTA command for the given card step.
-func (w *CardWorker) handleActivate(ctx context.Context, event *pipeline.CardEvent) error {
+// outgoingSMS is an SMS that handleActivate prepared and stored as sent.
+type outgoingSMS struct {
+	msg        pipeline.SendSMSMessage
+	counterHex string
+}
+
+// sendSMS hands a prepared SMS to the gateway, without the card's lock. While
+// the SMSC is slow the SMS channel is full and this waits. Receipts of the
+// card, or of any card under the same lock stripe, must not wait with it:
+// they would back up into go-smsc, whose read loop then stops reading the
+// submit_sm_resp the gateway waits for, and nothing would move again.
+func (w *CardWorker) sendSMS(ctx context.Context, event *pipeline.CardEvent, out *outgoingSMS) error {
+	opStart := time.Now()
+	if err := w.smsProducer.Publish(ctx, out.msg); err != nil {
+		defer lockCard(event.CardID)()
+		w.logLogUpdate(ctx, event.CardID, out.msg.MsgID, map[string]interface{}{"status": "send_failed", "error_code": err.Error()})
+		if st, gerr := w.coord.GetCardState(ctx, event.CampaignID, event.CardID); gerr != nil || st == nil ||
+			st.LastMsgID != out.msg.MsgID || st.Status != "awaiting_dlr" {
+			return gerr // the card moved on meanwhile
+		}
+		return w.retryOrFail(ctx, event.CampaignID, event.CardID, "could not hand the SMS to the gateway: "+err.Error(), false)
+	}
+	w.telemetry.recordOp(ctx, "activate", "send_sms", time.Since(opStart))
+	w.logger.Info("sent OTA command",
+		zap.String("campaign_id", event.CampaignID),
+		zap.String("card_id", event.CardID),
+		zap.String("msisdn", out.msg.MSISDN),
+		zap.Int("step", event.Step),
+		zap.Int("attempt", event.RetryCount+1),
+		zap.Int("parts", len(out.msg.Parts)),
+		zap.String("msg_id", out.msg.MsgID),
+		zap.String("counter", out.counterHex),
+	)
+	return nil
+}
+
+// handleActivate builds the OTA command for the given card step and stores the
+// card as sent; the caller hands the returned SMS to the gateway.
+func (w *CardWorker) handleActivate(ctx context.Context, event *pipeline.CardEvent) (*outgoingSMS, error) {
 	// 1. Only running campaigns send. Paused cards stay pending/queued; resume
 	// starts them again.
 	opStart := time.Now()
 	status, err := w.getCampaignStatusCached(ctx, event.CampaignID)
 	w.telemetry.recordOp(ctx, "activate", "campaign_status", time.Since(opStart))
 	if err != nil {
-		return fmt.Errorf("get campaign status: %w", err)
+		return nil, fmt.Errorf("get campaign status: %w", err)
 	}
 	if status != "running" {
 		w.InvalidateCampaignCache(event.CampaignID)
@@ -246,7 +289,7 @@ func (w *CardWorker) handleActivate(ctx context.Context, event *pipeline.CardEve
 			zap.String("campaign_id", event.CampaignID),
 			zap.String("status", status),
 		)
-		return nil
+		return nil, nil
 	}
 
 	// 2. Campaign context and the command for this step.
@@ -254,28 +297,28 @@ func (w *CardWorker) handleActivate(ctx context.Context, event *pipeline.CardEve
 	campaignCtx, err := w.loadCampaignContext(ctx, event.CampaignID)
 	w.telemetry.recordOp(ctx, "activate", "load_campaign_ctx", time.Since(opStart))
 	if err != nil {
-		return fmt.Errorf("load campaign context: %w", err)
+		return nil, fmt.Errorf("load campaign context: %w", err)
 	}
 	cmd := campaignCtx.commandByStep[event.Step]
 	if cmd == nil {
-		return fmt.Errorf("no command found at sequence %d for campaign %s", event.Step, event.CampaignID)
+		return nil, fmt.Errorf("no command found at sequence %d for campaign %s", event.Step, event.CampaignID)
 	}
 
 	// 3. The card's state in this campaign. Final cards and exchanges already
 	// under way (a repeated activation, e.g. after recovery) are left alone.
 	prev, err := w.coord.GetCardState(ctx, event.CampaignID, event.CardID)
 	if err != nil {
-		return fmt.Errorf("get card state: %w", err)
+		return nil, fmt.Errorf("get card state: %w", err)
 	}
 	if prev != nil {
 		if isFinal(prev.Status) {
-			return nil
+			return nil, nil
 		}
 		if isAwaiting(prev.Status) && prev.CurrentStep == event.Step && prev.RetryCount == event.RetryCount {
-			return nil
+			return nil, nil
 		}
 		if event.Step < prev.CurrentStep || event.Step == prev.CurrentStep && event.RetryCount < prev.RetryCount {
-			return nil // the card moved on, e.g. its answer came before this resend
+			return nil, nil // the card moved on, e.g. its answer came before this resend
 		}
 	}
 
@@ -283,7 +326,7 @@ func (w *CardWorker) handleActivate(ctx context.Context, event *pipeline.CardEve
 	if w.leases != nil {
 		acquired, holder, err := w.leases.Acquire(ctx, event.CardID, event.CampaignID)
 		if err != nil {
-			return fmt.Errorf("card lease: %w", err)
+			return nil, fmt.Errorf("card lease: %w", err)
 		}
 		if !acquired {
 			if prev == nil || prev.Status != "queued" {
@@ -293,7 +336,7 @@ func (w *CardWorker) handleActivate(ctx context.Context, event *pipeline.CardEve
 				}
 				if err := w.transition(ctx, event.CampaignID, event.CardID, prev, queued,
 					"waiting for campaign "+holder, time.Now(), nil); err != nil {
-					return err
+					return nil, err
 				}
 				w.broadcastCard(event.CampaignID, event.CardID, map[string]interface{}{"status": "queued"})
 			}
@@ -302,7 +345,7 @@ func (w *CardWorker) handleActivate(ctx context.Context, event *pipeline.CardEve
 				zap.String("card_id", event.CardID),
 				zap.String("holder_campaign_id", holder),
 			)
-			return nil
+			return nil, nil
 		}
 	}
 
@@ -311,7 +354,7 @@ func (w *CardWorker) handleActivate(ctx context.Context, event *pipeline.CardEve
 	cardKeys, err := w.loadCardKeys(ctx, event.CardID)
 	w.telemetry.recordOp(ctx, "activate", "load_card_keys", time.Since(opStart))
 	if err != nil {
-		return fmt.Errorf("get card keys: %w", err)
+		return nil, fmt.Errorf("get card keys: %w", err)
 	}
 
 	// 6. Counter value. The first send of a step takes the next one. A resend
@@ -327,7 +370,7 @@ func (w *CardWorker) handleActivate(ctx context.Context, event *pipeline.CardEve
 	if counterVal == 0 {
 		counterVal, err = w.counterStore.IncrCounter(ctx, event.CardID, cmd.ApplicationID)
 		if err != nil {
-			return fmt.Errorf("incr counter: %w", err)
+			return nil, fmt.Errorf("incr counter: %w", err)
 		}
 	}
 	counter := [5]byte(counterBytes(counterVal))
@@ -338,12 +381,12 @@ func (w *CardWorker) handleActivate(ctx context.Context, event *pipeline.CardEve
 	userData := cmd.Script
 	if campaignParams.CampaignType == "scp81" {
 		if w.scp81 == nil {
-			return w.finish(ctx, event.CampaignID, event.CardID, prev, "failed", event.Step, event.RetryCount, "",
+			return nil, w.finish(ctx, event.CampaignID, event.CardID, prev, "failed", event.Step, event.RetryCount, "",
 				"SCP81 is not enabled on this engine")
 		}
 		trig, err := w.scp81.PrepareTrigger(ctx, event.CampaignID, event.CardID, msgID, event.RetryCount)
 		if err != nil {
-			return w.finish(ctx, event.CampaignID, event.CardID, prev, "failed", event.Step, event.RetryCount, "",
+			return nil, w.finish(ctx, event.CampaignID, event.CardID, prev, "failed", event.Step, event.RetryCount, "",
 				fmt.Sprintf("cannot build the SCP81 trigger: %v", err))
 		}
 		userData = trig
@@ -358,7 +401,7 @@ func (w *CardWorker) handleActivate(ctx context.Context, event *pipeline.CardEve
 	} else {
 		kic, kid, err := cardKeys.SCP80(byte(cmd.KIcKeysetID), byte(cmd.KIdKeysetID))
 		if err != nil {
-			return w.finish(ctx, event.CampaignID, event.CardID, prev, "failed", event.Step, event.RetryCount, "", err.Error())
+			return nil, w.finish(ctx, event.CampaignID, event.CardID, prev, "failed", event.Step, event.RetryCount, "", err.Error())
 		}
 		input.CipheringKey = kic
 		input.SigningKey = kid
@@ -367,14 +410,14 @@ func (w *CardWorker) handleActivate(ctx context.Context, event *pipeline.CardEve
 	packet, err := secProfile.BuildCommandPacket(input)
 	w.telemetry.recordOp(ctx, "activate", "build_packet", time.Since(opStart))
 	if err != nil {
-		return w.finish(ctx, event.CampaignID, event.CardID, prev, "failed", event.Step, event.RetryCount, "",
+		return nil, w.finish(ctx, event.CampaignID, event.CardID, prev, "failed", event.Step, event.RetryCount, "",
 			fmt.Sprintf("cannot build the secured packet: %v", err))
 	}
 
 	// 8. SMS framing from the card profile.
 	profile, err := w.loadProfileCached(ctx, cardKeys.ProfileID)
 	if err != nil {
-		return fmt.Errorf("load profile: %w", err)
+		return nil, fmt.Errorf("load profile: %w", err)
 	}
 	maxConcat := profile.MaxConcatSMS
 	if campaignParams.MaxConcatOverride != nil {
@@ -382,7 +425,7 @@ func (w *CardWorker) handleActivate(ctx context.Context, event *pipeline.CardEve
 	}
 	parts, err := smsframe.SplitForConcat(packet, profile.BufferSize, maxConcat)
 	if err != nil {
-		return w.finish(ctx, event.CampaignID, event.CardID, prev, "failed", event.Step, event.RetryCount, "",
+		return nil, w.finish(ctx, event.CampaignID, event.CardID, prev, "failed", event.Step, event.RetryCount, "",
 			fmt.Sprintf("the command does not fit in %d SMS: %v", maxConcat, err))
 	}
 
@@ -398,7 +441,7 @@ func (w *CardWorker) handleActivate(ctx context.Context, event *pipeline.CardEve
 		Counter:     counterVal,
 		MayHaveRun:  mayHaveRun,
 	}, now); err != nil {
-		return err
+		return nil, err
 	}
 
 	logEntry := pipeline.MessageLogEntry{
@@ -439,27 +482,10 @@ func (w *CardWorker) handleActivate(ctx context.Context, event *pipeline.CardEve
 	}
 	w.telemetry.recordOp(ctx, "activate", "log", time.Since(opStart))
 
-	opStart = time.Now()
-	if err := w.smsProducer.Publish(ctx, smsMsg); err != nil {
-		w.logLogUpdate(ctx, event.CardID, msgID, map[string]interface{}{"status": "send_failed", "error_code": err.Error()})
-		return w.retryOrFail(ctx, event.CampaignID, event.CardID, "could not hand the SMS to the gateway: "+err.Error(), false)
-	}
-	w.telemetry.recordOp(ctx, "activate", "send_sms", time.Since(opStart))
-
 	w.broadcastCard(event.CampaignID, event.CardID, map[string]interface{}{
 		"status": "awaiting_dlr", "current_step": event.Step, "msg_id": msgID, "msisdn": cardKeys.MSISDN,
 	})
-	w.logger.Info("sent OTA command",
-		zap.String("campaign_id", event.CampaignID),
-		zap.String("card_id", event.CardID),
-		zap.String("msisdn", cardKeys.MSISDN),
-		zap.Int("step", event.Step),
-		zap.Int("attempt", event.RetryCount+1),
-		zap.Int("parts", len(parts)),
-		zap.String("msg_id", msgID),
-		zap.String("counter", logEntry.CounterHex),
-	)
-	return nil
+	return &outgoingSMS{msg: smsMsg, counterHex: logEntry.CounterHex}, nil
 }
 
 // handleDLR processes a delivery report for the card's last MT and then the
