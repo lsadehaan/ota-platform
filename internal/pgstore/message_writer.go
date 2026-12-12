@@ -3,6 +3,7 @@ package pgstore
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -52,16 +53,25 @@ func RunMessageWriter(ctx context.Context, ch <-chan pipeline.MessageLogAction, 
 	updates := make(map[string]map[string]interface{}, cfg.MaxBatch)
 	const maxUpdateAttempts = 5
 	updateAttempts := make(map[string]int)
+	// Actions waiting for their commit (Done set), answered after the flush.
+	type waiter struct {
+		id   string
+		done chan<- error
+	}
+	var waiting []waiter
 
 	ticker := time.NewTicker(cfg.FlushInterval)
 	defer ticker.Stop()
 
 	flush := func() {
+		var createErr error
+		failed := map[string]error{}
+		missing := map[string]bool{}
 		if len(creates) > 0 {
 			n := len(creates)
 			start := time.Now()
-			if err := flushMessageCreates(ctx, database, creates, logger); err != nil {
-				logger.Error("message create batch failed", zap.Error(err), zap.Int("batch_size", n))
+			if createErr = flushMessageCreates(ctx, database, creates, logger); createErr != nil {
+				logger.Error("message create batch failed", zap.Error(createErr), zap.Int("batch_size", n))
 			} else {
 				elapsed := float64(time.Since(start).Microseconds()) / 1000.0
 				if flushDuration != nil {
@@ -75,23 +85,25 @@ func RunMessageWriter(ctx context.Context, ch <-chan pipeline.MessageLogAction, 
 				}
 			}
 			for k := range creates {
+				if createErr != nil {
+					failed[k] = createErr
+				}
 				delete(creates, k)
 			}
 		}
 		if len(updates) > 0 {
 			n := len(updates)
 			start := time.Now()
-			unmatched, err := flushMessageUpdates(ctx, database, updates, logger)
-			if err != nil {
-				logger.Error("message update batch failed", zap.Error(err), zap.Int("batch_size", n))
-			} else {
-				elapsed := float64(time.Since(start).Microseconds()) / 1000.0
-				if flushDuration != nil {
-					flushDuration.Record(ctx, elapsed)
-				}
-				if rowsUpdated != nil {
-					rowsUpdated.Add(ctx, int64(n))
-				}
+			unmatched, updateFailed := flushMessageUpdates(ctx, database, updates, logger)
+			for id, err := range updateFailed {
+				failed[id] = err
+			}
+			elapsed := float64(time.Since(start).Microseconds()) / 1000.0
+			if flushDuration != nil {
+				flushDuration.Record(ctx, elapsed)
+			}
+			if rowsUpdated != nil {
+				rowsUpdated.Add(ctx, int64(n-len(unmatched)-len(updateFailed)))
 			}
 			for k := range updates {
 				if _, retry := unmatched[k]; !retry {
@@ -104,6 +116,7 @@ func RunMessageWriter(ctx context.Context, ch <-chan pipeline.MessageLogAction, 
 			// another goroutine) and a flush can fall in between. Keep such
 			// updates for a few flushes instead of dropping them.
 			for id, fields := range unmatched {
+				missing[id] = true
 				updateAttempts[id]++
 				if updateAttempts[id] >= maxUpdateAttempts {
 					logger.Warn("dropping message update: row not found", zap.String("id", id))
@@ -111,6 +124,83 @@ func RunMessageWriter(ctx context.Context, ch <-chan pipeline.MessageLogAction, 
 					continue
 				}
 				updates[id] = fields
+			}
+		}
+		for _, w := range waiting {
+			err := failed[w.id]
+			if err == nil && missing[w.id] {
+				err = errMessageRowMissing
+			}
+			w.done <- err
+		}
+		clear(waiting)
+		waiting = waiting[:0]
+	}
+
+	// add takes an action into the pending creates and updates.
+	add := func(action pipeline.MessageLogAction) {
+		switch action.Action {
+		case "create":
+			if action.Log == nil {
+				break
+			}
+			row, err := convertLogEntry(action.Log)
+			if err != nil {
+				logger.Warn("skip message create: conversion error", zap.Error(err))
+				if action.Done != nil {
+					action.Done <- err
+				}
+				return
+			}
+			// If an update is already pending for this ID, merge it into the create.
+			if pending, ok := updates[action.Log.ID]; ok {
+				applyUpdatesToRow(row, pending)
+				delete(updates, action.Log.ID)
+				delete(updateAttempts, action.Log.ID)
+			}
+			creates[action.Log.ID] = row
+			if action.Done != nil {
+				waiting = append(waiting, waiter{action.Log.ID, action.Done})
+			}
+			return
+		case "update":
+			if action.ID == "" || len(action.Updates) == 0 {
+				break
+			}
+			// If create is pending, merge update into create.
+			if create, ok := creates[action.ID]; ok {
+				applyUpdatesToRow(create, action.Updates)
+			} else {
+				existing, ok := updates[action.ID]
+				if !ok {
+					existing = make(map[string]interface{})
+				}
+				for k, v := range action.Updates {
+					existing[k] = v
+				}
+				updates[action.ID] = existing
+			}
+			if action.Done != nil {
+				waiting = append(waiting, waiter{action.ID, action.Done})
+			}
+			return
+		}
+		if action.Done != nil {
+			action.Done <- nil // nothing to write
+		}
+	}
+
+	// takeQueued adds what is already queued, without waiting.
+	takeQueued := func() {
+		for len(creates) < cfg.MaxBatch && len(updates) < cfg.MaxBatch {
+			select {
+			case action, ok := <-ch:
+				if !ok {
+					return
+				}
+				add(action)
+			default:
+				return
 			}
 		}
 	}
@@ -122,105 +212,38 @@ func RunMessageWriter(ctx context.Context, ch <-chan pipeline.MessageLogAction, 
 				flush()
 				return
 			}
-			switch action.Action {
-			case "create":
-				if action.Log == nil {
-					continue
-				}
-				row, err := convertLogEntry(action.Log)
-				if err != nil {
-					logger.Warn("skip message create: conversion error", zap.Error(err))
-					continue
-				}
-				// If an update is already pending for this ID, merge it into the create.
-				if pending, ok := updates[action.Log.ID]; ok {
-					applyUpdatesToRow(row, pending)
-					delete(updates, action.Log.ID)
-					delete(updateAttempts, action.Log.ID)
-				}
-				creates[action.Log.ID] = row
-				if len(creates) >= cfg.MaxBatch {
-					flush()
-				}
-			case "update":
-				if action.ID == "" || len(action.Updates) == 0 {
-					continue
-				}
-				// If create is pending, merge update into create.
-				if create, ok := creates[action.ID]; ok {
-					applyUpdatesToRow(create, action.Updates)
-				} else {
-					existing, ok := updates[action.ID]
-					if !ok {
-						existing = make(map[string]interface{})
-					}
-					for k, v := range action.Updates {
-						existing[k] = v
-					}
-					updates[action.ID] = existing
-				}
-				if len(updates) >= cfg.MaxBatch {
-					flush()
-				}
+			add(action)
+			if len(waiting) > 0 {
+				// Someone waits for the commit: write now, with what else
+				// is queued (group commit).
+				takeQueued()
+				flush()
+			} else if len(creates) >= cfg.MaxBatch || len(updates) >= cfg.MaxBatch {
+				flush()
 			}
 		case <-ticker.C:
 			flush()
 		case <-ctx.Done():
 			// Shutdown: take what is still queued, then write it with a
 			// fresh context (ctx is cancelled and would fail every query).
-			drainMessageActions(ch, creates, updates)
-			ctx = context.Background()
-			flushCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			flushCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			ctx = flushCtx
-			flush()
+			for {
+				takeQueued()
+				flush()
+				if len(ch) == 0 {
+					break
+				}
+			}
 			cancel()
 			return
 		}
 	}
 }
 
-// drainMessageActions moves the actions still in the channel into the
-// pending creates/updates without blocking.
-func drainMessageActions(ch <-chan pipeline.MessageLogAction, creates map[string]*msgWriterRow, updates map[string]map[string]interface{}) {
-	for {
-		select {
-		case action, ok := <-ch:
-			if !ok {
-				return
-			}
-			switch action.Action {
-			case "create":
-				if action.Log == nil {
-					continue
-				}
-				row, err := convertLogEntry(action.Log)
-				if err != nil {
-					continue
-				}
-				if pending, ok := updates[action.Log.ID]; ok {
-					applyUpdatesToRow(row, pending)
-					delete(updates, action.Log.ID)
-				}
-				creates[action.Log.ID] = row
-			case "update":
-				if create, ok := creates[action.ID]; ok {
-					applyUpdatesToRow(create, action.Updates)
-					continue
-				}
-				existing, ok := updates[action.ID]
-				if !ok {
-					existing = make(map[string]interface{})
-				}
-				for k, v := range action.Updates {
-					existing[k] = v
-				}
-				updates[action.ID] = existing
-			}
-		default:
-			return
-		}
-	}
-}
+// errMessageRowMissing answers a durable update whose row is not stored yet:
+// the update is kept and tried again at the next flushes.
+var errMessageRowMissing = errors.New("message row not stored yet")
 
 // msgWriterRow holds the parsed values ready for INSERT.
 type msgWriterRow struct {
@@ -424,11 +447,12 @@ func flushMessageCreatesFallback(ctx context.Context, database *gorm.DB, rows ma
 // yet inserted by another writer), and we don't want one failure to abort all.
 //
 // It returns the updates that matched no row (the create has not been written
-// yet) so that the caller can retry them.
-func flushMessageUpdates(ctx context.Context, database *gorm.DB, updates map[string]map[string]interface{}, logger *zap.Logger) (map[string]map[string]interface{}, error) {
-	unmatched := make(map[string]map[string]interface{})
+// yet), so that the caller can retry them, and those that failed.
+func flushMessageUpdates(ctx context.Context, database *gorm.DB, updates map[string]map[string]interface{}, logger *zap.Logger) (unmatched map[string]map[string]interface{}, failed map[string]error) {
+	unmatched = make(map[string]map[string]interface{})
+	failed = make(map[string]error)
 	if len(updates) == 0 {
-		return unmatched, nil
+		return unmatched, failed
 	}
 
 	// Allowed update columns (prevent arbitrary column writes).
@@ -443,6 +467,7 @@ func flushMessageUpdates(ctx context.Context, database *gorm.DB, updates map[str
 		id, err := uuid.Parse(idStr)
 		if err != nil {
 			logger.Warn("skip message update: bad id", zap.String("id", idStr))
+			failed[idStr] = err
 			continue
 		}
 
@@ -458,6 +483,7 @@ func flushMessageUpdates(ctx context.Context, database *gorm.DB, updates map[str
 		if v, ok := filtered["por"].(*pipeline.PoR); ok {
 			b, err := json.Marshal(v)
 			if err != nil {
+				failed[idStr] = err
 				continue
 			}
 			filtered["por"] = string(b)
@@ -473,11 +499,12 @@ func flushMessageUpdates(ctx context.Context, database *gorm.DB, updates map[str
 			Updates(filtered)
 		if res.Error != nil {
 			logger.Warn("message_history update failed", zap.String("id", idStr), zap.Error(res.Error))
+			failed[idStr] = res.Error
 		} else if res.RowsAffected == 0 {
 			unmatched[idStr] = fields
 		}
 	}
-	return unmatched, nil
+	return unmatched, failed
 }
 
 // values returns the row in the column order used by the COPY and INSERT paths.

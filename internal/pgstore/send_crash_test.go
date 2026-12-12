@@ -68,7 +68,10 @@ func (p *crashSMS) Close() error { return nil }
 type discard struct{}
 
 func (discard) Publish(context.Context, interface{}) error { return nil }
-func (discard) Close() error                               { return nil }
+func (discard) PublishDurable(context.Context, pipeline.MessageLogAction) error {
+	return nil
+}
+func (discard) Close() error { return nil }
 
 // pushed keeps the events the engine queues for itself.
 type pushed struct {

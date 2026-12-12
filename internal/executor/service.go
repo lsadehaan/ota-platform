@@ -59,6 +59,13 @@ type Producer interface {
 	Close() error
 }
 
+// MessageLog queues message_history writes (pipeline.MessageLogAction).
+type MessageLog interface {
+	Producer
+	// PublishDurable queues the action and returns once it is committed.
+	PublishDurable(ctx context.Context, action pipeline.MessageLogAction) error
+}
+
 // CardStateWriter queues card state changes for the batched Postgres writer.
 type CardStateWriter interface {
 	WriteCardState(ctx context.Context, ev pipeline.CardStateChange) error
@@ -70,7 +77,7 @@ type CardStateWriter interface {
 type Service = CardWorker
 
 // NewService constructs the executor service.
-func NewService(database *gorm.DB, store CoordinationStore, leases LeaseStore, responseTimeout time.Duration, ks keystore.KeyStore, cp keystore.CryptoProvider, smsProducer, logProducer Producer, events EventQueue, throttle *pipeline.Throttle, cardState CardStateWriter, counterStore CounterStore, wsHub WSHub, logger *zap.Logger) *Service {
+func NewService(database *gorm.DB, store CoordinationStore, leases LeaseStore, responseTimeout time.Duration, ks keystore.KeyStore, cp keystore.CryptoProvider, smsProducer Producer, logProducer MessageLog, events EventQueue, throttle *pipeline.Throttle, cardState CardStateWriter, counterStore CounterStore, wsHub WSHub, logger *zap.Logger) *Service {
 	return NewCardWorker(database, store, leases, responseTimeout, ks, cp, smsProducer, logProducer, events, throttle, cardState, counterStore, wsHub, logger)
 }
 

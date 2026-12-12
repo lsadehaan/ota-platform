@@ -175,7 +175,7 @@ func (g *InProcessGateway) HandleSendSMS(ctx context.Context, msg pipeline.SendS
 	// MT after a restart. (Multipart: the first part's id.)
 	if len(smscIDs) > 0 {
 		select {
-		case g.bus.MessageLogCh <- pipeline.MessageLogAction{
+		case g.bus.MessageLog.For(msg.MsgID) <- pipeline.MessageLogAction{
 			Action: "update", ID: msg.MsgID,
 			Updates: map[string]interface{}{"smpp_message_id": smscIDs[0], "status": "submitted"},
 		}:

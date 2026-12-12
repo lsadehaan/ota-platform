@@ -100,7 +100,7 @@ func run(ctx context.Context, logger *zap.Logger) error {
 
 	// 5. Channel producers.
 	smsProducer := pipeline.NewSMSProducer(bus.SendSMSCh)
-	logProducer := pipeline.NewLogProducer(bus.MessageLogCh)
+	logProducer := pipeline.NewLogProducer(bus.MessageLog)
 	throttle := pipeline.NewThrottle()
 	stateWriter := pipeline.NewChannelCardStateWriter(bus.CardStateCh)
 	logProducer.RegisterDropMetric()
@@ -223,11 +223,12 @@ func run(ctx context.Context, logger *zap.Logger) error {
 		}()
 	}
 	msgWriterCfg := pgstore.DefaultMessageWriterConfig()
-	for i := 0; i < envInt("ENGINE_MSG_WRITER_WORKERS", 4); i++ {
+	// One writer per message log channel (ENGINE_MSG_WRITER_WORKERS).
+	for _, ch := range bus.MessageLog {
 		writers.Add(1)
 		go func() {
 			defer writers.Done()
-			pgstore.RunMessageWriter(writersCtx, bus.MessageLogCh, database, msgWriterCfg, logger.Named("message-writer"))
+			pgstore.RunMessageWriter(writersCtx, ch, database, msgWriterCfg, logger.Named("message-writer"))
 		}()
 	}
 
