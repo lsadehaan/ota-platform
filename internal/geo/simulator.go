@@ -174,7 +174,7 @@ func (m *Simulator) List(ctx context.Context) ([]*Simulation, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var out []*Simulation
 	for rows.Next() {
 		s, err := scanSim(rows)
@@ -534,7 +534,7 @@ func (m *Simulator) running(ctx context.Context) ([]*Simulation, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var out []*Simulation
 	for rows.Next() {
 		s, err := scanSim(rows)
@@ -595,12 +595,12 @@ func (m *Simulator) tick(ctx context.Context, s *Simulation) error {
 			var cell int64
 			var region string
 			if err := rows.Scan(&cell, &region); err != nil {
-				rows.Close()
+				_ = rows.Close()
 				return err
 			}
 			deltas.Move(cell, region, NotStarted, cell, region, Waiting)
 		}
-		rows.Close()
+		_ = rows.Close()
 		if err := rows.Err(); err != nil {
 			return err
 		}
@@ -619,7 +619,7 @@ func (m *Simulator) tick(ctx context.Context, s *Simulation) error {
 			var no int32
 			var sim simSIM
 			if err := rows.Scan(&no, &sim.cell, &sim.region, &sim.card); err != nil {
-				rows.Close()
+				_ = rows.Close()
 				return err
 			}
 			sim.place = model.sim(int64(no)).place
@@ -627,7 +627,7 @@ func (m *Simulator) tick(ctx context.Context, s *Simulation) error {
 			nos, outs = append(nos, no), append(outs, int16(o))
 			deltas.Move(sim.cell, sim.region, Waiting, sim.cell, sim.region, o)
 		}
-		rows.Close()
+		_ = rows.Close()
 		if err := rows.Err(); err != nil {
 			return err
 		}

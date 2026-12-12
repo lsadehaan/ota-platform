@@ -253,7 +253,7 @@ func TestSimulation(t *testing.T) {
 		_ = rows.Scan(&o, &n)
 		stored[o] = n
 	}
-	rows.Close()
+	_ = rows.Close()
 	if stored != sum.Totals {
 		t.Fatalf("running totals %v, SIM rows %v", sum.Totals, stored)
 	}

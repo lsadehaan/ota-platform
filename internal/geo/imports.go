@@ -292,7 +292,7 @@ func (s *Service) SwitchRows(ctx context.Context) ([]Switch, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := []Switch{}
 	for rows.Next() {
 		var sw Switch

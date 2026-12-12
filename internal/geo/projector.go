@@ -79,7 +79,7 @@ func (p *Projector) Step(ctx context.Context) (int, error) {
 	for rows.Next() {
 		var campaign, card string
 		if err := rows.Scan(&campaign, &card); err != nil {
-			rows.Close()
+			_ = rows.Close()
 			return 0, err
 		}
 		n++
@@ -88,7 +88,7 @@ func (p *Projector) Step(ctx context.Context) (int, error) {
 		}
 		byCampaign[campaign][card] = true
 	}
-	rows.Close()
+	_ = rows.Close()
 	if err := rows.Err(); err != nil {
 		return 0, err
 	}
@@ -146,13 +146,13 @@ func (p *Projector) project(ctx context.Context, tx *sql.Tx, campaign string, ca
 		var id string
 		var sw, rd sql.NullTime
 		if err := rows.Scan(&id, &r.seq, &r.outcome, &r.switchGT, &sw, &r.radioCell, &rd, &r.locatedBy, &r.cell, &r.region, &r.cardType); err != nil {
-			rows.Close()
+			_ = rows.Close()
 			return err
 		}
 		r.switchSeen, r.radioSeen = sw.Time, rd.Time
 		cur[id] = r
 	}
-	rows.Close()
+	_ = rows.Close()
 	if err := rows.Err(); err != nil {
 		return err
 	}
@@ -178,13 +178,13 @@ func (p *Projector) project(ctx context.Context, tx *sql.Tx, campaign string, ca
 			var id string
 			var sw, rd sql.NullTime
 			if err := rows.Scan(&id, &r.cardType, &r.switchGT, &sw, &r.radioCell, &rd); err != nil {
-				rows.Close()
+				_ = rows.Close()
 				return err
 			}
 			r.switchSeen, r.radioSeen = sw.Time, rd.Time
 			base[id] = r
 		}
-		rows.Close()
+		_ = rows.Close()
 		if err := rows.Err(); err != nil {
 			return err
 		}
@@ -211,12 +211,12 @@ func (p *Projector) project(ctx context.Context, tx *sql.Tx, campaign string, ca
 		var id string
 		var st state
 		if err := rows.Scan(&id, &st.status, &st.lastError, &st.por, &st.seq, &st.at); err != nil {
-			rows.Close()
+			_ = rows.Close()
 			return err
 		}
 		states[id] = st
 	}
-	rows.Close()
+	_ = rows.Close()
 	if err := rows.Err(); err != nil {
 		return err
 	}
@@ -242,7 +242,7 @@ func (p *Projector) project(ctx context.Context, tx *sql.Tx, campaign string, ca
 		var id string
 		var s sighting
 		if err := rows.Scan(&id, &s.gt, &s.at); err != nil {
-			rows.Close()
+			_ = rows.Close()
 			return err
 		}
 		if gt := NormalizeGT(s.gt); gt != "" {
@@ -250,7 +250,7 @@ func (p *Projector) project(ctx context.Context, tx *sql.Tx, campaign string, ca
 			serving[id] = s
 		}
 	}
-	rows.Close()
+	_ = rows.Close()
 	if err := rows.Err(); err != nil {
 		return err
 	}
@@ -348,13 +348,6 @@ func (p *Projector) project(ctx context.Context, tx *sql.Tx, campaign string, ca
 	}
 	_, err = deltas.Apply(ctx, tx, Real, campaign)
 	return err
-}
-
-func nullTime(t time.Time) any {
-	if t.IsZero() {
-		return nil
-	}
-	return t
 }
 
 func upsertGeoRows(ctx context.Context, tx *sql.Tx, campaign string, ids []string, rows map[string]*geoRow) error {
@@ -467,7 +460,7 @@ func lookupRadioCells(ctx context.Context, tx *sql.Tx, cells []RadioCell) (map[s
 	if err != nil {
 		return nil, fmt.Errorf("radio cells: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var c RadioCell
 		var p radioPos

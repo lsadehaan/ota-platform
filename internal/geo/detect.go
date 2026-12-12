@@ -144,9 +144,8 @@ func FindAreas(cells []CellCounts, total Counts, cfg DetectConfig) []Area {
 		}
 	}
 	type flag struct {
-		cell  CellCounts
-		test  Test
-		index int
+		cell CellCounts
+		test Test
 	}
 	byKind := map[Outcome][]flag{}
 	for _, c := range cells {
@@ -175,8 +174,7 @@ func FindAreas(cells []CellCounts, total Counts, cfg DetectConfig) []Area {
 		for i := range parent {
 			parent[i] = i
 		}
-		var find func(int) int
-		find = func(i int) int {
+		find := func(i int) int {
 			for parent[i] != i {
 				parent[i] = parent[parent[i]]
 				i = parent[i]

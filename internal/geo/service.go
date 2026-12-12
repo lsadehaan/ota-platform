@@ -71,7 +71,7 @@ func (s *Service) ReloadSwitches(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var list []Switch
 	for rows.Next() {
 		var sw Switch
@@ -466,7 +466,7 @@ func (s *Service) CellSIMs(ctx context.Context, t Tables, id string, cell int64,
 	if err != nil {
 		return nil, 0, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	sw := s.Switches()
 	out := []CellSIM{}
 	for rows.Next() {

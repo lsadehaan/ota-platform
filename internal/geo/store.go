@@ -241,7 +241,7 @@ func (s *Store) Totals(ctx context.Context, t Tables, campaign string) (located,
 	if err != nil {
 		return located, unlocated, 0, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var loc bool
 		var c Counts
@@ -304,7 +304,7 @@ func (s *Store) Cells(ctx context.Context, t Tables, campaign string, level int,
 	if err != nil {
 		return nil, 0, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var out []CellCounts
 	var maxSeq int64
 	for rows.Next() {
@@ -335,7 +335,7 @@ func (s *Store) IssueCells(ctx context.Context, t Tables, campaign string, minSe
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var out []CellCounts
 	for rows.Next() {
 		var c CellCounts
@@ -356,7 +356,7 @@ func (s *Store) Regions(ctx context.Context, t Tables, campaign string) ([]Regio
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var out []RegionCounts
 	for rows.Next() {
 		var r RegionCounts
@@ -405,7 +405,7 @@ func (s *Store) SharedAttributes(ctx context.Context, t Tables, campaign string,
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	best := map[string]Shared{}
 	var total int64
 	for rows.Next() {
