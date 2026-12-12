@@ -76,6 +76,35 @@ func TestStaticConsole(t *testing.T) {
 	}
 }
 
+// A page asked for by an app that frames the console is marked as embedded;
+// other files are served as they are.
+func TestStaticEmbedded(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "globe/index.html", `<!DOCTYPE html><html lang="en"><body>globe</body></html>`)
+	writeFile(t, dir, "ui/widgets.js", "js <html")
+	e := staticRouter(t, dir)
+	get := func(path string, embedded bool) string {
+		req := httptest.NewRequest("GET", path, nil)
+		if embedded {
+			req.Header.Set("X-Embedded", "1")
+		}
+		r := e.serve(req)
+		if r.Status != 200 {
+			t.Fatalf("GET %s: %d", path, r.Status)
+		}
+		return string(r.Raw)
+	}
+	if got := get("/globe/", true); got != `<!DOCTYPE html><html data-embedded="1" lang="en"><body>globe</body></html>` {
+		t.Errorf("embedded page: %s", got)
+	}
+	if got := get("/globe/", false); got != `<!DOCTYPE html><html lang="en"><body>globe</body></html>` {
+		t.Errorf("page: %s", got)
+	}
+	if got := get("/ui/widgets.js", true); got != "js <html" {
+		t.Errorf("script: %s", got)
+	}
+}
+
 func TestRuntimeConfig(t *testing.T) {
 	t.Setenv("OTA_PRODUCT_NAME", "")
 	for _, k := range []string{"OTA_PRODUCT_NAME", "OTA_SIM_VIEW_URL", "OTA_LAB"} {

@@ -4,7 +4,7 @@ import React, { Suspense, useMemo, useState } from "react"
 import Link from "next/link"
 import { useSearchParams } from "next/navigation"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { Cpu, Pause, Play, RotateCcw, Square } from "lucide-react"
+import { Cpu, Globe2, Pause, Play, RotateCcw, Square } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
@@ -222,6 +222,11 @@ function CampaignView({ id }: { id: string }) {
         description={c.summary || undefined}
         actions={
           <>
+            <Button variant="outline" asChild>
+              <Link href={`/globe/?campaign=${c.id}`}>
+                <Globe2 className="mr-2 h-4 w-4" /> Show on the globe
+              </Link>
+            </Button>
             {firstSimLink && (
               <Button variant="outline" asChild>
                 <Link href={firstSimLink}>

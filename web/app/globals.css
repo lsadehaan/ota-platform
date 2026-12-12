@@ -33,5 +33,7 @@
   }
   body {
     @apply bg-background text-foreground;
+    /* lab-tokens.css (globe page) makes the root dark; the rest of the console stays light */
+    color-scheme: light;
   }
 }

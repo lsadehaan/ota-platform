@@ -326,12 +326,14 @@ already ran (see `scp81.md`).
 
 Message: `{id, campaign_id, card_id, msisdn, direction, status, created_at, updated_at,
 counter, smpp_message_id, dlr_status, script_hex, payload_hex, secured_hex, mt_id, mo_id,
-deliver_report_hex, error, por}`
+deliver_report_hex, serving_node, error, por}`
 
 - MT (to the card): `script_hex` = the remote commands, `secured_hex` = the TS 102 225
   command packet sent, `counter`, `smpp_message_id`, `dlr_status`, `mo_id` = the response
   that answered it, `deliver_report_hex` = the SMS-DELIVER-REPORT from the network when
-  the PoR came back in the delivery receipt (empty on the direct path), `por`.
+  the PoR came back in the delivery receipt (empty on the direct path), `serving_node` =
+  the global title (E.164 digits) of the MSC/VLR that served the card, from vendor TLV
+  0x1402 of the delivery receipt ("" when the SMSC did not send it), `por`.
 - MO (from the card): `payload_hex` = the payload as received, `secured_hex` = the response
   packet, `mt_id` = the MT it answers, `por`. `script_hex` is "" on MO, `payload_hex` "" on MT.
 - `counter` is lowercase hex or null; `error` is the error text or "".
@@ -344,6 +346,55 @@ the network's delivery receipt) or `mo_sms` (a separate deliver_sm).
 |---|---|
 | `GET /monitoring/messages?campaign_id=&card_id=&msisdn=&direction=&status=&from=&to=` | read (newest first, paginated; `direction` `MT`/`MO`, `from`/`to` RFC 3339) |
 | `GET /monitoring/messages/:id` | read |
+
+## Campaign globe
+
+Where the cards of a campaign are and how each area is doing, for campaigns of millions of
+cards. The engine keeps running totals per map cell and outcome; clients never get single
+cards except in the list of one cell. Data model, location sources and detection:
+`campaign-globe.md`.
+
+Outcomes, in the order of every count array: `not_started, waiting, done, not_delivered,
+refused, no_reply, other_failed, skipped`. Map cells are S2 cells at levels 2, 4, 6, 8, 10
+and 12 (about 1,800 km to 2 km across), named by their S2 token.
+
+| Method and path | Scope | Result |
+|---|---|---|
+| `GET /campaigns/:id/globe` | read | `{data: {simulated: false, outcomes, totals, unlocated, sims, settled, rate_per_sec, eta_seconds, cursor, levels, max_cells, campaign: {id, name, status}}}`. `totals` counts every card, `unlocated` those without a position yet. `rate_per_sec` is cards settled per second over the last minute, `eta_seconds` null when nothing settles |
+| `GET /campaigns/:id/globe/cells?level=&lat=&lon=&radius=&since=` | read | `{data: {simulated, level, since, cursor, cells: [[token, lat, lon, n0, ..., n7], ...], query_ms}}`. The cells within `radius` degrees (0.01 to 180, default 90: half the globe) of `lat`,`lon`. Without `since` at most 20,000 cells: a level with more drops to a coarser one (`level` says which). With `since` = an earlier `cursor`, only the cells changed since then, all-zero counts meaning the cell emptied. Gzip when the client accepts it |
+| `GET /campaigns/:id/globe/issues` | read | `{data: {simulated, settled, baseline: {failure: rate}, thresholds: {min_settled, min_failures, min_ratio, alpha}, issues: [...], query_ms}}`. Issue: `{id, kind: "area"\|"region", outcome, label, region, lat, lon, radius_km, cells, sims, failures, rate, baseline, ratio, p, first_seen, shared: [{attribute: "radio_cell"\|"switch"\|"card_type"\|"region", value, sims, share}]}`, worst first, at most 20 |
+| `GET /campaigns/:id/globe/cells/:cell/sims?outcome=` | read | list of `{id, iccid, msisdn, outcome, located_by: "radio_cell"\|"switch", lat, lon, region, switch, radio_cell, card_type}` in the cell (paginated) |
+
+### Simulations
+
+Made-up campaigns for trying the globe at scale. They live in their own tables, never touch
+cards, campaigns or messages, and every answer carries `simulated: true`.
+
+| Method and path | Scope | Body / result |
+|---|---|---|
+| `GET /simulations` | read | list of simulations |
+| `POST /simulations` | operate | `{name, sims (1 to 10,000,000), rate_per_sec (1 to 100,000, default 400), start_percent (0 to 100), issues: [issue]}` → 201 simulation, status `generating` until its SIMs exist |
+| `GET /simulations/:id` | read | `{data: {id, name, simulated: true, status: generating\|running\|paused\|completed\|failed, sims, rate_per_sec, sent, settled, issues, error, created_by, created_at, started_at, completed_at}}` |
+| `POST /simulations/:id/pause`, `/resume` | operate | the simulation (409 in the wrong status) |
+| `POST /simulations/:id/issues` | operate | issue → the simulation. Applies to results drawn from now on |
+| `DELETE /simulations/:id` | operate | removes it and its SIMs |
+| `GET /simulations/:id/globe`, `/globe/cells`, `/globe/issues`, `/globe/cells/:cell/sims` | read | as for campaigns, `simulated: true`, `simulation` instead of `campaign`; SIM ids are `SIM n` |
+
+Issue: `{lat, lon, radius_km (above 0, at most 2,000), outcome (not_delivered, refused, no_reply,
+other_failed), rate (above 0, at most 1: the share of SIMs in the area that get this outcome), card_type
+(optional: only SIMs of this card type, "Batch A" to "Batch E")}`.
+
+### Location tables
+
+| Method and path | Scope | Body / result |
+|---|---|---|
+| `GET /locations` | read | `{data: {switches, regions, switches_imported_at, cells, cells_imported_at}}` |
+| `GET /locations/switches` | read | list of `{gt_prefix, name, region, lat, lon}` |
+| `POST /locations/switches` | admin | multipart `file`: CSV, replaces the switch table → `{data: {rows, error_count, errors}}` |
+| `POST /locations/cells` | admin | multipart `file`: CSV, replaces the radio cell table → same |
+
+A file with any bad row stores nothing and answers 422 with `{error, error_count, details}`
+(the first 100 problems, by line). The CSV columns are in `campaign-globe.md`.
 
 ## Other
 
@@ -376,3 +427,11 @@ The engine serves the static console export in `OTA_WEB_DIR` for paths no route 
 `/x` serve `x/index.html`, other files as they are, anything else `404.html` with status 404.
 `/api/...`, `/ws` and `/debug/...` never fall back to the console. `ALLOWED_ORIGINS`
 (comma-separated) adds CORS origins for other front ends.
+
+**Embedded:** a request with `X-Embedded: 1` gets its HTML page marked (`<html
+data-embedded="1">`) and the page leaves out the console's sidebar and top bar, for an app
+that frames the console. `?embedded=1` on the URL does the same for the browser tab
+(`?embedded=0` ends it).
+
+**Widgets:** `/ui/widgets.js` is an ES module with the console's custom elements for other
+apps, at present `<idnteq-campaign-globe>` (see `campaign-globe.md`).

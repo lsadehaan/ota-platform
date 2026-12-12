@@ -297,6 +297,7 @@ type messageRow struct {
 	MTID           *uuid.UUID `gorm:"column:mt_id"`
 	MOID           *uuid.UUID `gorm:"column:mo_id"`
 	Transport      *string    `gorm:"column:transport"`
+	ServingNode    *string    `gorm:"column:serving_node"`
 	PoR            []byte     `gorm:"column:por"`
 	CreatedAt      time.Time  `gorm:"column:created_at"`
 	UpdatedAt      time.Time  `gorm:"column:updated_at"`
@@ -306,7 +307,7 @@ const messageSelect = `
 	SELECT m.id, m.campaign_id, m.card_id, COALESCE(m.msisdn, c.msisdn, '') AS msisdn,
 	       COALESCE(c.iccid, '') AS iccid, m.direction, m.status, m.smpp_message_id,
 	       m.dlr_status, m.counter_hex, m.raw_payload, m.secured_payload, m.deliver_report,
-	       m.error_code, m.mt_id, m.mo_id, m.transport, m.por, m.created_at, m.updated_at
+	       m.error_code, m.mt_id, m.mo_id, m.transport, m.serving_node, m.por, m.created_at, m.updated_at
 	FROM message_history m
 	LEFT JOIN cards c ON c.id = m.card_id`
 
@@ -329,6 +330,7 @@ func (r messageRow) record() store.MessageRecord {
 		MTID:           r.MTID,
 		MOID:           r.MOID,
 		Transport:      r.Transport,
+		ServingNode:    r.ServingNode,
 		CreatedAt:      r.CreatedAt,
 		UpdatedAt:      r.UpdatedAt,
 	}

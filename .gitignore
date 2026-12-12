@@ -48,3 +48,6 @@ __pycache__/
 
 # synthetic perso output test files
 !pkg/persofile/testdata/*.out
+
+# Built by web/widgets/build.mjs
+web/public/ui/

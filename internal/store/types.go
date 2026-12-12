@@ -84,6 +84,7 @@ type MessageRecord struct {
 	MTID           *uuid.UUID
 	MOID           *uuid.UUID
 	Transport      *string
+	ServingNode    *string // MT: serving MSC/VLR reported in the receipt
 	PoR            json.RawMessage
 	CreatedAt      time.Time
 	UpdatedAt      time.Time

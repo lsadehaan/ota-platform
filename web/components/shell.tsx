@@ -1,6 +1,6 @@
 "use client"
 
-import React, { useState } from "react"
+import React, { useEffect, useState } from "react"
 import Link from "next/link"
 import { usePathname } from "next/navigation"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
@@ -10,6 +10,7 @@ import {
   Cpu,
   FileBox,
   FileCode,
+  Globe2,
   KeyRound,
   LayoutDashboard,
   LogOut,
@@ -21,6 +22,7 @@ import { Button } from "@/components/ui/button"
 import { AuthProvider, useAuth } from "@/lib/auth"
 import { ConfigProvider, useConfig } from "@/lib/config"
 import { cn } from "@/lib/utils"
+import { isEmbedded } from "@/lib/embedded"
 import { SignIn } from "@/components/sign-in"
 import type { Scope } from "@/lib/types"
 
@@ -35,6 +37,7 @@ interface NavItem {
 const NAV: NavItem[] = [
   { label: "Dashboard", href: "/", icon: LayoutDashboard },
   { label: "Campaigns", href: "/campaigns/", icon: Rocket },
+  { label: "Campaign globe", href: "/globe/", icon: Globe2 },
   { label: "Cards", href: "/cards/", icon: CreditCard },
   { label: "SIM view", href: "/sim/", icon: Cpu, simView: true },
   { label: "Profiles", href: "/profiles/", icon: Shield },
@@ -122,11 +125,16 @@ function TopBar() {
 
 function Gate({ children }: { children: React.ReactNode }) {
   const { state } = useAuth()
+  const [embedded, setEmbedded] = useState(false)
+  useEffect(() => setEmbedded(isEmbedded()), [])
   if (state.status === "loading") {
     return <div className="flex min-h-screen items-center justify-center text-sm text-muted-foreground">Loading</div>
   }
   if (state.status === "signed-out") {
     return <SignIn reason={state.reason} />
+  }
+  if (embedded) {
+    return <main className="p-8">{children}</main>
   }
   return (
     <>

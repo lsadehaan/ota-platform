@@ -23,6 +23,7 @@ import (
 	"ota-platform/internal/controlplane"
 	"ota-platform/internal/db"
 	"ota-platform/internal/executor"
+	"ota-platform/internal/geo"
 	"ota-platform/internal/keystore"
 	"ota-platform/internal/observability"
 	"ota-platform/internal/pgstore"
@@ -182,6 +183,14 @@ func run(ctx context.Context, logger *zap.Logger) error {
 	if scpMgr != nil {
 		api.SetSCP81(scpMgr)
 	}
+	// Campaign globe: the projector of real campaigns and the simulator.
+	sqlDB, err := database.DB()
+	if err != nil {
+		return fmt.Errorf("database handle: %w", err)
+	}
+	globe := geo.NewService(sqlDB, logger.Named("globe"))
+	api.SetGeo(globe)
+	go globe.Run(runCtx)
 
 	// 11. Workers.
 	var workers sync.WaitGroup

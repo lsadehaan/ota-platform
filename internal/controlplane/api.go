@@ -25,6 +25,7 @@ import (
 	"gorm.io/gorm"
 
 	"ota-platform/internal/db"
+	"ota-platform/internal/geo"
 	"ota-platform/internal/keystore"
 	"ota-platform/internal/scp81"
 )
@@ -37,6 +38,7 @@ type API struct {
 	query       QueryStore
 	keys        *keystore.Store
 	scp81       *scp81.Manager // nil: SCP81 disabled
+	geo         *geo.Service   // nil: no campaign globe
 	counterRead CounterReader
 	wsHub       *WSHub
 	logger      *zap.Logger
@@ -181,6 +183,8 @@ func (a *API) SetupRouter() *gin.Engine {
 		v1.GET("/monitoring/errors", read, a.getErrorSummary)
 
 		v1.GET("/settings", read, a.getSettings)
+
+		a.registerGlobeRoutes(v1, read, operate, admin)
 
 		v1.GET("/debug/card/:id", admin, a.getDebugCard)
 		v1.GET("/debug/campaign/:id", admin, a.getDebugCampaign)

@@ -1,6 +1,7 @@
 package controlplane
 
 import (
+	"bytes"
 	"net/http"
 	"os"
 	"path"
@@ -65,6 +66,10 @@ func (a *API) serveConsole(c *gin.Context) {
 	}
 	for _, rel := range candidates {
 		if file, ok := a.webFile(rel); ok {
+			if embedded(c) && strings.HasSuffix(file, ".html") {
+				serveEmbedded(c, file)
+				return
+			}
 			c.File(file)
 			return
 		}
@@ -76,6 +81,25 @@ func (a *API) serveConsole(c *gin.Context) {
 		}
 	}
 	errorResponse(c, http.StatusNotFound, "Not found.")
+}
+
+// embedded reports a request from an app that frames the console (the
+// X-Embedded header): its pages then leave out their own sidebar and top bar.
+func embedded(c *gin.Context) bool {
+	v, err := strconv.ParseBool(c.GetHeader("X-Embedded"))
+	return err == nil && v
+}
+
+// serveEmbedded serves an HTML page marked as embedded for the console script.
+func serveEmbedded(c *gin.Context, file string) {
+	body, err := os.ReadFile(file)
+	if err != nil {
+		errorResponse(c, http.StatusNotFound, "Not found.")
+		return
+	}
+	body = bytes.Replace(body, []byte("<html"), []byte(`<html data-embedded="1"`), 1)
+	c.Header("Vary", "X-Embedded")
+	c.Data(http.StatusOK, "text/html; charset=utf-8", body)
 }
 
 // webFile maps a cleaned URL path to a regular file inside webDir.

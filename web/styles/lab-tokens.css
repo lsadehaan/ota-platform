@@ -1,0 +1,78 @@
+/*
+ * Lab design tokens: the dark control-room look of the lab console (TelcoBench /lab/) and the
+ * product UIs that sit behind it (OTA platform web app, go-smsc admin, ...). Plain CSS custom
+ * properties, no framework. Copy this file as is into a product UI; keep the names generic.
+ *
+ * Fonts: --f-display Sora, --f-body IBM Plex Sans, --f-mono JetBrains Mono (variable fonts,
+ * self-hosted where the app loads them; the stacks fall back to system fonts).
+ */
+:root {
+  color-scheme: dark;
+
+  /* surfaces */
+  --c-bg: #060a12;            /* page */
+  --c-grid: #0e1828;          /* 40 px background grid lines */
+  --c-panel: rgba(11, 18, 32, 0.85); /* main panel */
+  --c-panel-solid: #0b1220;   /* side cards, node fill */
+  --c-well: #08101c;          /* tiles inside a panel */
+  --c-track: #14203a;         /* empty part of bars and gauges */
+  --c-line: #1a2740;          /* panel borders */
+  --c-line-2: #2a3c5c;        /* stronger borders, idle chips */
+  --c-select: #0e2233;        /* selected chip fill */
+
+  /* text */
+  --c-text: #e8f0fa;
+  --c-text-2: #93a7c2;        /* secondary */
+  --c-text-3: #5f7799;        /* labels, axis text */
+
+  /* signal colours */
+  --c-accent: #46d9ff;        /* cyan: traffic, links, selection */
+  --c-accent-2: #9bebff;      /* hover */
+  --c-violet: #8b7bff;        /* signalling (SS7, STP, core) */
+  --c-violet-2: #b9afff;
+  --c-ok: #34e0a1;            /* healthy, passed, delivered */
+  --c-ok-line: #1f6b5a;
+  --c-warn: #ffb547;          /* near a limit, retry later, waiting */
+  --c-warn-bg: #2a1e08;
+  --c-crit: #ff5c70;          /* failed, down */
+  --c-crit-2: #ff8a99;        /* failure text on dark */
+  --c-crit-bg: #2a0f16;
+
+  /* type */
+  --f-display: "Sora Variable", "Sora", "Segoe UI", system-ui, sans-serif;
+  --f-body: "IBM Plex Sans Variable", "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
+  --f-mono: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, "Cascadia Code", monospace;
+  --fs-kicker: 12px;          /* "01 · LAB OVERVIEW", mono, tracked */
+  --fs-title: 40px;
+  --fs-lede: 15px;
+  --fs-body: 13px;
+  --fs-small: 12px;
+  --fs-tiny: 11px;
+  --fs-stat: 24px;            /* headline numbers */
+  --ls-kicker: 0.14em;
+  --ls-label: 0.12em;
+
+  /* spacing and shape */
+  --s-1: 4px;
+  --s-2: 8px;
+  --s-3: 12px;
+  --s-4: 16px;
+  --s-5: 24px;
+  --s-6: 40px;
+  --r-tile: 10px;
+  --r-card: 12px;
+  --r-panel: 14px;
+  --r-pill: 999px;
+  --grid-size: 40px;
+
+  /* glow and motion */
+  --glow-accent: 0 0 18px rgba(70, 217, 255, 0.35);
+  --glow-ok: 0 0 14px rgba(52, 224, 161, 0.35);
+  --glow-warn: 0 0 18px rgba(255, 181, 71, 0.45);
+  --glow-crit: 0 0 18px rgba(255, 92, 112, 0.45);
+  --focus-ring: 0 0 0 2px var(--c-bg), 0 0 0 4px var(--c-accent);
+  --t-fast: 120ms;
+  --t-pulse: 2.4s;            /* pulse of a live or limiting element */
+  --t-flow: 1.4s;             /* dash flow on an active link */
+  --t-flow-slow: 3.2s;
+}

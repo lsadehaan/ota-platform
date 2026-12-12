@@ -47,6 +47,9 @@ type CardEvent struct {
 	// event with Transport "deliver_report" and decides the outcome.
 	DeliverReportHex string `json:"deliver_report_hex,omitempty"`
 	HasPoR           bool   `json:"has_por,omitempty"`
+	// ServingNode is the global title of the serving MSC/VLR that the SMSC
+	// learned for the delivery (SMPP TLV 0x1402), digits only, or "".
+	ServingNode string `json:"serving_node,omitempty"`
 
 	// For card.mo_received:
 	SourceMSISDN string `json:"source_msisdn,omitempty"`

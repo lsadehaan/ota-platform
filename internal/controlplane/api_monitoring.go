@@ -32,6 +32,7 @@ type messageView struct {
 	MTID             *uuid.UUID    `json:"mt_id"`
 	MOID             *uuid.UUID    `json:"mo_id"`
 	DeliverReportHex string        `json:"deliver_report_hex"`
+	ServingNode      string        `json:"serving_node"`
 	Error            string        `json:"error"`
 	PoR              *pipeline.PoR `json:"por"`
 }
@@ -55,6 +56,9 @@ func newMessageView(m store.MessageRecord) messageView {
 	}
 	if m.ErrorCode != nil {
 		v.Error = *m.ErrorCode
+	}
+	if m.ServingNode != nil {
+		v.ServingNode = *m.ServingNode
 	}
 	return v
 }

@@ -265,6 +265,7 @@ type msgWriterRow struct {
 	MOID           *uuid.UUID
 	Transport      *string
 	DeliverReport  []byte
+	ServingNode    *string
 	PoR            []byte // JSON
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
@@ -355,7 +356,7 @@ func flushMessageCreates(ctx context.Context, database *gorm.DB, rows map[string
 		"id", "campaign_id", "card_id", "direction", "status",
 		"raw_payload", "secured_payload", "counter_hex", "smpp_message_id",
 		"dlr_status", "por_status_code", "por_data",
-		"error_code", "msisdn", "mt_id", "mo_id", "transport", "deliver_report", "por",
+		"error_code", "msisdn", "mt_id", "mo_id", "transport", "deliver_report", "serving_node", "por",
 		"created_at", "updated_at",
 	}
 
@@ -397,7 +398,7 @@ func flushMessageCreates(ctx context.Context, database *gorm.DB, rows map[string
 // flushMessageCreatesFallback uses bulk INSERT when pgx COPY is unavailable.
 // Chunks rows to stay under PostgreSQL's 65,535 bind parameter limit.
 func flushMessageCreatesFallback(ctx context.Context, database *gorm.DB, rows map[string]*msgWriterRow) error {
-	const cols = 21
+	const cols = 22
 	const maxRows = 65535 / cols
 
 	// Collect into a slice for chunking.
@@ -429,7 +430,7 @@ func flushMessageCreatesFallback(ctx context.Context, database *gorm.DB, rows ma
 			(id, campaign_id, card_id, direction, status,
 			 raw_payload, secured_payload, counter_hex, smpp_message_id,
 			 dlr_status, por_status_code, por_data,
-			 error_code, msisdn, mt_id, mo_id, transport, deliver_report, por,
+			 error_code, msisdn, mt_id, mo_id, transport, deliver_report, serving_node, por,
 			 created_at, updated_at)
 			VALUES %s
 			ON CONFLICT (id, created_at) DO NOTHING`, strings.Join(placeholders, ","))
@@ -460,7 +461,7 @@ func flushMessageUpdates(ctx context.Context, database *gorm.DB, updates map[str
 		"status": true, "smpp_message_id": true, "dlr_status": true,
 		"counter_hex": true, "por_status_code": true, "por_data": true,
 		"error_code": true, "updated_at": true,
-		"mo_id": true, "transport": true, "deliver_report": true, "por": true,
+		"mo_id": true, "transport": true, "deliver_report": true, "serving_node": true, "por": true,
 	}
 
 	for idStr, fields := range updates {
@@ -522,7 +523,7 @@ func (row *msgWriterRow) values() []interface{} {
 	if row.PORStatusCode != nil {
 		porStatus = *row.PORStatusCode
 	}
-	var errorCode, msisdn, transport, por interface{}
+	var errorCode, msisdn, transport, servingNode, por interface{}
 	if row.ErrorCode != nil {
 		errorCode = *row.ErrorCode
 	}
@@ -532,6 +533,9 @@ func (row *msgWriterRow) values() []interface{} {
 	if row.Transport != nil {
 		transport = *row.Transport
 	}
+	if row.ServingNode != nil {
+		servingNode = *row.ServingNode
+	}
 	if row.PoR != nil {
 		por = string(row.PoR)
 	}
@@ -539,7 +543,7 @@ func (row *msgWriterRow) values() []interface{} {
 		row.ID, row.CampaignID, row.CardID, row.Direction, row.Status,
 		row.RawPayload, row.SecuredPayload, counterHex, smppMsgID,
 		dlrStatus, porStatus, row.PORData,
-		errorCode, msisdn, row.MTID, row.MOID, transport, row.DeliverReport, por,
+		errorCode, msisdn, row.MTID, row.MOID, transport, row.DeliverReport, servingNode, por,
 		row.CreatedAt, row.UpdatedAt,
 	}
 }
@@ -574,6 +578,9 @@ func applyUpdatesToRow(row *msgWriterRow, updates map[string]interface{}) {
 	}
 	if v, ok := updates["deliver_report"].([]byte); ok {
 		row.DeliverReport = v
+	}
+	if v, ok := updates["serving_node"].(string); ok && v != "" {
+		row.ServingNode = &v
 	}
 	if v, ok := updates["mo_id"].(string); ok && v != "" {
 		if id, err := uuid.Parse(v); err == nil {
