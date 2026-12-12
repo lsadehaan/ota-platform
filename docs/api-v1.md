@@ -313,13 +313,14 @@ run again. It leaves `unknown` cards out. Check them first, for example by readi
 `rfm_read_file`, and then send to them in a new campaign. If the SMSC keeps trying for hours, a short
 response timeout makes more cards `unknown`.
 
-Two cases are not covered:
+The engine stores each send before the SMS leaves. An engine that is killed at any point knows
+of every send after the restart and resends the same packet, or ends the card `unknown`. When it
+cannot store card states for `ENGINE_STATE_WRITER_FAILSTOP_SEC` (default 30), it stops instead of
+sending commands it could not record.
 
-- SCP81. A trigger only makes the card connect, so a resend is a new trigger. A new session runs the
-  scripts from the first one, also those that a broken session already ran (see `scp81.md`).
-- An engine that is killed within `ENGINE_STATE_WRITER_FLUSH_MS` after it sent a command. It does not
-  know of that send after the restart and sends the command with a new counter. A normal stop writes
-  everything first.
+One case is not covered: SCP81. A trigger only makes the card connect, so a resend is a new
+trigger. A new session runs the scripts from the first one, also those that a broken session
+already ran (see `scp81.md`).
 
 ## Messages
 
