@@ -151,14 +151,19 @@ func run(ctx context.Context, logger *zap.Logger) error {
 	plannerSvc := planner.NewService(database, pipeline.NewPlannerPublisher(bus.ActivateCh), preloader, throttle, logger.Named("planner"))
 
 	// 9. In-process SMPP gateway.
+	sourceAddr, sourceTON, sourceNPI, err := transport.SourceAddress(config.GetEnv("SMPP_SOURCE_ADDR", ""),
+		config.GetEnv("SMPP_SOURCE_ADDR_TON", ""), config.GetEnv("SMPP_SOURCE_ADDR_NPI", ""))
+	if err != nil {
+		logger.Fatal("SMPP source address", zap.Error(err))
+	}
 	smppCfg := smpp.Config{
 		Host:           config.GetEnv("SMPP_HOST", "localhost"),
 		Port:           config.GetEnvInt("SMPP_PORT", 2775),
 		SystemID:       config.GetEnv("SMPP_SYSTEM_ID", "smppclient"),
 		Password:       config.GetEnv("SMPP_PASSWORD", "password"),
-		SourceAddr:     config.GetEnv("SMPP_SOURCE_ADDR", ""),
-		SourceAddrTON:  0x05,
-		SourceAddrNPI:  0x00,
+		SourceAddr:     sourceAddr,
+		SourceAddrTON:  sourceTON,
+		SourceAddrNPI:  sourceNPI,
 		EnquireLinkSec: config.GetEnvInt("SMPP_ENQUIRE_LINK_SEC", 30),
 	}
 	poolCfg := smpp.PoolConfig{
