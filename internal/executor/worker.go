@@ -386,10 +386,10 @@ func (w *CardWorker) handleActivate(ctx context.Context, event *pipeline.CardEve
 			fmt.Sprintf("the command does not fit in %d SMS: %v", maxConcat, err))
 	}
 
-	// 9. Record the send before publishing it, so that the report and the
-	// PoR find the card waiting.
+	// 9. Store the send before the SMS leaves (recordSend), so that the
+	// report and the PoR find the card waiting, also after a restart.
 	now := time.Now().UTC()
-	if err := w.transition(ctx, event.CampaignID, event.CardID, prev, execstate.CardState{
+	if err := w.recordSend(ctx, event.CampaignID, event.CardID, prev, execstate.CardState{
 		CurrentStep: event.Step,
 		Status:      "awaiting_dlr",
 		RetryCount:  event.RetryCount,
@@ -397,7 +397,7 @@ func (w *CardWorker) handleActivate(ctx context.Context, event *pipeline.CardEve
 		LastEventID: event.EventID,
 		Counter:     counterVal,
 		MayHaveRun:  mayHaveRun,
-	}, "", now, nil); err != nil {
+	}, now); err != nil {
 		return err
 	}
 
@@ -1019,34 +1019,65 @@ func (w *CardWorker) wake(ctx context.Context, q QueuedCard) {
 // transition records the card's next state: in the process cache at once and
 // in card_execution_states through the batched writer.
 func (w *CardWorker) transition(ctx context.Context, campaignID, cardID string, prev *execstate.CardState, next execstate.CardState, errText string, ts time.Time, por *pipeline.PoR) error {
-	next.CampaignID = campaignID
-	next.TransitionSeq = 1
-	if prev != nil {
-		next.TransitionSeq = prev.TransitionSeq + 1
-	}
+	next = sequenced(campaignID, prev, next)
 	if err := w.coord.SetCardState(ctx, campaignID, cardID, &next); err != nil {
 		w.logger.Warn("set card state", zap.Error(err))
 	}
 	if w.cardState == nil {
 		return nil
 	}
-	if err := w.cardState.WriteCardState(ctx, pipeline.CardStateChange{
-		CampaignID:    campaignID,
-		CardID:        cardID,
-		Status:        next.Status,
-		CurrentStep:   next.CurrentStep,
-		RetryCount:    next.RetryCount,
-		LastMsgID:     next.LastMsgID,
-		LastError:     errText,
-		Timestamp:     ts,
-		TransitionSeq: next.TransitionSeq,
-		Counter:       next.Counter,
-		MayHaveRun:    next.MayHaveRun,
-		PoR:           por,
-	}); err != nil {
+	if err := w.cardState.WriteCardState(ctx, stateChange(campaignID, cardID, next, errText, ts, por)); err != nil {
 		return fmt.Errorf("write card state: %w", err)
 	}
 	return nil
+}
+
+// recordSend stores the state a card is sent in (awaiting_dlr with the step's
+// counter and the message id) and returns once it is committed; only then may
+// the SMS leave. If the engine stops right after, the restarted engine finds
+// the card waiting with this counter: it resends the same packet, which a card
+// that already ran the command refuses, or ends the card unknown. Without the
+// commit the database could still show the card pending without a counter,
+// and the restarted engine would send the command again with a new counter,
+// which the card would run a second time.
+func (w *CardWorker) recordSend(ctx context.Context, campaignID, cardID string, prev *execstate.CardState, next execstate.CardState, ts time.Time) error {
+	next = sequenced(campaignID, prev, next)
+	if w.cardState != nil {
+		if err := w.cardState.WriteCardStateDurable(ctx, stateChange(campaignID, cardID, next, "", ts, nil)); err != nil {
+			return fmt.Errorf("store the send: %w", err)
+		}
+	}
+	if err := w.coord.SetCardState(ctx, campaignID, cardID, &next); err != nil {
+		w.logger.Warn("set card state", zap.Error(err))
+	}
+	return nil
+}
+
+// sequenced gives next the campaign and the transition number after prev.
+func sequenced(campaignID string, prev *execstate.CardState, next execstate.CardState) execstate.CardState {
+	next.CampaignID = campaignID
+	next.TransitionSeq = 1
+	if prev != nil {
+		next.TransitionSeq = prev.TransitionSeq + 1
+	}
+	return next
+}
+
+func stateChange(campaignID, cardID string, st execstate.CardState, errText string, ts time.Time, por *pipeline.PoR) pipeline.CardStateChange {
+	return pipeline.CardStateChange{
+		CampaignID:    campaignID,
+		CardID:        cardID,
+		Status:        st.Status,
+		CurrentStep:   st.CurrentStep,
+		RetryCount:    st.RetryCount,
+		LastMsgID:     st.LastMsgID,
+		LastError:     errText,
+		Timestamp:     ts,
+		TransitionSeq: st.TransitionSeq,
+		Counter:       st.Counter,
+		MayHaveRun:    st.MayHaveRun,
+		PoR:           por,
+	}
 }
 
 func (w *CardWorker) logLogUpdate(ctx context.Context, cardID, msgID string, updates map[string]interface{}) {

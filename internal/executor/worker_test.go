@@ -170,6 +170,10 @@ func (s *stateLog) WriteCardState(_ context.Context, ev pipeline.CardStateChange
 	return nil
 }
 
+func (s *stateLog) WriteCardStateDurable(ctx context.Context, ev pipeline.CardStateChange) error {
+	return s.WriteCardState(ctx, ev)
+}
+
 type fakeCounters struct {
 	mu sync.Mutex
 	n  map[string]int64
