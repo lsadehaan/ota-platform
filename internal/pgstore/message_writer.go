@@ -247,7 +247,7 @@ type msgWriterRow struct {
 	UpdatedAt      time.Time
 }
 
-// convertLogEntry converts a Kafka MessageLogEntry to a messageHistoryRow.
+// convertLogEntry converts a MessageLogEntry from the message log channel to a messageHistoryRow.
 func convertLogEntry(entry *pipeline.MessageLogEntry) (*msgWriterRow, error) {
 	id, err := uuid.Parse(entry.ID)
 	if err != nil {

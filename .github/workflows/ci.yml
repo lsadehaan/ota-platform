@@ -126,5 +126,5 @@ jobs:
       - name: Build all binaries
         run: go build ./...
       - name: Verify Docker images build
-        # The compose file requires the key store master key; a throwaway one for the build check.
-        run: OTA_KEYSTORE_MASTER_KEY=$(openssl rand -hex 32) docker compose -f deployments/docker-compose.engine.yml build --parallel
+        # The compose file requires the key store master key and an admin key; throwaway ones for the build check.
+        run: OTA_KEYSTORE_MASTER_KEY=$(openssl rand -hex 32) API_KEY=build-check docker compose -f deployments/docker-compose.engine.yml build --parallel

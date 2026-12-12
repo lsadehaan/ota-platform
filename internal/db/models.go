@@ -126,26 +126,6 @@ type CampaignShard struct {
 	Campaign    Campaign        `gorm:"foreignKey:CampaignID" json:"campaign,omitempty"`
 }
 
-// MessageLog is the normalized message record shape used by the projector and Scylla stores.
-type MessageLog struct {
-	ID             uuid.UUID  `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
-	CampaignID     *uuid.UUID `gorm:"type:uuid;index" json:"campaign_id,omitempty"`
-	CardID         uuid.UUID  `gorm:"type:uuid;not null" json:"card_id"`
-	Direction      string     `gorm:"not null" json:"direction"`
-	RawPayload     []byte     `gorm:"type:bytea;not null" json:"raw_payload"`
-	SecuredPayload []byte     `gorm:"type:bytea" json:"secured_payload,omitempty"`
-	Status         string     `gorm:"not null;default:'created'" json:"status"`
-	SMPPMessageID  *string    `gorm:"column:smpp_message_id" json:"smpp_message_id,omitempty"`
-	CounterHex     *string    `gorm:"column:counter_hex" json:"counter_hex,omitempty"`
-	DLRStatus      *string    `gorm:"column:dlr_status" json:"dlr_status,omitempty"`
-	PORStatusCode  *int16     `gorm:"column:por_status_code" json:"por_status_code,omitempty"`
-	PORData        []byte     `gorm:"type:bytea;column:por_data" json:"por_data,omitempty"`
-	CreatedAt      time.Time  `json:"created_at"`
-	UpdatedAt      time.Time  `json:"updated_at"`
-	Campaign       *Campaign  `gorm:"foreignKey:CampaignID" json:"campaign,omitempty"`
-	Card           Card       `gorm:"foreignKey:CardID" json:"card,omitempty"`
-}
-
 // CAPFile stores an uploaded CAP file with its parsed metadata.
 type CAPFile struct {
 	ID          uuid.UUID       `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`

@@ -20,16 +20,16 @@ func NewSMSProducer(ch chan<- SendSMSMessage) *SMSProducer {
 	return &SMSProducer{ch: ch}
 }
 
-func (p *SMSProducer) Publish(ctx context.Context, key string, message interface{}) (*PublishFuture, error) {
+func (p *SMSProducer) Publish(ctx context.Context, message interface{}) error {
 	msg, ok := message.(SendSMSMessage)
 	if !ok {
-		return nil, fmt.Errorf("SMSProducer: expected SendSMSMessage, got %T", message)
+		return fmt.Errorf("SMSProducer: expected SendSMSMessage, got %T", message)
 	}
 	select {
 	case p.ch <- msg:
-		return ResolvedFuture(nil), nil
+		return nil
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return ctx.Err()
 	}
 }
 
@@ -54,20 +54,20 @@ func NewLogProducer(ch chan<- MessageLogAction) *LogProducer {
 	return p
 }
 
-func (p *LogProducer) Publish(ctx context.Context, key string, message interface{}) (*PublishFuture, error) {
+func (p *LogProducer) Publish(ctx context.Context, message interface{}) error {
 	if p.disabled {
-		return ResolvedFuture(nil), nil
+		return nil
 	}
 	msg, ok := message.(MessageLogAction)
 	if !ok {
-		return nil, fmt.Errorf("LogProducer: expected MessageLogAction, got %T", message)
+		return fmt.Errorf("LogProducer: expected MessageLogAction, got %T", message)
 	}
 	select {
 	case p.ch <- msg:
-		return ResolvedFuture(nil), nil
+		return nil
 	default:
 		p.dropped.Add(1)
-		return ResolvedFuture(nil), nil
+		return nil
 	}
 }
 
@@ -99,16 +99,16 @@ func NewEventProducer(ch chan<- CardEvent) *EventProducer {
 	return &EventProducer{ch: ch}
 }
 
-func (p *EventProducer) Publish(ctx context.Context, key string, message interface{}) (*PublishFuture, error) {
+func (p *EventProducer) Publish(ctx context.Context, message interface{}) error {
 	msg, ok := message.(CardEvent)
 	if !ok {
-		return nil, fmt.Errorf("EventProducer: expected CardEvent, got %T", message)
+		return fmt.Errorf("EventProducer: expected CardEvent, got %T", message)
 	}
 	select {
 	case p.ch <- msg:
-		return ResolvedFuture(nil), nil
+		return nil
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return ctx.Err()
 	}
 }
 

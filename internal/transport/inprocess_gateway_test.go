@@ -10,15 +10,15 @@ import (
 	"go.uber.org/zap/zaptest"
 
 	"github.com/idnteq/go-smsc/smpp"
+	"ota-platform/internal/execstate"
 	"ota-platform/internal/pipeline"
-	redispkg "ota-platform/internal/redis"
 )
 
 // fakeCoordination finds the message for any part, as after its first receipt.
 type fakeCoordination struct{}
 
-func (fakeCoordination) FindMT(context.Context, string) (*redispkg.SMPPMapping, error) {
-	return &redispkg.SMPPMapping{MsgID: "mt", CardID: "card", CampaignID: "camp"}, nil
+func (fakeCoordination) FindMT(context.Context, string) (*execstate.SMPPMapping, error) {
+	return &execstate.SMPPMapping{MsgID: "mt", CardID: "card", CampaignID: "camp"}, nil
 }
 func (fakeCoordination) ActiveCampaign(context.Context, string) (string, error) { return "", nil }
 

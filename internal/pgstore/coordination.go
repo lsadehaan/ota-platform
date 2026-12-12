@@ -9,16 +9,12 @@ import (
 	"sync"
 	"time"
 
-	goredis "github.com/redis/go-redis/v9"
 	"golang.org/x/time/rate"
 	"gorm.io/gorm"
 
 	"ota-platform/internal/db"
-	redispkg "ota-platform/internal/redis"
+	"ota-platform/internal/execstate"
 )
-
-// ErrCacheMiss is returned when a process-local cache lookup finds no entry.
-var ErrCacheMiss = errors.New("cache miss")
 
 // CoordinationStore implements executor.CoordinationStore backed by
 // process-local caches (reconstructable on restart) and Postgres (durable).
@@ -27,14 +23,14 @@ type CoordinationStore struct {
 
 	// Process-local caches
 	profiles sync.Map // profileID -> json.RawMessage
-	commands sync.Map // campaignID -> []redispkg.CampaignCommandCache
-	params   sync.Map // campaignID -> *redispkg.CampaignParams
+	commands sync.Map // campaignID -> []execstate.CampaignCommandCache
+	params   sync.Map // campaignID -> *execstate.CampaignParams
 
 	// Campaign status: Postgres-backed with short TTL local cache
 	statusCache sync.Map // campaignID -> *statusEntry
 
 	// Card state per (campaign, card): local cache over card_execution_states
-	cardStates sync.Map // campaignID + "/" + cardID -> *redispkg.CardState
+	cardStates sync.Map // campaignID + "/" + cardID -> *execstate.CardState
 	evictAt    sync.Map // key -> time.Time: final states leave the cache after finalStateTTL
 	janitor    sync.Once
 
@@ -58,13 +54,6 @@ func NewCoordinationStore(database *gorm.DB) *CoordinationStore {
 	}
 }
 
-// CheckAndSetDedupe always returns (true, nil). Kafka partition-based
-// delivery provides exactly-once semantics within the process; cross-process
-// deduplication is unnecessary for a single-instance deployment.
-func (s *CoordinationStore) CheckAndSetDedupe(_ context.Context, _ string) (bool, error) {
-	return true, nil
-}
-
 // AcquireThrottle checks the in-process token bucket for the given campaign.
 // A new limiter is created on first access.
 func (s *CoordinationStore) AcquireThrottle(_ context.Context, campaignID string, ratePerSec int) (bool, error) {
@@ -79,11 +68,11 @@ func (s *CoordinationStore) AcquireThrottle(_ context.Context, campaignID string
 }
 
 // GetCachedProfile retrieves a profile from the process-local cache.
-// Returns goredis.Nil on cache miss (compatible with executor's error check).
+// Returns execstate.ErrCacheMiss on cache miss.
 func (s *CoordinationStore) GetCachedProfile(_ context.Context, profileID string, out interface{}) error {
 	v, ok := s.profiles.Load(profileID)
 	if !ok {
-		return goredis.Nil
+		return execstate.ErrCacheMiss
 	}
 	raw := v.(json.RawMessage)
 	return json.Unmarshal(raw, out)
@@ -101,32 +90,32 @@ func (s *CoordinationStore) CacheProfile(_ context.Context, profileID string, pr
 
 // GetCachedCampaignParams retrieves cached campaign parameters.
 // Returns (nil, nil) on cache miss.
-func (s *CoordinationStore) GetCachedCampaignParams(_ context.Context, campaignID string) (*redispkg.CampaignParams, error) {
+func (s *CoordinationStore) GetCachedCampaignParams(_ context.Context, campaignID string) (*execstate.CampaignParams, error) {
 	v, ok := s.params.Load(campaignID)
 	if !ok {
 		return nil, nil
 	}
-	return v.(*redispkg.CampaignParams), nil
+	return v.(*execstate.CampaignParams), nil
 }
 
 // CacheCampaignParams stores campaign parameters in the process-local cache.
-func (s *CoordinationStore) CacheCampaignParams(_ context.Context, campaignID string, params *redispkg.CampaignParams) error {
+func (s *CoordinationStore) CacheCampaignParams(_ context.Context, campaignID string, params *execstate.CampaignParams) error {
 	s.params.Store(campaignID, params)
 	return nil
 }
 
 // GetCampaignCommands retrieves cached campaign commands.
 // Returns (nil, nil) on cache miss.
-func (s *CoordinationStore) GetCampaignCommands(_ context.Context, campaignID string) ([]redispkg.CampaignCommandCache, error) {
+func (s *CoordinationStore) GetCampaignCommands(_ context.Context, campaignID string) ([]execstate.CampaignCommandCache, error) {
 	v, ok := s.commands.Load(campaignID)
 	if !ok {
 		return nil, nil
 	}
-	return v.([]redispkg.CampaignCommandCache), nil
+	return v.([]execstate.CampaignCommandCache), nil
 }
 
 // CacheCampaignCommands stores campaign commands in the process-local cache.
-func (s *CoordinationStore) CacheCampaignCommands(_ context.Context, campaignID string, cmds []redispkg.CampaignCommandCache) error {
+func (s *CoordinationStore) CacheCampaignCommands(_ context.Context, campaignID string, cmds []execstate.CampaignCommandCache) error {
 	s.commands.Store(campaignID, cmds)
 	return nil
 }
@@ -173,10 +162,10 @@ func (s *CoordinationStore) SetCampaignStatus(ctx context.Context, campaignID, s
 // SetCardState updates the process-local cache only. Postgres persistence is
 // handled asynchronously by the batched card state writer (RunCardStateWriter).
 // This avoids a synchronous 200-400ms Postgres write per card transition.
-func (s *CoordinationStore) SetCardState(_ context.Context, campaignID, cardID string, state *redispkg.CardState) error {
+func (s *CoordinationStore) SetCardState(_ context.Context, campaignID, cardID string, state *execstate.CardState) error {
 	key := campaignID + "/" + cardID
 	s.cardStates.Store(key, state)
-	if !redispkg.IsFinalStatus(state.Status) {
+	if !execstate.IsFinalStatus(state.Status) {
 		s.evictAt.Delete(key) // e.g. retry-failed put the card back to work
 	}
 	return nil
@@ -219,10 +208,10 @@ func (s *CoordinationStore) evictLoop() {
 // GetCardState returns card state from the local cache or Postgres.
 // Returns (nil, nil) if not found. A final state read from Postgres is not
 // cached: retry-failed may be about to change it.
-func (s *CoordinationStore) GetCardState(ctx context.Context, campaignID, cardID string) (*redispkg.CardState, error) {
+func (s *CoordinationStore) GetCardState(ctx context.Context, campaignID, cardID string) (*execstate.CardState, error) {
 	key := campaignID + "/" + cardID
 	if v, ok := s.cardStates.Load(key); ok {
-		return v.(*redispkg.CardState), nil
+		return v.(*execstate.CardState), nil
 	}
 
 	var row db.CardExecutionState
@@ -239,7 +228,7 @@ func (s *CoordinationStore) GetCardState(ctx context.Context, campaignID, cardID
 	if row.LastMsgID != nil {
 		lastMsgID = row.LastMsgID.String()
 	}
-	state := &redispkg.CardState{
+	state := &execstate.CardState{
 		CampaignID:    row.CampaignID.String(),
 		CurrentStep:   row.CurrentStep,
 		Status:        row.Status,
@@ -251,7 +240,7 @@ func (s *CoordinationStore) GetCardState(ctx context.Context, campaignID, cardID
 	if row.MayHaveRun != "" {
 		state.MayHaveRun = strings.Split(row.MayHaveRun, ",")
 	}
-	if !redispkg.IsFinalStatus(state.Status) {
+	if !execstate.IsFinalStatus(state.Status) {
 		s.cardStates.Store(key, state)
 	}
 	return state, nil

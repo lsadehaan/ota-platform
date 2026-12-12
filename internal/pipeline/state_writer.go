@@ -13,11 +13,11 @@ func NewChannelCardStateWriter(ch chan<- CardStateChange) *ChannelCardStateWrite
 	return &ChannelCardStateWriter{ch: ch}
 }
 
-func (w *ChannelCardStateWriter) WriteCardState(ctx context.Context, ev CardStateChange) (*PublishFuture, error) {
+func (w *ChannelCardStateWriter) WriteCardState(ctx context.Context, ev CardStateChange) error {
 	select {
 	case w.ch <- ev:
-		return ResolvedFuture(nil), nil
+		return nil
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return ctx.Err()
 	}
 }

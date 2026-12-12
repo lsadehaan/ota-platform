@@ -1,4 +1,4 @@
-.PHONY: build test lint benchmarks e2e-test e2e-load run-engine run-smsc run-db-migrate migrate-up migrate-down engine-up engine-down engine-up-load web-dev web-build smscgw-test
+.PHONY: build test lint e2e-test run-engine run-smsc run-db-migrate migrate-up migrate-down engine-up engine-down engine-up-load web-dev web-build smscgw-test
 
 build:
 	go build -o bin/ota-engine ./cmd/ota-engine
@@ -11,15 +11,9 @@ test:
 lint:
 	golangci-lint run ./...
 
-benchmarks:
-	go run ./cmd/benchmark-runner -output benchmark-report.md
-
 E2E_TEST_TIMEOUT ?= 30m
 e2e-test:
 	go test -tags=e2e ./e2e -v -count=1 -timeout=$(E2E_TEST_TIMEOUT)
-
-e2e-load:
-	go run ./cmd/e2e-load-runner
 
 run-engine:
 	go run ./cmd/ota-engine

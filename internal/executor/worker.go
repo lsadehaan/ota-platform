@@ -14,8 +14,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	jsoniter "github.com/json-iterator/go"
-	goredis "github.com/redis/go-redis/v9"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/metric"
 	"go.uber.org/zap"
@@ -23,9 +21,9 @@ import (
 	"gorm.io/gorm"
 
 	"ota-platform/internal/db"
+	"ota-platform/internal/execstate"
 	"ota-platform/internal/keystore"
 	"ota-platform/internal/pipeline"
-	redispkg "ota-platform/internal/redis"
 	"ota-platform/pkg/gsm0348"
 	"ota-platform/pkg/hexutil"
 	"ota-platform/pkg/smsframe"
@@ -84,7 +82,7 @@ func (c *shardedCache[V]) Delete(key string) {
 // hot state and PostgreSQL for durable state.
 type CardWorker struct {
 	db             *gorm.DB
-	redis          CoordinationStore
+	coord          CoordinationStore
 	leases         LeaseStore // one campaign per card at a time; nil = no queueing
 	keyStore       keystore.KeyStore
 	cryptoProvider keystore.CryptoProvider // nil when using software crypto
@@ -105,9 +103,7 @@ type CardWorker struct {
 	responseTimeout time.Duration
 
 	// Process-local campaign context cache. Campaign commands and params are
-	// immutable during execution, so caching eliminates repeated Redis/DB
-	// lookups (~600k Redis roundtrips saved per 200k-card campaign).
-	// Pointer types so txn-mode copies share the same cache.
+	// immutable during execution, so caching saves a lookup per card.
 	campaignCache       *sync.Map           // map[campaignID]*campaignExecutionContext
 	campaignSF          *singleflight.Group // coalesces concurrent cache misses
 	campaignStatusCache *sync.Map           // map[campaignID]*cachedStatus — 30s TTL
@@ -141,9 +137,9 @@ type SCP81Hook interface {
 func (w *CardWorker) SetSCP81(h SCP81Hook) { w.scp81 = h }
 
 type campaignExecutionContext struct {
-	commands      []redispkg.CampaignCommandCache
-	commandByStep map[int]*redispkg.CampaignCommandCache
-	params        *redispkg.CampaignParams
+	commands      []execstate.CampaignCommandCache
+	commandByStep map[int]*execstate.CampaignCommandCache
+	params        *execstate.CampaignParams
 	cachedAt      time.Time // for TTL-based eviction
 }
 
@@ -156,7 +152,7 @@ const campaignCacheTTL = 1 * time.Hour
 const campaignStatusCacheTTL = 5 * time.Second
 
 // NewCardWorker creates a new CardWorker.
-func NewCardWorker(database *gorm.DB, rdb CoordinationStore, leases LeaseStore, responseTimeout time.Duration, ks keystore.KeyStore, cp keystore.CryptoProvider, smsProducer, logProducer, eventProducer Producer, cardState CardStateWriter, counterStore CounterStore, wsHub WSHub, logger *zap.Logger) *CardWorker {
+func NewCardWorker(database *gorm.DB, coord CoordinationStore, leases LeaseStore, responseTimeout time.Duration, ks keystore.KeyStore, cp keystore.CryptoProvider, smsProducer, logProducer, eventProducer Producer, cardState CardStateWriter, counterStore CounterStore, wsHub WSHub, logger *zap.Logger) *CardWorker {
 	meter := otel.Meter("card-executor")
 	retryOverflows, err := meter.Int64Counter("ota.executor.retry_overflows",
 		metric.WithDescription("Retry goroutine limit overflows (card failed immediately)"),
@@ -179,7 +175,7 @@ func NewCardWorker(database *gorm.DB, rdb CoordinationStore, leases LeaseStore, 
 
 	return &CardWorker{
 		db:                  database,
-		redis:               rdb,
+		coord:               coord,
 		leases:              leases,
 		responseTimeout:     responseTimeout,
 		keyStore:            ks,
@@ -204,50 +200,6 @@ func NewCardWorker(database *gorm.DB, rdb CoordinationStore, leases LeaseStore, 
 	}
 }
 
-// HandleEvent is the message handler for card events.
-func (w *CardWorker) HandleEvent(ctx context.Context, key []byte, value []byte) error {
-	var event pipeline.CardEvent
-	if err := jsoniter.ConfigCompatibleWithStandardLibrary.Unmarshal(value, &event); err != nil {
-		w.logger.Error("unmarshal card event", zap.Error(err))
-		return err // will be retried by consumer
-	}
-	defer lockCard(event.CardID)()
-	ctx, span, started := w.telemetry.startEvent(ctx, event.Type, event.CampaignID, event.CardID, event.Step)
-	var handleErr error
-	defer func() {
-		w.telemetry.finishEvent(ctx, span, started, event.Type, handleErr)
-	}()
-
-	// Idempotency check
-	isNew, err := w.redis.CheckAndSetDedupe(ctx, event.EventID)
-	if err != nil {
-		w.logger.Warn("dedupe check failed, proceeding anyway", zap.Error(err))
-		w.telemetry.recordDedupeError(ctx)
-	} else if !isNew {
-		w.logger.Debug("duplicate event, skipping", zap.String("event_id", event.EventID))
-		return nil
-	}
-
-	switch event.Type {
-	case "card.activate":
-		handleErr = w.handleActivate(ctx, &event)
-	case "card.dlr_received":
-		handleErr = w.handleDLR(ctx, &event)
-	case "card.mo_received":
-		handleErr = w.handleMO(ctx, &event)
-	case "card.response_timeout":
-		handleErr = w.handleTimeout(ctx, &event)
-	case "card.session_started":
-		handleErr = w.handleSessionStarted(ctx, &event)
-	case "card.session_finished":
-		handleErr = w.handleSessionFinished(ctx, &event)
-	default:
-		w.logger.Warn("unknown event type", zap.String("type", event.Type))
-		handleErr = nil
-	}
-	return handleErr
-}
-
 // cardLocks serialises the handling of events of the same card.
 var cardLocks [4096]sync.Mutex
 
@@ -259,9 +211,8 @@ func lockCard(cardID string) func() {
 	return m.Unlock
 }
 
-// HandleCardEvent processes a pre-deserialized card event, avoiding JSON marshal/unmarshal
-// overhead when events come from Go channels instead of Kafka. Events of one
-// card are handled one at a time.
+// HandleCardEvent processes a card event from the engine's channels. Events
+// of one card are handled one at a time.
 func (w *CardWorker) HandleCardEvent(ctx context.Context, event *pipeline.CardEvent) error {
 	defer lockCard(event.CardID)()
 	ctx, span, started := w.telemetry.startEvent(ctx, event.Type, event.CampaignID, event.CardID, event.Step)
@@ -269,16 +220,6 @@ func (w *CardWorker) HandleCardEvent(ctx context.Context, event *pipeline.CardEv
 	defer func() {
 		w.telemetry.finishEvent(ctx, span, started, event.Type, handleErr)
 	}()
-
-	// Idempotency check
-	isNew, err := w.redis.CheckAndSetDedupe(ctx, event.EventID)
-	if err != nil {
-		w.logger.Warn("dedupe check failed, proceeding anyway", zap.Error(err))
-		w.telemetry.recordDedupeError(ctx)
-	} else if !isNew {
-		w.logger.Debug("duplicate event, skipping", zap.String("event_id", event.EventID))
-		return nil
-	}
 
 	switch event.Type {
 	case "card.activate":
@@ -332,7 +273,7 @@ func (w *CardWorker) handleActivate(ctx context.Context, event *pipeline.CardEve
 
 	// 3. The card's state in this campaign. Final cards and exchanges already
 	// under way (a repeated activation, e.g. after recovery) are left alone.
-	prev, err := w.redis.GetCardState(ctx, event.CampaignID, event.CardID)
+	prev, err := w.coord.GetCardState(ctx, event.CampaignID, event.CardID)
 	if err != nil {
 		return fmt.Errorf("get card state: %w", err)
 	}
@@ -356,7 +297,7 @@ func (w *CardWorker) handleActivate(ctx context.Context, event *pipeline.CardEve
 		}
 		if !acquired {
 			if prev == nil || prev.Status != "queued" {
-				queued := redispkg.CardState{CurrentStep: event.Step, Status: "queued", RetryCount: event.RetryCount}
+				queued := execstate.CardState{CurrentStep: event.Step, Status: "queued", RetryCount: event.RetryCount}
 				if prev != nil {
 					queued.Counter, queued.MayHaveRun = prev.Counter, prev.MayHaveRun
 				}
@@ -386,7 +327,7 @@ func (w *CardWorker) handleActivate(ctx context.Context, event *pipeline.CardEve
 	// 6. Throttle before taking a counter value.
 	campaignParams := campaignCtx.params
 	if campaignParams.ThrottleSMSPerSec != nil && *campaignParams.ThrottleSMSPerSec > 0 {
-		allowed, err := w.redis.AcquireThrottle(ctx, event.CampaignID, *campaignParams.ThrottleSMSPerSec)
+		allowed, err := w.coord.AcquireThrottle(ctx, event.CampaignID, *campaignParams.ThrottleSMSPerSec)
 		if err != nil {
 			w.logger.Warn("throttle check failed, proceeding", zap.Error(err))
 		} else if !allowed {
@@ -477,7 +418,7 @@ func (w *CardWorker) handleActivate(ctx context.Context, event *pipeline.CardEve
 	// 10. Record the send before publishing it, so that the report and the
 	// PoR find the card waiting.
 	now := time.Now().UTC()
-	if err := w.transition(ctx, event.CampaignID, event.CardID, prev, redispkg.CardState{
+	if err := w.transition(ctx, event.CampaignID, event.CardID, prev, execstate.CardState{
 		CurrentStep: event.Step,
 		Status:      "awaiting_dlr",
 		RetryCount:  event.RetryCount,
@@ -522,13 +463,13 @@ func (w *CardWorker) handleActivate(ctx context.Context, event *pipeline.CardEve
 	// The log row goes first: the report can come back before a later
 	// create would be written.
 	opStart = time.Now()
-	if _, err := w.logProducer.Publish(ctx, event.CardID, pipeline.MessageLogAction{Action: "create", Log: &logEntry}); err != nil {
+	if err := w.logProducer.Publish(ctx, pipeline.MessageLogAction{Action: "create", Log: &logEntry}); err != nil {
 		w.logger.Warn("failed to publish message log create", zap.Error(err))
 	}
 	w.telemetry.recordOp(ctx, "activate", "log", time.Since(opStart))
 
 	opStart = time.Now()
-	if _, err := w.smsProducer.Publish(ctx, event.CardID, smsMsg); err != nil {
+	if err := w.smsProducer.Publish(ctx, smsMsg); err != nil {
 		w.logLogUpdate(ctx, event.CardID, msgID, map[string]interface{}{"status": "send_failed", "error_code": err.Error()})
 		return w.retryOrFail(ctx, event.CampaignID, event.CardID, "could not hand the SMS to the gateway: "+err.Error(), false)
 	}
@@ -568,7 +509,7 @@ func (w *CardWorker) handleDLR(ctx context.Context, event *pipeline.CardEvent) e
 // handleReceipt applies the delivery report itself.
 func (w *CardWorker) handleReceipt(ctx context.Context, event *pipeline.CardEvent) error {
 	opStart := time.Now()
-	state, err := w.redis.GetCardState(ctx, event.CampaignID, event.CardID)
+	state, err := w.coord.GetCardState(ctx, event.CampaignID, event.CardID)
 	w.telemetry.recordOp(ctx, "dlr", "get_state", time.Since(opStart))
 	if err != nil {
 		return fmt.Errorf("get card state: %w", err)
@@ -716,7 +657,7 @@ func (w *CardWorker) handleMO(ctx context.Context, event *pipeline.CardEvent) er
 	logMO := func(status, errText string) {
 		moEntry.Status = status
 		moEntry.ErrorCode = errText
-		if _, err := w.logProducer.Publish(ctx, event.CardID, pipeline.MessageLogAction{Action: "create", Log: &moEntry}); err != nil {
+		if err := w.logProducer.Publish(ctx, pipeline.MessageLogAction{Action: "create", Log: &moEntry}); err != nil {
 			w.logger.Warn("failed to publish MO log", zap.Error(err))
 		}
 	}
@@ -725,7 +666,7 @@ func (w *CardWorker) handleMO(ctx context.Context, event *pipeline.CardEvent) er
 		logMO("unsolicited", "no campaign is exchanging with this card")
 		return nil
 	}
-	state, err := w.redis.GetCardState(ctx, event.CampaignID, event.CardID)
+	state, err := w.coord.GetCardState(ctx, event.CampaignID, event.CardID)
 	if err != nil {
 		return fmt.Errorf("get card state: %w", err)
 	}
@@ -859,7 +800,7 @@ func (w *CardWorker) handleMO(ctx context.Context, event *pipeline.CardEvent) er
 // otherAttempts returns the attempts of the step that may have reached the
 // card besides the one it answered. answered is that one's message if known:
 // an answer by SMS-SUBMIT does not say it, but with one candidate it is clear.
-func otherAttempts(state *redispkg.CardState, waiting bool, answered string) []string {
+func otherAttempts(state *execstate.CardState, waiting bool, answered string) []string {
 	ids := state.MayHaveRun
 	if waiting && !slices.Contains(ids, state.LastMsgID) {
 		ids = append(slices.Clone(ids), state.LastMsgID)
@@ -906,7 +847,7 @@ func porErrorText(resp *gsm0348.ResponsePacket) string {
 // handleTimeout fails or resends a card that waited too long for a report or
 // a PoR (event.MsgID is the MT it waited on).
 func (w *CardWorker) handleTimeout(ctx context.Context, event *pipeline.CardEvent) error {
-	state, err := w.redis.GetCardState(ctx, event.CampaignID, event.CardID)
+	state, err := w.coord.GetCardState(ctx, event.CampaignID, event.CardID)
 	if err != nil {
 		return fmt.Errorf("get card state: %w", err)
 	}
@@ -936,7 +877,7 @@ func (w *CardWorker) handleTimeout(ctx context.Context, event *pipeline.CardEven
 // mayHaveRun says so for the attempt that just ended; then the command is sent
 // again only if the card checks the counter and so refuses a second copy.
 func (w *CardWorker) retryOrFail(ctx context.Context, campaignID, cardID, errText string, mayHaveRun bool) error {
-	state, err := w.redis.GetCardState(ctx, campaignID, cardID)
+	state, err := w.coord.GetCardState(ctx, campaignID, cardID)
 	if err != nil {
 		return fmt.Errorf("get card state: %w", err)
 	}
@@ -971,7 +912,7 @@ func (w *CardWorker) retryOrFail(ctx context.Context, campaignID, cardID, errTex
 			zap.Int("attempt", next.RetryCount+1),
 			zap.String("reason", errText),
 		)
-		_, err := w.eventProducer.Publish(ctx, cardID, pipeline.CardEvent{
+		err := w.eventProducer.Publish(ctx, pipeline.CardEvent{
 			Type:       "card.activate",
 			EventID:    uuid.New().String(),
 			CardID:     cardID,
@@ -999,7 +940,7 @@ func (w *CardWorker) scheduleActivateRetry(ctx context.Context, event pipeline.C
 			zap.String("campaign_id", event.CampaignID),
 			zap.String("reason", reason),
 		)
-		state, _ := w.redis.GetCardState(ctx, event.CampaignID, event.CardID)
+		state, _ := w.coord.GetCardState(ctx, event.CampaignID, event.CardID)
 		if state != nil && isFinal(state.Status) {
 			return
 		}
@@ -1022,7 +963,7 @@ func (w *CardWorker) scheduleActivateRetry(ctx context.Context, event pipeline.C
 
 		publishCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		if _, err := w.eventProducer.Publish(publishCtx, event.CardID, event); err != nil {
+		if err := w.eventProducer.Publish(publishCtx, event); err != nil {
 			w.logger.Warn("failed to publish delayed activate retry",
 				zap.String("card_id", event.CardID),
 				zap.String("campaign_id", event.CampaignID),
@@ -1039,7 +980,7 @@ func (w *CardWorker) DrainRetries() {
 }
 
 // advanceOrComplete activates the card's next step or completes the card.
-func (w *CardWorker) advanceOrComplete(ctx context.Context, campaignID, cardID string, state *redispkg.CardState, commands []redispkg.CampaignCommandCache, por *pipeline.PoR) error {
+func (w *CardWorker) advanceOrComplete(ctx context.Context, campaignID, cardID string, state *execstate.CardState, commands []execstate.CampaignCommandCache, por *pipeline.PoR) error {
 	nextStep := -1
 	for _, cmd := range commands {
 		if cmd.Sequence > state.CurrentStep && (nextStep == -1 || cmd.Sequence < nextStep) {
@@ -1057,7 +998,7 @@ func (w *CardWorker) advanceOrComplete(ctx context.Context, campaignID, cardID s
 	if err := w.transition(ctx, campaignID, cardID, state, next, "", time.Now(), nil); err != nil {
 		return err
 	}
-	_, err := w.eventProducer.Publish(ctx, cardID, pipeline.CardEvent{
+	err := w.eventProducer.Publish(ctx, pipeline.CardEvent{
 		Type:       "card.activate",
 		EventID:    uuid.New().String(),
 		CardID:     cardID,
@@ -1070,17 +1011,17 @@ func (w *CardWorker) advanceOrComplete(ctx context.Context, campaignID, cardID s
 
 // finish puts the card in a final state for the campaign, releases the card
 // and starts the next campaign waiting for it.
-func (w *CardWorker) finish(ctx context.Context, campaignID, cardID string, prev *redispkg.CardState, status string, step, retryCount int, lastMsgID, errText string) error {
+func (w *CardWorker) finish(ctx context.Context, campaignID, cardID string, prev *execstate.CardState, status string, step, retryCount int, lastMsgID, errText string) error {
 	return w.finishWith(ctx, campaignID, cardID, prev, status, step, retryCount, lastMsgID, errText, nil)
 }
 
 // finishWith is finish with the PoR that decided the final state. Without one,
 // a command that may have run on the card ends as unknown, not failed.
-func (w *CardWorker) finishWith(ctx context.Context, campaignID, cardID string, prev *redispkg.CardState, status string, step, retryCount int, lastMsgID, errText string, por *pipeline.PoR) error {
+func (w *CardWorker) finishWith(ctx context.Context, campaignID, cardID string, prev *execstate.CardState, status string, step, retryCount int, lastMsgID, errText string, por *pipeline.PoR) error {
 	if status == "failed" && por == nil && prev != nil && len(prev.MayHaveRun) > 0 {
 		status = "unknown"
 	}
-	if err := w.transition(ctx, campaignID, cardID, prev, redispkg.CardState{
+	if err := w.transition(ctx, campaignID, cardID, prev, execstate.CardState{
 		CurrentStep: step,
 		Status:      status,
 		RetryCount:  retryCount,
@@ -1101,7 +1042,7 @@ func (w *CardWorker) finishWith(ctx context.Context, campaignID, cardID string, 
 	w.telemetry.recordCardProcessed(ctx, status)
 	w.cardKeyCache.Delete(cardID)
 	w.counterStore.EvictCard(cardID)
-	w.redis.EvictCardState(campaignID, cardID)
+	w.coord.EvictCardState(campaignID, cardID)
 	if w.scp81 != nil {
 		w.scp81.Release(campaignID, cardID)
 	}
@@ -1130,7 +1071,7 @@ func (w *CardWorker) releaseCard(ctx context.Context, campaignID, cardID string)
 }
 
 func (w *CardWorker) wake(ctx context.Context, q QueuedCard) {
-	if _, err := w.eventProducer.Publish(ctx, q.CardID, pipeline.CardEvent{
+	if err := w.eventProducer.Publish(ctx, pipeline.CardEvent{
 		Type:       "card.activate",
 		EventID:    uuid.New().String(),
 		CardID:     q.CardID,
@@ -1145,19 +1086,19 @@ func (w *CardWorker) wake(ctx context.Context, q QueuedCard) {
 
 // transition records the card's next state: in the process cache at once and
 // in card_execution_states through the batched writer.
-func (w *CardWorker) transition(ctx context.Context, campaignID, cardID string, prev *redispkg.CardState, next redispkg.CardState, errText string, ts time.Time, por *pipeline.PoR) error {
+func (w *CardWorker) transition(ctx context.Context, campaignID, cardID string, prev *execstate.CardState, next execstate.CardState, errText string, ts time.Time, por *pipeline.PoR) error {
 	next.CampaignID = campaignID
 	next.TransitionSeq = 1
 	if prev != nil {
 		next.TransitionSeq = prev.TransitionSeq + 1
 	}
-	if err := w.redis.SetCardState(ctx, campaignID, cardID, &next); err != nil {
+	if err := w.coord.SetCardState(ctx, campaignID, cardID, &next); err != nil {
 		w.logger.Warn("set card state", zap.Error(err))
 	}
 	if w.cardState == nil {
 		return nil
 	}
-	if _, err := w.cardState.WriteCardState(ctx, pipeline.CardStateChange{
+	if err := w.cardState.WriteCardState(ctx, pipeline.CardStateChange{
 		CampaignID:    campaignID,
 		CardID:        cardID,
 		Status:        next.Status,
@@ -1180,7 +1121,7 @@ func (w *CardWorker) logLogUpdate(ctx context.Context, cardID, msgID string, upd
 	if msgID == "" {
 		return
 	}
-	if _, err := w.logProducer.Publish(ctx, cardID, pipeline.MessageLogAction{Action: "update", ID: msgID, Updates: updates}); err != nil {
+	if err := w.logProducer.Publish(ctx, pipeline.MessageLogAction{Action: "update", ID: msgID, Updates: updates}); err != nil {
 		w.logger.Warn("failed to publish message log update", zap.Error(err))
 	}
 }
@@ -1192,11 +1133,11 @@ func (w *CardWorker) broadcastCard(campaignID, cardID string, data map[string]in
 	w.wsHub.BroadcastToCampaign(campaignID, &WSEvent{Type: "card_status", CampaignID: campaignID, CardID: cardID, Data: data})
 }
 
-func isFinal(status string) bool { return redispkg.IsFinalStatus(status) }
+func isFinal(status string) bool { return execstate.IsFinalStatus(status) }
 
 // checksCounter reports whether the card refuses a counter value it has
 // already processed (TS 102 225 5.1.1, b4 and b5 of the first SPI octet).
-func checksCounter(cmd *redispkg.CampaignCommandCache) bool {
+func checksCounter(cmd *execstate.CampaignCommandCache) bool {
 	if cmd == nil {
 		return false
 	}
@@ -1253,7 +1194,7 @@ func (w *CardWorker) RunSweeper(ctx context.Context, interval time.Duration) {
 			w.logger.Warn("sweeper: overdue cards", zap.Error(err))
 		}
 		for _, o := range overdue {
-			if _, err := w.eventProducer.Publish(ctx, o.CardID, pipeline.CardEvent{
+			if err := w.eventProducer.Publish(ctx, pipeline.CardEvent{
 				Type:       "card.response_timeout",
 				EventID:    uuid.New().String(),
 				CardID:     o.CardID,
@@ -1274,12 +1215,12 @@ func (w *CardWorker) RunSweeper(ctx context.Context, interval time.Duration) {
 	}
 }
 
-// loadProfileCached loads a card profile using cache-aside: try Redis first, fall back to DB.
+// loadProfileCached loads a card profile using cache-aside: try the coordination store first, fall back to DB.
 func (w *CardWorker) loadProfileCached(ctx context.Context, profileID string) (*db.Profile, error) {
 	var profile db.Profile
-	err := w.redis.GetCachedProfile(ctx, profileID, &profile)
-	if err != nil && !errors.Is(err, goredis.Nil) {
-		w.logger.Warn("redis profile cache error", zap.Error(err))
+	err := w.coord.GetCachedProfile(ctx, profileID, &profile)
+	if err != nil && !errors.Is(err, execstate.ErrCacheMiss) {
+		w.logger.Warn("profile cache error", zap.Error(err))
 	}
 	if err == nil {
 		return &profile, nil
@@ -1288,15 +1229,15 @@ func (w *CardWorker) loadProfileCached(ctx context.Context, profileID string) (*
 	if err := w.db.WithContext(ctx).First(&profile, "id = ?", profileID).Error; err != nil {
 		return nil, fmt.Errorf("load profile %s: %w", profileID, err)
 	}
-	_ = w.redis.CacheProfile(ctx, profileID, &profile)
+	_ = w.coord.CacheProfile(ctx, profileID, &profile)
 	return &profile, nil
 }
 
-// loadCampaignParamsCached loads campaign params using cache-aside: try Redis first, fall back to DB.
-func (w *CardWorker) loadCampaignParamsCached(ctx context.Context, campaignID string) (*redispkg.CampaignParams, error) {
-	params, err := w.redis.GetCachedCampaignParams(ctx, campaignID)
+// loadCampaignParamsCached loads campaign params using cache-aside: try the coordination store first, fall back to DB.
+func (w *CardWorker) loadCampaignParamsCached(ctx context.Context, campaignID string) (*execstate.CampaignParams, error) {
+	params, err := w.coord.GetCachedCampaignParams(ctx, campaignID)
 	if err != nil {
-		w.logger.Warn("redis campaign params cache error", zap.Error(err))
+		w.logger.Warn("campaign params cache error", zap.Error(err))
 	}
 	if params != nil {
 		return params, nil
@@ -1307,21 +1248,21 @@ func (w *CardWorker) loadCampaignParamsCached(ctx context.Context, campaignID st
 		First(&campaign, "id = ?", campaignID).Error; err != nil {
 		return nil, fmt.Errorf("load campaign params from db: %w", err)
 	}
-	params = &redispkg.CampaignParams{
+	params = &execstate.CampaignParams{
 		MaxConcatOverride: campaign.MaxConcatOverride,
 		ThrottleSMSPerSec: campaign.ThrottleSMSPerSec,
 		MaxRetries:        campaign.MaxAttempts,
 		CampaignType:      campaign.CampaignType,
 	}
-	_ = w.redis.CacheCampaignParams(ctx, campaignID, params)
+	_ = w.coord.CacheCampaignParams(ctx, campaignID, params)
 	return params, nil
 }
 
-// loadCampaignCommands loads campaign commands from Redis cache, falling back to DB.
-func (w *CardWorker) loadCampaignCommands(ctx context.Context, campaignID string) ([]redispkg.CampaignCommandCache, error) {
-	commands, err := w.redis.GetCampaignCommands(ctx, campaignID)
+// loadCampaignCommands loads campaign commands from the coordination store, falling back to DB.
+func (w *CardWorker) loadCampaignCommands(ctx context.Context, campaignID string) ([]execstate.CampaignCommandCache, error) {
+	commands, err := w.coord.GetCampaignCommands(ctx, campaignID)
 	if err != nil {
-		w.logger.Warn("redis campaign commands cache error", zap.String("campaign_id", campaignID), zap.Error(err))
+		w.logger.Warn("campaign commands cache error", zap.String("campaign_id", campaignID), zap.Error(err))
 	}
 	if commands != nil {
 		return commands, nil
@@ -1337,9 +1278,9 @@ func (w *CardWorker) loadCampaignCommands(ctx context.Context, campaignID string
 		return nil, fmt.Errorf("load campaign commands from db: %w", err)
 	}
 
-	commands = make([]redispkg.CampaignCommandCache, len(dbCmds))
+	commands = make([]execstate.CampaignCommandCache, len(dbCmds))
 	for i, dc := range dbCmds {
-		commands[i] = redispkg.CampaignCommandCache{
+		commands[i] = execstate.CampaignCommandCache{
 			Sequence:       dc.Sequence,
 			ApplicationID:  dc.ApplicationID.String(),
 			Script:         dc.Script,
@@ -1361,8 +1302,8 @@ func (w *CardWorker) loadCampaignCommands(ctx context.Context, campaignID string
 		}
 	}
 
-	// Cache in Redis for future use.
-	_ = w.redis.CacheCampaignCommands(ctx, campaignID, commands)
+	// Cache for the next cards.
+	_ = w.coord.CacheCampaignCommands(ctx, campaignID, commands)
 
 	return commands, nil
 }
@@ -1427,7 +1368,7 @@ func (w *CardWorker) loadCampaignContext(ctx context.Context, campaignID string)
 			return nil, err
 		}
 
-		commandByStep := make(map[int]*redispkg.CampaignCommandCache, len(commands))
+		commandByStep := make(map[int]*execstate.CampaignCommandCache, len(commands))
 		for i := range commands {
 			commandByStep[commands[i].Sequence] = &commands[i]
 		}
@@ -1454,8 +1395,7 @@ func (w *CardWorker) InvalidateCampaignCache(campaignID string) {
 }
 
 // getCampaignStatusCached returns campaign status using a process-local cache
-// with a 30s TTL, falling back to Redis then DB. Eliminates ~200 Redis
-// roundtrips/sec for running campaigns.
+// with a 30s TTL, falling back to the coordination store then DB.
 func (w *CardWorker) getCampaignStatusCached(ctx context.Context, campaignID string) (string, error) {
 	if cached, ok := w.campaignStatusCache.Load(campaignID); ok {
 		cs := cached.(*cachedStatus)
@@ -1465,7 +1405,7 @@ func (w *CardWorker) getCampaignStatusCached(ctx context.Context, campaignID str
 		w.campaignStatusCache.Delete(campaignID)
 	}
 
-	status, err := w.redis.GetCampaignStatus(ctx, campaignID)
+	status, err := w.coord.GetCampaignStatus(ctx, campaignID)
 	if err != nil {
 		return "", err
 	}
@@ -1475,7 +1415,7 @@ func (w *CardWorker) getCampaignStatusCached(ctx context.Context, campaignID str
 			return "", fmt.Errorf("load campaign status from db: %w", err)
 		}
 		status = campaign.Status
-		_ = w.redis.SetCampaignStatus(ctx, campaignID, status)
+		_ = w.coord.SetCampaignStatus(ctx, campaignID, status)
 	}
 	w.campaignStatusCache.Store(campaignID, &cachedStatus{status: status, cachedAt: time.Now()})
 	return status, nil
@@ -1515,7 +1455,7 @@ func (w *CardWorker) StartCacheSweeper(ctx context.Context) {
 
 // buildSecProfileFromCache converts a CampaignCommandCache to a gsm0348.SecurityProfile.
 // It reuses the existing parse* functions from campaign.go (same package).
-func buildSecProfileFromCache(cmd *redispkg.CampaignCommandCache) *gsm0348.SecurityProfile {
+func buildSecProfileFromCache(cmd *execstate.CampaignCommandCache) *gsm0348.SecurityProfile {
 	return &gsm0348.SecurityProfile{
 		CertMode:    parseCertificationMode(cmd.CertMode),
 		Ciphered:    cmd.Ciphered,
@@ -1538,7 +1478,7 @@ func buildSecProfileFromCache(cmd *redispkg.CampaignCommandCache) *gsm0348.Secur
 // awaitSession moves a card whose SCP81 trigger was taken (PoR OK, or
 // delivered when no PoR is asked) to awaiting_session: the card now opens
 // its TLS connection to the admin server.
-func (w *CardWorker) awaitSession(ctx context.Context, campaignID, cardID string, state *redispkg.CardState) error {
+func (w *CardWorker) awaitSession(ctx context.Context, campaignID, cardID string, state *execstate.CardState) error {
 	if state.Status == "awaiting_session" || state.Status == "in_session" {
 		return nil
 	}
@@ -1554,7 +1494,7 @@ func (w *CardWorker) awaitSession(ctx context.Context, campaignID, cardID string
 // handleSessionStarted: the card connected for the trigger event.MsgID. The
 // connection may come before the report or the PoR.
 func (w *CardWorker) handleSessionStarted(ctx context.Context, event *pipeline.CardEvent) error {
-	state, err := w.redis.GetCardState(ctx, event.CampaignID, event.CardID)
+	state, err := w.coord.GetCardState(ctx, event.CampaignID, event.CardID)
 	if err != nil {
 		return fmt.Errorf("get card state: %w", err)
 	}
@@ -1574,7 +1514,7 @@ func (w *CardWorker) handleSessionStarted(ctx context.Context, event *pipeline.C
 // Success completes the card (an SCP81 campaign has one trigger step);
 // a retryable failure sends a new trigger if attempts are left.
 func (w *CardWorker) handleSessionFinished(ctx context.Context, event *pipeline.CardEvent) error {
-	state, err := w.redis.GetCardState(ctx, event.CampaignID, event.CardID)
+	state, err := w.coord.GetCardState(ctx, event.CampaignID, event.CardID)
 	if err != nil {
 		return fmt.Errorf("get card state: %w", err)
 	}
