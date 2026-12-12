@@ -18,6 +18,8 @@ const (
 	pongWait       = 60 * time.Second
 	pingPeriod     = (pongWait * 9) / 10
 	maxMessageSize = 4096
+	// maxTopicsPerClient bounds the topic set one connection can build up.
+	maxTopicsPerClient = 64
 )
 
 // WSEvent represents an event broadcast to WebSocket clients.
@@ -40,10 +42,47 @@ type WSHub struct {
 
 // WSClient represents a single WebSocket connection.
 type WSClient struct {
-	hub    *WSHub
-	conn   *websocket.Conn
-	send   chan []byte
-	topics map[string]bool // subscribed topics/channels
+	hub  *WSHub
+	conn *websocket.Conn
+	send chan []byte
+
+	// topics is written by the client's read loop and read by every
+	// broadcaster, so it is only touched under mu.
+	mu     sync.Mutex
+	topics map[string]struct{}
+}
+
+// subscribe adds a topic. It returns false when the client already holds
+// maxTopicsPerClient topics.
+func (c *WSClient) subscribe(topic string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, ok := c.topics[topic]; ok {
+		return true
+	}
+	if len(c.topics) >= maxTopicsPerClient {
+		return false
+	}
+	c.topics[topic] = struct{}{}
+	return true
+}
+
+func (c *WSClient) unsubscribe(topic string) {
+	c.mu.Lock()
+	delete(c.topics, topic)
+	c.mu.Unlock()
+}
+
+// wantsCampaign reports whether the client gets events of a campaign: a client
+// without subscriptions gets everything.
+func (c *WSClient) wantsCampaign(campaignID string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.topics) == 0 {
+		return true
+	}
+	_, ok := c.topics["campaign:"+campaignID]
+	return ok
 }
 
 var upgrader = websocket.Upgrader{
@@ -144,9 +183,7 @@ func (h *WSHub) BroadcastToCampaign(campaignID string, event *WSEvent) {
 	defer h.mu.RUnlock()
 
 	for client := range h.clients {
-		// If the client has no topic subscriptions, send to all.
-		// If the client has subscriptions, only send if they are subscribed to this campaign.
-		if len(client.topics) == 0 || client.topics["campaign:"+campaignID] {
+		if client.wantsCampaign(campaignID) {
 			select {
 			case client.send <- data:
 			default:
@@ -170,7 +207,7 @@ func (h *WSHub) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 		hub:    h,
 		conn:   conn,
 		send:   make(chan []byte, 256),
-		topics: make(map[string]bool),
+		topics: make(map[string]struct{}),
 	}
 
 	h.register <- client
@@ -217,12 +254,16 @@ func (c *WSClient) readPump() {
 
 		switch msg.Action {
 		case "subscribe":
-			if msg.Topic != "" {
-				c.topics[msg.Topic] = true
-				c.hub.logger.Debug("client subscribed to topic", zap.String("topic", msg.Topic))
+			if msg.Topic == "" {
+				continue
 			}
+			if !c.subscribe(msg.Topic) {
+				c.hub.logger.Debug("websocket client topic limit reached", zap.String("topic", msg.Topic))
+				continue
+			}
+			c.hub.logger.Debug("client subscribed to topic", zap.String("topic", msg.Topic))
 		case "unsubscribe":
-			delete(c.topics, msg.Topic)
+			c.unsubscribe(msg.Topic)
 			c.hub.logger.Debug("client unsubscribed from topic", zap.String("topic", msg.Topic))
 		}
 	}
