@@ -36,27 +36,26 @@ func TestWebSocketSubscribeDuringBroadcast(t *testing.T) {
 	}
 	defer func() { _ = conn.Close() }()
 
-	// Drain whatever the hub sends so the client is never dropped as slow.
-	go func() {
-		for {
-			if _, _, err := conn.ReadMessage(); err != nil {
-				return
-			}
-		}
-	}()
+	// The client keeps one subscription, so the broadcasts below (to another
+	// campaign) only read its topic set and send it nothing: a flood of
+	// events would fill its buffer and the hub would drop it as slow.
+	if err := conn.WriteMessage(websocket.TextMessage, []byte(`{"action":"subscribe","topic":"campaign:watched"}`)); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	time.Sleep(100 * time.Millisecond)
 
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		ev := &controlplane.WSEvent{Type: "card_status", CampaignID: "c1"}
+		ev := &controlplane.WSEvent{Type: "card_status", CampaignID: "other"}
 		for {
 			select {
 			case <-stop:
 				return
 			default:
-				hub.BroadcastToCampaign("c1", ev)
+				hub.BroadcastToCampaign("other", ev)
 			}
 		}
 	}()
