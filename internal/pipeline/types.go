@@ -104,6 +104,9 @@ type CardStateChange struct {
 	MayHaveRun    []string  `json:"may_have_run,omitempty"`
 	// PoR that decided this state (written with it), or nil.
 	PoR *PoR `json:"por,omitempty"`
+	// Done, when set, gets the outcome once the change is committed (or
+	// could not be): the writer flushes at once for it.
+	Done chan<- error `json:"-"`
 }
 
 // PoR is a decoded proof of receipt (ETSI TS 102 225 response packet), as

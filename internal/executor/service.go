@@ -62,6 +62,8 @@ type Producer interface {
 // CardStateWriter queues card state changes for the batched Postgres writer.
 type CardStateWriter interface {
 	WriteCardState(ctx context.Context, ev pipeline.CardStateChange) error
+	// WriteCardStateDurable returns once the change is committed.
+	WriteCardStateDurable(ctx context.Context, ev pipeline.CardStateChange) error
 }
 
 // Service is the executor service type.

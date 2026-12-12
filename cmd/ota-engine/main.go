@@ -204,6 +204,12 @@ func run(ctx context.Context, logger *zap.Logger) error {
 	// 12. Batched writers.
 	var writers sync.WaitGroup
 	stateWriterCfg := pgstore.DefaultCardStateWriterConfig()
+	stateWriterCfg.OnFatal = func(err error) {
+		// Fail-stop: the engine's memory has moved past what the database
+		// holds. A restart resumes from the database, where every send
+		// is stored before it left.
+		logger.Fatal("card states cannot be stored, stopping", zap.Error(err))
+	}
 	for i := 0; i < envInt("ENGINE_STATE_WRITER_WORKERS", 4); i++ {
 		writers.Add(1)
 		go func() {
