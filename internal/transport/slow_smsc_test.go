@@ -306,7 +306,10 @@ func (memStates) WriteCardStateDurable(context.Context, pipeline.CardStateChange
 type discard struct{}
 
 func (discard) Publish(context.Context, interface{}) error { return nil }
-func (discard) Close() error                               { return nil }
+func (discard) PublishDurable(context.Context, pipeline.MessageLogAction) error {
+	return nil
+}
+func (discard) Close() error { return nil }
 
 type noMT struct{}
 

@@ -87,7 +87,7 @@ type CardWorker struct {
 	keyStore       keystore.KeyStore
 	cryptoProvider keystore.CryptoProvider // nil when using software crypto
 	smsProducer    Producer                // publishes to send-sms channel
-	logProducer    Producer                // publishes to message-log channel
+	logProducer    MessageLog              // publishes to message-log channel
 	events         EventQueue              // the engine's own events: resends, next steps, timeouts, wake-ups
 	throttle       *pipeline.Throttle      // campaign throttles, shared with the planner
 	cardState      CardStateWriter         // writes card state via batched channel writer
@@ -150,7 +150,7 @@ const campaignCacheTTL = 1 * time.Hour
 const campaignStatusCacheTTL = 5 * time.Second
 
 // NewCardWorker creates a new CardWorker.
-func NewCardWorker(database *gorm.DB, coord CoordinationStore, leases LeaseStore, responseTimeout time.Duration, ks keystore.KeyStore, cp keystore.CryptoProvider, smsProducer, logProducer Producer, events EventQueue, throttle *pipeline.Throttle, cardState CardStateWriter, counterStore CounterStore, wsHub WSHub, logger *zap.Logger) *CardWorker {
+func NewCardWorker(database *gorm.DB, coord CoordinationStore, leases LeaseStore, responseTimeout time.Duration, ks keystore.KeyStore, cp keystore.CryptoProvider, smsProducer Producer, logProducer MessageLog, events EventQueue, throttle *pipeline.Throttle, cardState CardStateWriter, counterStore CounterStore, wsHub WSHub, logger *zap.Logger) *CardWorker {
 	meter := otel.Meter("card-executor")
 	cacheHits, err := meter.Int64Counter("ota.executor.campaign_cache_hits",
 		metric.WithDescription("Process-local campaign context cache hits"),
@@ -727,7 +727,7 @@ func (w *CardWorker) handleMO(ctx context.Context, event *pipeline.CardEvent) er
 	if err != nil {
 		errText := fmt.Sprintf("the card answered, but the answer could not be decoded: %v", err)
 		logMO("undecodable", errText)
-		w.logLogUpdate(ctx, event.CardID, mtID, map[string]interface{}{"status": "failed", "error_code": errText, "mo_id": moID})
+		w.storeLogUpdate(ctx, event.CardID, mtID, map[string]interface{}{"status": "failed", "error_code": errText, "mo_id": moID})
 		status := "unknown"
 		if campaignCtx.params.CampaignType == "scp81" {
 			status = "failed" // a trigger changes nothing on the card
@@ -767,7 +767,9 @@ func (w *CardWorker) handleMO(ctx context.Context, event *pipeline.CardEvent) er
 		mtStatus = "failed"
 		errText = porErrorText(resp)
 	}
-	w.logLogUpdate(ctx, event.CardID, mtID, map[string]interface{}{
+	// The PoR is stored before the card's next state: once the card (and so
+	// the campaign) shows as finished, its MT shows the PoR.
+	w.storeLogUpdate(ctx, event.CardID, mtID, map[string]interface{}{
 		"status": mtStatus, "por": por, "por_data": resp.Data, "mo_id": moID, "error_code": errText,
 	})
 	w.broadcastCard(event.CampaignID, event.CardID, map[string]interface{}{"por": por})
@@ -1112,6 +1114,24 @@ func (w *CardWorker) logLogUpdate(ctx context.Context, cardID, msgID string, upd
 	}
 	if err := w.logProducer.Publish(ctx, pipeline.MessageLogAction{Action: "update", ID: msgID, Updates: updates}); err != nil {
 		w.logger.Warn("failed to publish message log update", zap.Error(err))
+	}
+}
+
+// storeLogWait bounds how long storeLogUpdate waits for the commit.
+const storeLogWait = 10 * time.Second
+
+// storeLogUpdate is logLogUpdate returning once the update is committed, for
+// an update that must be visible before the card state that follows it.
+// The card goes on if the commit does not come in time.
+func (w *CardWorker) storeLogUpdate(ctx context.Context, cardID, msgID string, updates map[string]interface{}) {
+	if msgID == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, storeLogWait)
+	defer cancel()
+	if err := w.logProducer.PublishDurable(ctx, pipeline.MessageLogAction{Action: "update", ID: msgID, Updates: updates}); err != nil {
+		w.logger.Warn("message log update not stored before the card state", zap.String("card_id", cardID),
+			zap.String("msg_id", msgID), zap.Error(err))
 	}
 }
 

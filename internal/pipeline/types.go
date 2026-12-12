@@ -131,6 +131,17 @@ type MessageLogAction struct {
 	// For updates:
 	ID      string                 `json:"id,omitempty"`
 	Updates map[string]interface{} `json:"updates,omitempty"`
+	// Done, when set, gets the outcome once the action is committed (or
+	// could not be): the writer flushes at once for it.
+	Done chan<- error `json:"-"`
+}
+
+// messageID is the id of the message the action writes.
+func (a MessageLogAction) messageID() string {
+	if a.Log != nil {
+		return a.Log.ID
+	}
+	return a.ID
 }
 
 // MessageLogEntry is the representation of a message log row.

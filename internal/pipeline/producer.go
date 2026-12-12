@@ -35,19 +35,20 @@ func (p *SMSProducer) Publish(ctx context.Context, message interface{}) error {
 
 func (p *SMSProducer) Close() error { return nil }
 
-// LogProducer sends MessageLogAction to a channel, satisfying executor.Producer.
-// Non-blocking: drops events when the channel is full rather than stalling the
-// executor hot path (which cascades into SMPP backpressure and throughput collapse).
+// LogProducer sends MessageLogAction to the message's channel, satisfying
+// executor.Producer. Non-blocking: drops events when the channel is full rather
+// than stalling the executor hot path (which cascades into SMPP backpressure and
+// throughput collapse).
 type LogProducer struct {
-	ch       chan<- MessageLogAction
+	shards   MessageLogShards
 	dropped  atomic.Int64
 	disabled bool
 }
 
 // NewLogProducer creates a LogProducer. If ENGINE_MSG_LOG_DISABLED=true, the
 // producer silently discards all events (no channel writes, no Postgres load).
-func NewLogProducer(ch chan<- MessageLogAction) *LogProducer {
-	p := &LogProducer{ch: ch}
+func NewLogProducer(shards MessageLogShards) *LogProducer {
+	p := &LogProducer{shards: shards}
 	if strings.EqualFold(os.Getenv("ENGINE_MSG_LOG_DISABLED"), "true") {
 		p.disabled = true
 	}
@@ -63,11 +64,32 @@ func (p *LogProducer) Publish(ctx context.Context, message interface{}) error {
 		return fmt.Errorf("LogProducer: expected MessageLogAction, got %T", message)
 	}
 	select {
-	case p.ch <- msg:
+	case p.shards.For(msg.messageID()) <- msg:
 		return nil
 	default:
 		p.dropped.Add(1)
 		return nil
+	}
+}
+
+// PublishDurable queues the action, waiting for room instead of dropping it,
+// and returns once it is committed.
+func (p *LogProducer) PublishDurable(ctx context.Context, action MessageLogAction) error {
+	if p.disabled {
+		return nil
+	}
+	done := make(chan error, 1)
+	action.Done = done
+	select {
+	case p.shards.For(action.messageID()) <- action:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 

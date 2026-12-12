@@ -122,9 +122,10 @@ func (fakeKeys) GetKeys(_ context.Context, cardID string) (*keystore.CardKeyMate
 }
 
 type captured struct {
-	mu   sync.Mutex
-	msgs []interface{}
-	due  []time.Time // Push: when each queued event is due
+	mu     sync.Mutex
+	msgs   []interface{}
+	due    []time.Time                 // Push: when each queued event is due
+	stored []pipeline.MessageLogAction // PublishDurable: the message log actions committed
 }
 
 func (c *captured) Publish(_ context.Context, m interface{}) error {
@@ -134,6 +135,27 @@ func (c *captured) Publish(_ context.Context, m interface{}) error {
 	return nil
 }
 func (c *captured) Close() error { return nil }
+
+// PublishDurable records the action as committed; Publish only queues it.
+func (c *captured) PublishDurable(_ context.Context, a pipeline.MessageLogAction) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.msgs = append(c.msgs, a)
+	c.stored = append(c.stored, a)
+	return nil
+}
+
+// storedPoR reports whether an update with the MT's PoR is committed.
+func (c *captured) storedPoR(mt string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, a := range c.stored {
+		if a.Action == "update" && a.ID == mt && a.Updates["por"] != nil {
+			return true
+		}
+	}
+	return false
+}
 
 // Push records a queued event (the engine's event queue).
 func (c *captured) Push(ev pipeline.CardEvent, at time.Time) {
@@ -159,11 +181,15 @@ func (c *captured) take() []interface{} {
 }
 
 type stateLog struct {
-	mu   sync.Mutex
-	rows []pipeline.CardStateChange
+	mu      sync.Mutex
+	rows    []pipeline.CardStateChange
+	onWrite func(pipeline.CardStateChange) // called for each change, if set
 }
 
 func (s *stateLog) WriteCardState(_ context.Context, ev pipeline.CardStateChange) error {
+	if s.onWrite != nil {
+		s.onWrite(ev)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.rows = append(s.rows, ev)
@@ -414,6 +440,41 @@ func TestPoRDecodedAndLinked(t *testing.T) {
 	last := h.states.rows[len(h.states.rows)-1]
 	if last.Status != "completed" || last.PoR == nil || last.PoR.LastSW != "9000" {
 		t.Fatalf("final state row: %+v", last)
+	}
+}
+
+// The MT's PoR is committed before the card's final state is written: the
+// campaign completes from the card states, and a client that reads the
+// messages once it shows completed must find the PoR. Before, the PoR went to
+// the batched message writer and the final state to the card state writer,
+// and the PoR could land seconds after the campaign showed completed.
+func TestPoRStoredBeforeFinalState(t *testing.T) {
+	for _, tc := range []struct {
+		name, ud, final string
+	}{
+		{"ok", porUD(0x00, "019000"), "completed"},
+		{"refused", porUD(0x06, ""), "failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, 1, "camp")
+			h.activate("camp", "card1", 0)
+			mt := h.state("camp", "card1").LastMsgID
+			finals := 0
+			h.states.onWrite = func(ev pipeline.CardStateChange) {
+				if ev.Status != tc.final {
+					return
+				}
+				finals++
+				if !h.logs.storedPoR(mt) {
+					t.Errorf("card %s before the MT's PoR was stored", ev.Status)
+				}
+			}
+			h.handle(pipeline.CardEvent{Type: "card.mo_received", CampaignID: "camp", CardID: "card1", MsgID: mt,
+				PayloadHex: tc.ud, Transport: "deliver_report"})
+			if finals != 1 {
+				t.Fatalf("%d %s state writes, want 1 (state %s)", finals, tc.final, h.state("camp", "card1").Status)
+			}
+		})
 	}
 }
 
