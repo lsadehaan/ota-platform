@@ -5,16 +5,19 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"sync"
 	"time"
 
 	"github.com/google/uuid"
+	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.uber.org/zap"
 
 	"github.com/idnteq/go-smsc/smpp"
 	"ota-platform/internal/execstate"
 	"ota-platform/internal/pipeline"
+	"ota-platform/internal/stagemetrics"
 	"ota-platform/pkg/gsm0348"
 	"ota-platform/pkg/smsframe"
 )
@@ -56,6 +59,8 @@ type InProcessGateway struct {
 	coordination CoordinationStore
 	logger       *zap.Logger
 	telemetry    *gatewayTelemetry
+	stage        *stagemetrics.Recorder
+	window       int // SMPP window size times connections
 }
 
 // multipartState collects the receipts of one message's parts.
@@ -83,6 +88,12 @@ func NewInProcessGateway(
 		resolver:     resolver,
 		logger:       logger,
 		telemetry:    newGatewayTelemetry(logger),
+		window:       max(poolConfig.WindowSize, 0) * max(poolConfig.Connections, 0),
+	}
+	if r, err := stagemetrics.New(otel.Meter("ota-engine-stage")); err != nil {
+		logger.Warn("create stage metrics", zap.Error(err))
+	} else {
+		g.stage = r
 	}
 	g.smppPool = smpp.NewPool(smppConfig, poolConfig, g.deliverHandler, logger.Named("smpp-pool"))
 	return g
@@ -116,6 +127,17 @@ func (g *InProcessGateway) connectLoop(ctx context.Context) {
 			return
 		}
 	}
+}
+
+// SetStageMetrics replaces the recorder of the stage outcomes (tests).
+func (g *InProcessGateway) SetStageMetrics(r *stagemetrics.Recorder) { g.stage = r }
+
+// WindowCapacity is the SMPP window size times the connections.
+func (g *InProcessGateway) WindowCapacity() int64 { return int64(g.window) }
+
+// WindowInUse is the number of SMS parts sent and not answered yet.
+func (g *InProcessGateway) WindowInUse() int64 {
+	return int64(math.Round(g.smppPool.WindowUtilization() * float64(g.window)))
 }
 
 // Close shuts down the SMPP pool.
@@ -161,6 +183,11 @@ func (g *InProcessGateway) HandleSendSMS(ctx context.Context, msg pipeline.SendS
 		}
 		if err != nil {
 			g.telemetry.recordSubmitFailure(ctx, "submit_error")
+			if outcome, backpressure := submitOutcome(err); backpressure {
+				g.stage.Backpressure(ctx)
+			} else {
+				g.stage.Count(ctx, outcome)
+			}
 			handleErr = g.handleSubmitFailure(ctx, &msg, submitted, err, fmt.Errorf("part %d: %w", part.Sequence, err))
 			return handleErr
 		}
@@ -175,6 +202,8 @@ func (g *InProcessGateway) HandleSendSMS(ctx context.Context, msg pipeline.SendS
 			zap.Int("total", len(msg.Parts)),
 		)
 	}
+
+	g.stage.Count(ctx, stagemetrics.Forwarded)
 
 	// Keep the SMSC id with the message, so that a receipt still finds the
 	// MT after a restart. (Multipart: the first part's id.)
@@ -256,6 +285,7 @@ func (g *InProcessGateway) handleDLR(d *smpp.Deliver) {
 		SMPPMessageID: smscID,
 		DLRStatus:     status,
 		ErrorCode:     errCode,
+		MAPError:      mapError(d.TLVs[smpp.TagNetworkErrorCode]),
 		Timestamp:     time.Now(),
 	}
 
@@ -341,6 +371,30 @@ func unanswered(err error) bool {
 	return errors.As(err, &se) && (se.ConnectionLost || se.Status == 0x00000400)
 }
 
+// submitOutcome classifies a failed submit: back-pressure (the message is
+// sent again, it has no outcome yet), a permanent refusal, or another failure.
+func submitOutcome(err error) (outcome stagemetrics.Outcome, backpressure bool) {
+	var se *smpp.StatusError
+	if errors.As(err, &se) && !se.ConnectionLost {
+		switch {
+		case se.Status == smpp.StatusThrottled, se.Status == smpp.StatusMsgQFull:
+			return "", true
+		case se.Status != 0x00000400 && !se.Transient():
+			return stagemetrics.Rejected, false
+		}
+	}
+	return stagemetrics.Failed, false
+}
+
+// mapError returns the MAP error of a network_error_code (network type 3,
+// GSM), or 0.
+func mapError(nec []byte) int {
+	if len(nec) != 3 || nec[0] != 3 {
+		return 0
+	}
+	return int(nec[1])<<8 | int(nec[2])
+}
+
 // handleSubmitFailure reports a failed submit. The card needs every part, so
 // only an unanswered submit of the last part can have reached it.
 func (g *InProcessGateway) handleSubmitFailure(ctx context.Context, msg *pipeline.SendSMSMessage, submittedParts int, cause, submitErr error) error {
@@ -361,6 +415,7 @@ func (g *InProcessGateway) handleSubmitFailure(ctx context.Context, msg *pipelin
 		ErrorCode:  submitErr.Error(),
 		Timestamp:  time.Now(),
 	}
+	_, event.Backpressure = submitOutcome(cause)
 	select {
 	case g.bus.DLRCh <- event:
 	case <-ctx.Done():

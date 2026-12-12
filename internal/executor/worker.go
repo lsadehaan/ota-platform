@@ -24,6 +24,7 @@ import (
 	"ota-platform/internal/execstate"
 	"ota-platform/internal/keystore"
 	"ota-platform/internal/pipeline"
+	"ota-platform/internal/stagemetrics"
 	"ota-platform/pkg/gsm0348"
 	"ota-platform/pkg/hexutil"
 	"ota-platform/pkg/smsframe"
@@ -95,6 +96,7 @@ type CardWorker struct {
 	wsHub          WSHub
 	logger         *zap.Logger
 	telemetry      *executorTelemetry
+	stage          *stagemetrics.Recorder // how the SMS ended (receipts, PoRs, timeouts)
 
 	// How long a card may wait for a delivery report or a PoR before it is
 	// resent (attempts left) or failed.
@@ -131,6 +133,9 @@ type SCP81Hook interface {
 	Release(campaignID, cardID string)
 }
 
+// SetStageMetrics replaces the recorder of the stage outcomes (tests).
+func (w *CardWorker) SetStageMetrics(r *stagemetrics.Recorder) { w.stage = r }
+
 // SetSCP81 enables SCP81 campaigns.
 func (w *CardWorker) SetSCP81(h SCP81Hook) { w.scp81 = h }
 
@@ -165,7 +170,13 @@ func NewCardWorker(database *gorm.DB, coord CoordinationStore, leases LeaseStore
 		logger.Warn("create campaign_cache_misses metric", zap.Error(err))
 	}
 
+	stage, err := stagemetrics.New(otel.Meter("ota-engine-stage"))
+	if err != nil {
+		logger.Warn("create stage metrics", zap.Error(err))
+	}
+
 	return &CardWorker{
+		stage:               stage,
 		db:                  database,
 		coord:               coord,
 		leases:              leases,
@@ -256,7 +267,8 @@ func (w *CardWorker) sendSMS(ctx context.Context, event *pipeline.CardEvent, out
 			st.LastMsgID != out.msg.MsgID || st.Status != "awaiting_dlr" {
 			return gerr // the card moved on meanwhile
 		}
-		return w.retryOrFail(ctx, event.CampaignID, event.CardID, "could not hand the SMS to the gateway: "+err.Error(), false)
+		w.stage.Count(ctx, stagemetrics.Failed)
+		return w.retryOrFail(ctx, event.CampaignID, event.CardID, "could not hand the SMS to the gateway: "+err.Error(), false, false)
 	}
 	w.telemetry.recordOp(ctx, "activate", "send_sms", time.Since(opStart))
 	w.logger.Info("sent OTA command",
@@ -581,21 +593,45 @@ func (w *CardWorker) handleReceipt(ctx context.Context, event *pipeline.CardEven
 			return nil
 		}
 		if cmd != nil && campaignCtx.params.CampaignType == "scp81" {
+			if delivered {
+				w.stage.Count(ctx, stagemetrics.Delivered)
+			} else {
+				w.stage.Count(ctx, stagemetrics.Failed)
+			}
 			return w.awaitSession(ctx, event.CampaignID, event.CardID, state)
 		}
 		if delivered {
 			if event.HasPoR {
 				return nil // the card's answer, handled next, can still refuse the command
 			}
+			w.stage.Count(ctx, stagemetrics.Delivered)
 			return w.advanceOrComplete(ctx, event.CampaignID, event.CardID, state, campaignCtx.commands, nil)
 		}
+	}
+	if !submitStatus(event.DLRStatus) {
+		// A failed submit was counted when it failed.
+		outcome := stagemetrics.Failed
+		if !unknown {
+			outcome = stagemetrics.ReceiptOutcome(event.MAPError)
+		}
+		w.stage.Count(ctx, outcome)
 	}
 	reason := "dlr_failure"
 	if unknown {
 		reason = "dlr_unknown"
 	}
 	w.telemetry.recordRetry(ctx, reason)
-	return w.retryOrFail(ctx, event.CampaignID, event.CardID, dlrErrorText(event), unknown)
+	return w.retryOrFail(ctx, event.CampaignID, event.CardID, dlrErrorText(event), unknown, event.Backpressure)
+}
+
+// submitStatus reports whether a receipt status stands for a submit that
+// failed (the transport made the event, no SMSC sent a receipt).
+func submitStatus(status string) bool {
+	switch status {
+	case pipeline.DLRFailedSubmit, pipeline.DLRFailedPartialSubmit, pipeline.DLRUnansweredSubmit:
+		return true
+	}
+	return false
 }
 
 // dlrErrorText explains a receipt that does not confirm the delivery.
@@ -730,6 +766,7 @@ func (w *CardWorker) handleMO(ctx context.Context, event *pipeline.CardEvent) er
 	if err != nil {
 		errText := fmt.Sprintf("the card answered, but the answer could not be decoded: %v", err)
 		logMO("undecodable", errText)
+		w.stage.Count(ctx, stagemetrics.Delivered) // the card answered
 		w.storeLogUpdate(ctx, event.CardID, mtID, map[string]interface{}{"status": "failed", "error_code": errText, "mo_id": moID})
 		status := "unknown"
 		if campaignCtx.params.CampaignType == "scp81" {
@@ -763,6 +800,7 @@ func (w *CardWorker) handleMO(ctx context.Context, event *pipeline.CardEvent) er
 		return nil
 	}
 	logMO("received", "")
+	w.stage.Count(ctx, stagemetrics.Delivered) // the card answered
 
 	mtStatus := "processed"
 	errText := ""
@@ -862,8 +900,11 @@ func (w *CardWorker) handleTimeout(ctx context.Context, event *pipeline.CardEven
 	secs := int(w.responseTimeout / time.Second)
 	errText := fmt.Sprintf("no delivery report within %d s", secs)
 	switch state.Status {
+	case "awaiting_dlr":
+		w.stage.Count(ctx, stagemetrics.Failed)
 	case "awaiting_mo":
 		errText = fmt.Sprintf("no proof of receipt from the card within %d s", secs)
+		w.stage.Count(ctx, stagemetrics.NoPoR)
 	case "awaiting_session":
 		errText = fmt.Sprintf("the card did not open an admin session within %d s", secs)
 	case "in_session":
@@ -871,14 +912,16 @@ func (w *CardWorker) handleTimeout(ctx context.Context, event *pipeline.CardEven
 	}
 	w.logLogUpdate(ctx, event.CardID, event.MsgID, map[string]interface{}{"status": "timeout", "error_code": errText})
 	w.telemetry.recordRetry(ctx, "timeout")
-	return w.retryOrFail(ctx, event.CampaignID, event.CardID, errText, true)
+	return w.retryOrFail(ctx, event.CampaignID, event.CardID, errText, true, false)
 }
 
 // retryOrFail resends the card's current step if attempts are left, otherwise
 // ends the card: failed, or unknown if the command may have run on the card.
 // mayHaveRun says so for the attempt that just ended; then the command is sent
 // again only if the card checks the counter and so refuses a second copy.
-func (w *CardWorker) retryOrFail(ctx context.Context, campaignID, cardID, errText string, mayHaveRun bool) error {
+// noOutcome: the attempt counted no stage outcome (back-pressure), so ending the
+// card counts it as failed.
+func (w *CardWorker) retryOrFail(ctx context.Context, campaignID, cardID, errText string, mayHaveRun, noOutcome bool) error {
 	state, err := w.coord.GetCardState(ctx, campaignID, cardID)
 	if err != nil {
 		return fmt.Errorf("get card state: %w", err)
@@ -924,6 +967,10 @@ func (w *CardWorker) retryOrFail(ctx context.Context, campaignID, cardID, errTex
 			Timestamp:  time.Now(),
 		})
 		return nil
+	}
+	if noOutcome {
+		// the last SMS was refused with back-pressure and is not sent again
+		w.stage.Count(ctx, stagemetrics.Failed)
 	}
 	// finish turns failed into unknown for a command that may have run.
 	return w.finish(ctx, campaignID, cardID, state, "failed", state.CurrentStep, state.RetryCount, state.LastMsgID, errText)
@@ -1570,7 +1617,7 @@ func (w *CardWorker) handleSessionFinished(ctx context.Context, event *pipeline.
 	}
 	if event.Retryable {
 		w.telemetry.recordRetry(ctx, "scp81_session")
-		return w.retryOrFail(ctx, event.CampaignID, event.CardID, errText, false)
+		return w.retryOrFail(ctx, event.CampaignID, event.CardID, errText, false, false)
 	}
 	return w.finish(ctx, event.CampaignID, event.CardID, state, "failed", state.CurrentStep, state.RetryCount, state.LastMsgID, errText)
 }

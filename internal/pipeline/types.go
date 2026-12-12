@@ -40,6 +40,12 @@ type CardEvent struct {
 	SMPPMessageID string `json:"smpp_message_id,omitempty"`
 	DLRStatus     string `json:"dlr_status,omitempty"`
 	ErrorCode     string `json:"error_code,omitempty"`
+	// MAPError is the MAP error of the receipt's network_error_code (SMPP
+	// TLV 0x0423, network type GSM), 0 if it has none.
+	MAPError int `json:"map_error,omitempty"`
+	// Backpressure is set when the submit failed with back-pressure
+	// (ESME_RTHROTTLED or ESME_RMSGQFUL): no stage outcome was counted for it.
+	Backpressure bool `json:"backpressure,omitempty"`
 
 	// DeliverReportHex is the SMS-DELIVER-REPORT TPDU the SMSC returned in
 	// the receipt (SMPP TLV 0x1400), if any. HasPoR is set when its user data
