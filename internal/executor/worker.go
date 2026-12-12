@@ -88,15 +88,13 @@ type CardWorker struct {
 	cryptoProvider keystore.CryptoProvider // nil when using software crypto
 	smsProducer    Producer                // publishes to send-sms channel
 	logProducer    Producer                // publishes to message-log channel
-	eventProducer  Producer                // publishes to card-events channel (for self-triggering next steps)
+	events         EventQueue              // the engine's own events: resends, next steps, timeouts, wake-ups
+	throttle       *pipeline.Throttle      // campaign throttles, shared with the planner
 	cardState      CardStateWriter         // writes card state via batched channel writer
 	counterStore   CounterStore            // process-local counter cache (zero DB during execution)
 	wsHub          WSHub
 	logger         *zap.Logger
 	telemetry      *executorTelemetry
-	retryWg        *sync.WaitGroup
-	retrySem       chan struct{} // bounds concurrent retry goroutines
-	retryOverflows metric.Int64Counter
 
 	// How long a card may wait for a delivery report or a PoR before it is
 	// resent (attempts left) or failed.
@@ -152,14 +150,8 @@ const campaignCacheTTL = 1 * time.Hour
 const campaignStatusCacheTTL = 5 * time.Second
 
 // NewCardWorker creates a new CardWorker.
-func NewCardWorker(database *gorm.DB, coord CoordinationStore, leases LeaseStore, responseTimeout time.Duration, ks keystore.KeyStore, cp keystore.CryptoProvider, smsProducer, logProducer, eventProducer Producer, cardState CardStateWriter, counterStore CounterStore, wsHub WSHub, logger *zap.Logger) *CardWorker {
+func NewCardWorker(database *gorm.DB, coord CoordinationStore, leases LeaseStore, responseTimeout time.Duration, ks keystore.KeyStore, cp keystore.CryptoProvider, smsProducer, logProducer Producer, events EventQueue, throttle *pipeline.Throttle, cardState CardStateWriter, counterStore CounterStore, wsHub WSHub, logger *zap.Logger) *CardWorker {
 	meter := otel.Meter("card-executor")
-	retryOverflows, err := meter.Int64Counter("ota.executor.retry_overflows",
-		metric.WithDescription("Retry goroutine limit overflows (card failed immediately)"),
-	)
-	if err != nil {
-		logger.Warn("create executor retry_overflows metric", zap.Error(err))
-	}
 	cacheHits, err := meter.Int64Counter("ota.executor.campaign_cache_hits",
 		metric.WithDescription("Process-local campaign context cache hits"),
 	)
@@ -182,15 +174,13 @@ func NewCardWorker(database *gorm.DB, coord CoordinationStore, leases LeaseStore
 		cryptoProvider:      cp,
 		smsProducer:         smsProducer,
 		logProducer:         logProducer,
-		eventProducer:       eventProducer,
+		events:              events,
+		throttle:            throttle,
 		cardState:           cardState,
 		counterStore:        counterStore,
 		wsHub:               wsHub,
 		logger:              logger,
 		telemetry:           newExecutorTelemetry(logger),
-		retryWg:             &sync.WaitGroup{},
-		retrySem:            make(chan struct{}, 10000),
-		retryOverflows:      retryOverflows,
 		campaignCache:       &sync.Map{},
 		campaignSF:          &singleflight.Group{},
 		campaignStatusCache: &sync.Map{},
@@ -324,30 +314,11 @@ func (w *CardWorker) handleActivate(ctx context.Context, event *pipeline.CardEve
 		return fmt.Errorf("get card keys: %w", err)
 	}
 
-	// 6. Throttle before taking a counter value.
-	campaignParams := campaignCtx.params
-	if campaignParams.ThrottleSMSPerSec != nil && *campaignParams.ThrottleSMSPerSec > 0 {
-		allowed, err := w.coord.AcquireThrottle(ctx, event.CampaignID, *campaignParams.ThrottleSMSPerSec)
-		if err != nil {
-			w.logger.Warn("throttle check failed, proceeding", zap.Error(err))
-		} else if !allowed {
-			backoff := time.Duration(event.RetryCount+1) * 100 * time.Millisecond
-			if backoff > time.Second {
-				backoff = time.Second
-			}
-			retryEvent := *event
-			retryEvent.EventID = uuid.New().String()
-			retryEvent.Timestamp = time.Now()
-			w.telemetry.recordRetry(ctx, "throttle")
-			w.scheduleActivateRetry(ctx, retryEvent, backoff, "throttle")
-			return nil
-		}
-	}
-
-	// 7. Counter value. The first send of a step takes the next one. A resend
+	// 6. Counter value. The first send of a step takes the next one. A resend
 	// keeps it and so is the same packet: a card that already processed it
 	// refuses it (TS 102 225 5.1.4) instead of running the command twice. An
 	// SCP81 trigger only makes the card connect, and each one is new.
+	campaignParams := campaignCtx.params
 	var counterVal int64
 	var mayHaveRun []string
 	if prev != nil && campaignParams.CampaignType != "scp81" {
@@ -361,7 +332,7 @@ func (w *CardWorker) handleActivate(ctx context.Context, event *pipeline.CardEve
 	}
 	counter := [5]byte(counterBytes(counterVal))
 
-	// 8. Secured packet. For an SCP81 campaign the secured data is the
+	// 7. Secured packet. For an SCP81 campaign the secured data is the
 	// card's administration session trigger.
 	msgID := uuid.New().String()
 	userData := cmd.Script
@@ -400,7 +371,7 @@ func (w *CardWorker) handleActivate(ctx context.Context, event *pipeline.CardEve
 			fmt.Sprintf("cannot build the secured packet: %v", err))
 	}
 
-	// 9. SMS framing from the card profile.
+	// 8. SMS framing from the card profile.
 	profile, err := w.loadProfileCached(ctx, cardKeys.ProfileID)
 	if err != nil {
 		return fmt.Errorf("load profile: %w", err)
@@ -415,7 +386,7 @@ func (w *CardWorker) handleActivate(ctx context.Context, event *pipeline.CardEve
 			fmt.Sprintf("the command does not fit in %d SMS: %v", maxConcat, err))
 	}
 
-	// 10. Record the send before publishing it, so that the report and the
+	// 9. Record the send before publishing it, so that the report and the
 	// PoR find the card waiting.
 	now := time.Now().UTC()
 	if err := w.transition(ctx, event.CampaignID, event.CardID, prev, execstate.CardState{
@@ -912,7 +883,7 @@ func (w *CardWorker) retryOrFail(ctx context.Context, campaignID, cardID, errTex
 			zap.Int("attempt", next.RetryCount+1),
 			zap.String("reason", errText),
 		)
-		err := w.eventProducer.Publish(ctx, pipeline.CardEvent{
+		w.queueActivation(ctx, pipeline.CardEvent{
 			Type:       "card.activate",
 			EventID:    uuid.New().String(),
 			CardID:     cardID,
@@ -921,62 +892,10 @@ func (w *CardWorker) retryOrFail(ctx context.Context, campaignID, cardID, errTex
 			RetryCount: next.RetryCount,
 			Timestamp:  time.Now(),
 		})
-		return err
+		return nil
 	}
 	// finish turns failed into unknown for a command that may have run.
 	return w.finish(ctx, campaignID, cardID, state, "failed", state.CurrentStep, state.RetryCount, state.LastMsgID, errText)
-}
-
-func (w *CardWorker) scheduleActivateRetry(ctx context.Context, event pipeline.CardEvent, delay time.Duration, reason string) {
-	select {
-	case w.retrySem <- struct{}{}:
-	default:
-		// Retry scheduler full: fail the card rather than lose it.
-		if w.retryOverflows != nil {
-			w.retryOverflows.Add(ctx, 1)
-		}
-		w.logger.Error("retry goroutine limit reached, failing card",
-			zap.String("card_id", event.CardID),
-			zap.String("campaign_id", event.CampaignID),
-			zap.String("reason", reason),
-		)
-		state, _ := w.coord.GetCardState(ctx, event.CampaignID, event.CardID)
-		if state != nil && isFinal(state.Status) {
-			return
-		}
-		_ = w.finish(ctx, event.CampaignID, event.CardID, state, "failed", event.Step, event.RetryCount, "",
-			"engine overloaded ("+reason+"), card not sent")
-		return
-	}
-	w.retryWg.Add(1)
-	go func() {
-		defer w.retryWg.Done()
-		defer func() { <-w.retrySem }()
-		timer := time.NewTimer(delay)
-		defer timer.Stop()
-
-		select {
-		case <-ctx.Done():
-			return
-		case <-timer.C:
-		}
-
-		publishCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := w.eventProducer.Publish(publishCtx, event); err != nil {
-			w.logger.Warn("failed to publish delayed activate retry",
-				zap.String("card_id", event.CardID),
-				zap.String("campaign_id", event.CampaignID),
-				zap.String("reason", reason),
-				zap.Error(err),
-			)
-		}
-	}()
-}
-
-// DrainRetries waits for all in-flight retry goroutines to complete.
-func (w *CardWorker) DrainRetries() {
-	w.retryWg.Wait()
 }
 
 // advanceOrComplete activates the card's next step or completes the card.
@@ -998,7 +917,7 @@ func (w *CardWorker) advanceOrComplete(ctx context.Context, campaignID, cardID s
 	if err := w.transition(ctx, campaignID, cardID, state, next, "", time.Now(), nil); err != nil {
 		return err
 	}
-	err := w.eventProducer.Publish(ctx, pipeline.CardEvent{
+	w.queueActivation(ctx, pipeline.CardEvent{
 		Type:       "card.activate",
 		EventID:    uuid.New().String(),
 		CardID:     cardID,
@@ -1006,7 +925,22 @@ func (w *CardWorker) advanceOrComplete(ctx context.Context, campaignID, cardID s
 		Step:       nextStep,
 		Timestamp:  time.Now(),
 	})
-	return err
+	return nil
+}
+
+// queueActivation queues an activation the engine raises itself (a resend,
+// the next step, a queued card's turn). For a throttled campaign it is due at
+// the campaign's next free slot: the card waits, it is never failed for the
+// throttle.
+func (w *CardWorker) queueActivation(ctx context.Context, ev pipeline.CardEvent) {
+	at := time.Now()
+	if cc, err := w.loadCampaignContext(ctx, ev.CampaignID); err != nil {
+		w.logger.Warn("campaign throttle unknown, activating at once",
+			zap.String("campaign_id", ev.CampaignID), zap.Error(err))
+	} else if perSec := cc.params.ThrottleSMSPerSec; perSec != nil {
+		at = at.Add(w.throttle.Reserve(ev.CampaignID, *perSec))
+	}
+	w.events.Push(ev, at)
 }
 
 // finish puts the card in a final state for the campaign, releases the card
@@ -1071,7 +1005,7 @@ func (w *CardWorker) releaseCard(ctx context.Context, campaignID, cardID string)
 }
 
 func (w *CardWorker) wake(ctx context.Context, q QueuedCard) {
-	if err := w.eventProducer.Publish(ctx, pipeline.CardEvent{
+	w.queueActivation(ctx, pipeline.CardEvent{
 		Type:       "card.activate",
 		EventID:    uuid.New().String(),
 		CardID:     q.CardID,
@@ -1079,9 +1013,7 @@ func (w *CardWorker) wake(ctx context.Context, q QueuedCard) {
 		Step:       q.Step,
 		RetryCount: q.RetryCount,
 		Timestamp:  time.Now(),
-	}); err != nil {
-		w.logger.Warn("activate queued card", zap.String("card_id", q.CardID), zap.Error(err))
-	}
+	})
 }
 
 // transition records the card's next state: in the process cache at once and
@@ -1183,37 +1115,61 @@ func (w *CardWorker) RunSweeper(ctx context.Context, interval time.Duration) {
 	}
 	t := time.NewTicker(interval)
 	defer t.Stop()
+	// The database shows a card overdue (or ready) until the batched writer
+	// stores its next state, so a sweep can list it again: the same event is
+	// queued once per sweepRepeat.
+	queued := map[string]time.Time{}
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
 		}
+		now := time.Now()
+		for k, at := range queued {
+			if now.Sub(at) > sweepRepeat {
+				delete(queued, k)
+			}
+		}
+		once := func(key string) bool {
+			if _, ok := queued[key]; ok {
+				return false
+			}
+			queued[key] = now
+			return true
+		}
 		overdue, err := w.leases.Overdue(ctx, w.responseTimeout)
 		if err != nil {
 			w.logger.Warn("sweeper: overdue cards", zap.Error(err))
 		}
 		for _, o := range overdue {
-			if err := w.eventProducer.Publish(ctx, pipeline.CardEvent{
+			if !once("timeout/" + o.CampaignID + "/" + o.CardID + "/" + o.MsgID) {
+				continue
+			}
+			w.events.Push(pipeline.CardEvent{
 				Type:       "card.response_timeout",
 				EventID:    uuid.New().String(),
 				CardID:     o.CardID,
 				CampaignID: o.CampaignID,
 				MsgID:      o.MsgID,
-				Timestamp:  time.Now(),
-			}); err != nil {
-				w.logger.Warn("sweeper: publish timeout", zap.Error(err))
-			}
+				Timestamp:  now,
+			}, now)
 		}
 		ready, err := w.leases.ReadyQueued(ctx)
 		if err != nil {
 			w.logger.Warn("sweeper: queued cards", zap.Error(err))
 		}
 		for _, q := range ready {
-			w.wake(ctx, q)
+			if once(fmt.Sprintf("wake/%s/%s/%d/%d", q.CampaignID, q.CardID, q.Step, q.RetryCount)) {
+				w.wake(ctx, q)
+			}
 		}
 	}
 }
+
+// sweepRepeat is how long the sweeper waits before it queues the same timeout
+// or wake-up again.
+const sweepRepeat = time.Minute
 
 // loadProfileCached loads a card profile using cache-aside: try the coordination store first, fall back to DB.
 func (w *CardWorker) loadProfileCached(ctx context.Context, profileID string) (*db.Profile, error) {

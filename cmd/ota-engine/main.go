@@ -101,7 +101,7 @@ func run(ctx context.Context, logger *zap.Logger) error {
 	// 5. Channel producers.
 	smsProducer := pipeline.NewSMSProducer(bus.SendSMSCh)
 	logProducer := pipeline.NewLogProducer(bus.MessageLogCh)
-	eventProducer := pipeline.NewEventProducer(bus.ActivateCh)
+	throttle := pipeline.NewThrottle()
 	stateWriter := pipeline.NewChannelCardStateWriter(bus.CardStateCh)
 	logProducer.RegisterDropMetric()
 
@@ -118,7 +118,7 @@ func run(ctx context.Context, logger *zap.Logger) error {
 		responseTimeout,
 		execKeys,
 		cryptoProvider, // nil: software crypto with the unwrapped keys
-		smsProducer, logProducer, eventProducer, stateWriter,
+		smsProducer, logProducer, bus.FollowUps, throttle, stateWriter,
 		counterStore,
 		&wsHubAdapter{hub: wsHub},
 		logger.Named("executor"),
@@ -135,7 +135,7 @@ func run(ctx context.Context, logger *zap.Logger) error {
 		if err != nil {
 			logger.Fatal("SCP81 PSK provider", zap.Error(err))
 		}
-		scpMgr = scp81.NewManager(scpCfg, database, keyStore, psk, eventProducer, logger.Named("scp81"))
+		scpMgr = scp81.NewManager(scpCfg, database, keyStore, psk, bus.FollowUps, logger.Named("scp81"))
 		cardWorker.SetSCP81(scpMgr)
 		go func() {
 			if err := scpMgr.Run(runCtx); err != nil {
@@ -148,7 +148,7 @@ func run(ctx context.Context, logger *zap.Logger) error {
 
 	// 8. Planner.
 	preloader := pgstore.NewBatchPreloader(database, counterStore, keyStore, cardWorker, logger.Named("preloader"))
-	plannerSvc := planner.NewService(database, pipeline.NewPlannerPublisher(bus.ActivateCh), preloader, logger.Named("planner"))
+	plannerSvc := planner.NewService(database, pipeline.NewPlannerPublisher(bus.ActivateCh), preloader, throttle, logger.Named("planner"))
 
 	// 9. In-process SMPP gateway.
 	smppCfg := smpp.Config{
@@ -180,9 +180,10 @@ func run(ctx context.Context, logger *zap.Logger) error {
 
 	// 11. Workers.
 	var workers sync.WaitGroup
-	startWorkerPool(workersCtx, &workers, bus.ActivateCh, cardWorker, envInt("ENGINE_ACTIVATE_WORKERS", 64), logger.Named("activate-pool"))
-	startWorkerPool(workersCtx, &workers, bus.DLRCh, cardWorker, envInt("ENGINE_DLR_WORKERS", 128), logger.Named("dlr-pool"))
-	startWorkerPool(workersCtx, &workers, bus.MOCh, cardWorker, envInt("ENGINE_MO_WORKERS", 64), logger.Named("mo-pool"))
+	go bus.FollowUps.Run(workersCtx)
+	startWorkerPool(workersCtx, &workers, bus.FollowUps.C(), bus.ActivateCh, cardWorker, envInt("ENGINE_ACTIVATE_WORKERS", 64), logger.Named("activate-pool"))
+	startWorkerPool(workersCtx, &workers, nil, bus.DLRCh, cardWorker, envInt("ENGINE_DLR_WORKERS", 128), logger.Named("dlr-pool"))
+	startWorkerPool(workersCtx, &workers, nil, bus.MOCh, cardWorker, envInt("ENGINE_MO_WORKERS", 64), logger.Named("mo-pool"))
 	for i := 0; i < envInt("ENGINE_GATEWAY_WORKERS", 32); i++ {
 		workers.Add(1)
 		go func() {
@@ -220,7 +221,7 @@ func run(ctx context.Context, logger *zap.Logger) error {
 	}
 
 	// 13. Campaign completion and scheduled starts.
-	go runCompletionChecker(runCtx, database, wsHub, logger.Named("completion-checker"))
+	go runCompletionChecker(runCtx, database, wsHub, throttle, logger.Named("completion-checker"))
 	go campaignSvc.RunScheduler(runCtx)
 
 	// 13b. Restart: put the cards of running campaigns that were not sent yet
@@ -283,7 +284,6 @@ func run(ctx context.Context, logger *zap.Logger) error {
 	time.Sleep(500 * time.Millisecond)
 	stopWorkers() // each worker finishes the event in hand
 	workers.Wait()
-	cardWorker.DrainRetries()
 	stopWriters() // drain the channels into Postgres
 	writers.Wait()
 	logger.Info("OTA Engine shutdown complete")
@@ -297,26 +297,32 @@ func listen(addr string) (net.Listener, error) {
 	return lc.Listen(context.Background(), "tcp", addr)
 }
 
-// startWorkerPool launches n goroutines that hand CardEvents from ch to the
-// card worker. They stop when ctx ends; the event in hand is finished with a
-// context that is not cancelled.
-func startWorkerPool(ctx context.Context, wg *sync.WaitGroup, ch <-chan pipeline.CardEvent, worker *executor.Service, n int, logger *zap.Logger) {
+// startWorkerPool launches n goroutines that hand CardEvents to the card
+// worker, from first (nil: none) before ch. They stop when ctx ends; the event
+// in hand is finished with a context that is not cancelled.
+func startWorkerPool(ctx context.Context, wg *sync.WaitGroup, first, ch <-chan pipeline.CardEvent, worker *executor.Service, n int, logger *zap.Logger) {
 	for i := 0; i < n; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for {
+				var event pipeline.CardEvent
 				select {
-				case event := <-ch:
-					if err := worker.HandleCardEvent(context.WithoutCancel(ctx), &event); err != nil {
-						logger.Warn("worker error",
-							zap.String("card_id", event.CardID),
-							zap.String("type", event.Type),
-							zap.Error(err),
-						)
+				case event = <-first:
+				default:
+					select {
+					case event = <-first:
+					case event = <-ch:
+					case <-ctx.Done():
+						return
 					}
-				case <-ctx.Done():
-					return
+				}
+				if err := worker.HandleCardEvent(context.WithoutCancel(ctx), &event); err != nil {
+					logger.Warn("worker error",
+						zap.String("card_id", event.CardID),
+						zap.String("type", event.Type),
+						zap.Error(err),
+					)
 				}
 			}
 		}()
@@ -338,7 +344,7 @@ func (a *wsHubAdapter) BroadcastToCampaign(campaignID string, event *executor.WS
 
 // runCompletionChecker closes running campaigns whose cards are all final:
 // completed (all of them), failed (all of them) or completed_with_errors.
-func runCompletionChecker(ctx context.Context, database *gorm.DB, wsHub *controlplane.WSHub, logger *zap.Logger) {
+func runCompletionChecker(ctx context.Context, database *gorm.DB, wsHub *controlplane.WSHub, throttle *pipeline.Throttle, logger *zap.Logger) {
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 	for {
@@ -373,6 +379,7 @@ func runCompletionChecker(ctx context.Context, database *gorm.DB, wsHub *control
 				continue
 			}
 			if res.RowsAffected > 0 {
+				throttle.Forget(st.CampaignID.String())
 				logger.Info("campaign finished",
 					zap.String("campaign_id", st.CampaignID.String()),
 					zap.String("status", final),

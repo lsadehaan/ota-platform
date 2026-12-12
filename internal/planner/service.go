@@ -5,13 +5,12 @@ import (
 	"encoding/json"
 	"os"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
 	"go.opentelemetry.io/otel"
-	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/metric"
-	"go.opentelemetry.io/otel/trace"
 	"go.uber.org/zap"
 	"gorm.io/gorm"
 
@@ -26,32 +25,35 @@ type ShardPreloader interface {
 	PreloadShard(ctx context.Context, campaignID string, cardIDs []string) error
 }
 
-// Service claims pending campaign shards and publishes their card events to
-// the executor channel.
-type Service struct {
-	db                *gorm.DB
-	publisher         Publisher
-	preloader         ShardPreloader
-	logger            *zap.Logger
-	pollInterval      time.Duration
-	batchSize         int
-	maxShardBacklog   int
-	tracer            trace.Tracer
-	shardsClaimed     metric.Int64Counter
-	shardsPublished   metric.Int64Counter
-	publishDuration   metric.Float64Histogram
-	backpressureSkips metric.Int64Counter
-}
-
+// Publisher hands a card event to the executor. It blocks while the
+// executor's activate channel is full: that is the planner's backpressure.
 type Publisher interface {
 	Publish(ctx context.Context, message interface{}) error
 }
 
-type BatchPublisher interface {
-	PublishBatch(ctx context.Context, events []pipeline.CardEvent) error
+// Service feeds the cards of running campaigns to the executor. Each running
+// campaign with pending shards gets one dispatcher, which claims the
+// campaign's shards one at a time and publishes their cards, paced by the
+// campaign's throttle. A dispatcher holds at most one shard, so the planner
+// never reads more cards than it can hand on, and a big or slow campaign does
+// not hold up the others.
+type Service struct {
+	db           *gorm.DB
+	publisher    Publisher
+	preloader    ShardPreloader
+	throttle     *pipeline.Throttle
+	logger       *zap.Logger
+	pollInterval time.Duration
+
+	mu     sync.Mutex
+	active map[uuid.UUID]bool // campaigns with a running dispatcher
+	wg     sync.WaitGroup
+
+	shardsClaimed   metric.Int64Counter
+	shardsPublished metric.Int64Counter
 }
 
-func NewService(database *gorm.DB, publisher Publisher, preloader ShardPreloader, logger *zap.Logger) *Service {
+func NewService(database *gorm.DB, publisher Publisher, preloader ShardPreloader, throttle *pipeline.Throttle, logger *zap.Logger) *Service {
 	meter := otel.Meter("campaign-planner")
 	shardsClaimed, err := meter.Int64Counter("ota.planner.shards_claimed", metric.WithDescription("Planner shards claimed"))
 	if err != nil {
@@ -61,27 +63,16 @@ func NewService(database *gorm.DB, publisher Publisher, preloader ShardPreloader
 	if err != nil {
 		logger.Warn("create planner shards_published metric", zap.Error(err))
 	}
-	publishDuration, err := meter.Float64Histogram("ota.planner.publish_duration_ms", metric.WithDescription("Planner batch publish duration in milliseconds"))
-	if err != nil {
-		logger.Warn("create planner publish_duration metric", zap.Error(err))
-	}
-	backpressureSkips, err := meter.Int64Counter("ota.planner.backpressure_skips_total", metric.WithDescription("Publish cycles skipped due to shard backlog"))
-	if err != nil {
-		logger.Warn("create planner backpressure_skips metric", zap.Error(err))
-	}
 	return &Service{
-		db:                database,
-		publisher:         publisher,
-		preloader:         preloader,
-		logger:            logger,
-		pollInterval:      plannerPollInterval(),
-		batchSize:         plannerClaimBatchSize(),
-		maxShardBacklog:   plannerMaxShardBacklog(),
-		tracer:            otel.Tracer("campaign-planner"),
-		shardsClaimed:     shardsClaimed,
-		shardsPublished:   shardsPublished,
-		publishDuration:   publishDuration,
-		backpressureSkips: backpressureSkips,
+		db:              database,
+		publisher:       publisher,
+		preloader:       preloader,
+		throttle:        throttle,
+		logger:          logger,
+		pollInterval:    plannerPollInterval(),
+		active:          make(map[uuid.UUID]bool),
+		shardsClaimed:   shardsClaimed,
+		shardsPublished: shardsPublished,
 	}
 }
 
@@ -94,222 +85,174 @@ func plannerPollInterval() time.Duration {
 	return 500 * time.Millisecond
 }
 
-func plannerClaimBatchSize() int {
-	if v := os.Getenv("PLANNER_CLAIM_BATCH_SIZE"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n > 0 {
-			return n
-		}
-	}
-	return 5000
-}
-
-func plannerMaxShardBacklog() int {
-	if v := os.Getenv("PLANNER_MAX_SHARD_BACKLOG"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n > 0 {
-			return n
-		}
-	}
-	return 500
-}
-
+// Run starts dispatchers for running campaigns with pending shards until ctx
+// ends, then waits for them to stop.
 func (s *Service) Run(ctx context.Context) {
 	ticker := time.NewTicker(s.pollInterval)
 	defer ticker.Stop()
-
 	for {
+		s.startDispatchers(ctx)
 		select {
 		case <-ctx.Done():
+			s.wg.Wait()
 			return
 		case <-ticker.C:
-			s.publishBatch(ctx)
 		}
 	}
 }
 
-func (s *Service) publishBatch(ctx context.Context) {
-	started := time.Now()
-	ctx, span := s.tracer.Start(ctx, "planner.publish-batch")
-	defer func() {
-		if s.publishDuration != nil {
-			s.publishDuration.Record(ctx, float64(time.Since(started).Milliseconds()))
-		}
-		span.End()
-	}()
-
-	// Backlog pacing: skip publish cycle if too many shards are pending/publishing
-	// across running campaigns. This is a coarse signal — it does not reflect
-	// executor drain rate, just limits how fast the planner pumps events into
-	// the executor channel.
-	var backlog int64
-	s.db.WithContext(ctx).Model(&db.CampaignShard{}).
-		Joins("JOIN campaigns ON campaigns.id = campaign_shards.campaign_id").
-		Where("campaign_shards.status IN ?", []string{"pending", "publishing"}).
-		Where("campaigns.status = ?", "running").
-		Count(&backlog)
-	if backlog > int64(s.maxShardBacklog) {
-		s.logger.Debug("planner backlog above threshold, deferring publish",
-			zap.Int64("backlog", backlog),
-			zap.Int("max", s.maxShardBacklog),
-		)
-		if s.backpressureSkips != nil {
-			s.backpressureSkips.Add(ctx, 1)
-		}
-		span.SetStatus(codes.Ok, "backpressure")
-		return
-	}
-
-	var shards []db.CampaignShard
-	claimErr := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		return tx.Raw(`
-			UPDATE campaign_shards
-			SET status = 'publishing',
-			    claimed_at = now(),
-			    updated_at = now()
-			WHERE id IN (
-				SELECT id FROM campaign_shards
-				WHERE status = 'pending' AND claimed_at IS NULL
-				ORDER BY created_at ASC
-				LIMIT ?
-				FOR UPDATE SKIP LOCKED
-			)
-			RETURNING *
-		`, s.batchSize).Scan(&shards).Error
-	})
-	if claimErr != nil {
-		span.RecordError(claimErr)
-		span.SetStatus(codes.Error, claimErr.Error())
-		s.logger.Error("failed to claim campaign shards", zap.Error(claimErr))
-		return
-	}
-	if len(shards) == 0 {
-		span.SetStatus(codes.Ok, "no shards")
-		return
-	}
-	if s.shardsClaimed != nil {
-		s.shardsClaimed.Add(ctx, int64(len(shards)))
-	}
-
-	s.publishClaimedShards(ctx, shards)
-	span.SetStatus(codes.Ok, "")
+type runnableCampaign struct {
+	ID       uuid.UUID `gorm:"column:id"`
+	Throttle *int      `gorm:"column:throttle_sms_per_sec"`
 }
 
-func (s *Service) publishClaimedShards(ctx context.Context, shards []db.CampaignShard) {
-	if len(shards) == 0 {
+func (s *Service) startDispatchers(ctx context.Context) {
+	var campaigns []runnableCampaign
+	if err := s.db.WithContext(ctx).Raw(`
+		SELECT c.id, c.throttle_sms_per_sec FROM campaigns c
+		WHERE c.status = 'running'
+		  AND EXISTS (SELECT 1 FROM campaign_shards s WHERE s.campaign_id = c.id AND s.status = 'pending')`).
+		Scan(&campaigns).Error; err != nil {
+		if ctx.Err() == nil {
+			s.logger.Error("list campaigns with pending shards", zap.Error(err))
+		}
 		return
 	}
-
-	publishedIDs := make([]uuid.UUID, 0, len(shards))
-	pendingResetIDs := make([]uuid.UUID, 0)
-	for idx, shard := range shards {
-		var events []pipeline.CardEvent
-		if err := json.Unmarshal(shard.Items, &events); err != nil {
-			s.logger.Error("failed to unmarshal shard items",
-				zap.String("shard_id", shard.ID.String()),
-				zap.Error(err),
-			)
-			pendingResetIDs = append(pendingResetIDs, shard.ID)
-			break
-		}
-
-		// Batch-preload card keys, counters, and card states into process-local
-		// caches before publishing events. Non-fatal: executor falls back to
-		// per-card lookups on cache miss.
-		if s.preloader != nil && len(events) > 0 {
-			cardIDs := make([]string, 0, len(events))
-			for _, ev := range events {
-				cardIDs = append(cardIDs, ev.CardID)
-			}
-			if err := s.preloader.PreloadShard(ctx, events[0].CampaignID, cardIDs); err != nil {
-				s.logger.Warn("shard preload failed, proceeding without cache warming",
-					zap.String("shard_id", shard.ID.String()),
-					zap.Error(err),
-				)
-			}
-		}
-
-		if batchPublisher, ok := s.publisher.(BatchPublisher); ok {
-			if err := batchPublisher.PublishBatch(ctx, events); err != nil {
-				s.logger.Error("failed to publish shard batch",
-					zap.String("shard_id", shard.ID.String()),
-					zap.Int("shard_size", len(events)),
-					zap.Error(err),
-				)
-				pendingResetIDs = append(pendingResetIDs, shard.ID)
-				for _, remaining := range shards[idx+1:] {
-					pendingResetIDs = append(pendingResetIDs, remaining.ID)
-				}
-				break
-			}
-			publishedIDs = append(publishedIDs, shard.ID)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, c := range campaigns {
+		if s.active[c.ID] {
 			continue
 		}
+		perSec := 0
+		if c.Throttle != nil {
+			perSec = *c.Throttle
+		}
+		s.active[c.ID] = true
+		s.wg.Add(1)
+		go s.dispatch(ctx, c.ID, perSec)
+	}
+}
 
-		ok := true
-		publishedFromShard := 0
-		for _, event := range events {
-			if err := s.publisher.Publish(ctx, event); err != nil {
-				s.logger.Error("failed to publish shard event",
-					zap.String("shard_id", shard.ID.String()),
-					zap.String("event_id", event.EventID),
-					zap.String("card_id", event.CardID),
-					zap.Error(err),
-				)
-				if publishedFromShard == 0 {
-					pendingResetIDs = append(pendingResetIDs, shard.ID)
-				} else {
-					s.logger.Warn("leaving partially published shard for recovery at the next start",
-						zap.String("shard_id", shard.ID.String()),
-						zap.Int("published_events", publishedFromShard),
-						zap.Int("shard_size", len(events)),
-					)
-				}
-				ok = false
-				break
+// dispatch publishes the campaign's pending shards in order until none is
+// left, the campaign stops running, or ctx ends.
+func (s *Service) dispatch(ctx context.Context, campaignID uuid.UUID, perSec int) {
+	defer s.wg.Done()
+	defer func() {
+		s.mu.Lock()
+		delete(s.active, campaignID)
+		s.mu.Unlock()
+	}()
+	for ctx.Err() == nil {
+		shard, err := s.claimShard(ctx, campaignID)
+		if err != nil {
+			if ctx.Err() == nil {
+				s.logger.Error("claim campaign shard", zap.String("campaign_id", campaignID.String()), zap.Error(err))
 			}
-			publishedFromShard++
+			return
 		}
-		if !ok {
-			for _, remaining := range shards[idx+1:] {
-				pendingResetIDs = append(pendingResetIDs, remaining.ID)
-			}
-			break
+		if shard == nil {
+			return
 		}
-		publishedIDs = append(publishedIDs, shard.ID)
-	}
-
-	if len(pendingResetIDs) > 0 {
-		now := time.Now()
-		if err := s.db.WithContext(ctx).
-			Model(&db.CampaignShard{}).
-			Where("id IN ?", pendingResetIDs).
-			Updates(map[string]interface{}{
-				"status":     "pending",
-				"claimed_at": nil,
-				"updated_at": now,
-			}).Error; err != nil {
-			s.logger.Error("failed to reset unpublished campaign shards", zap.Error(err))
+		if s.shardsClaimed != nil {
+			s.shardsClaimed.Add(ctx, 1)
+		}
+		if !s.publishShard(ctx, shard, perSec) {
+			return
 		}
 	}
+}
 
-	if len(publishedIDs) == 0 {
-		return
+// claimShard takes the campaign's next pending shard while the campaign runs,
+// or returns nil.
+func (s *Service) claimShard(ctx context.Context, campaignID uuid.UUID) (*db.CampaignShard, error) {
+	var shards []db.CampaignShard
+	err := s.db.WithContext(ctx).Raw(`
+		UPDATE campaign_shards
+		SET status = 'publishing', claimed_at = now(), updated_at = now()
+		WHERE id = (
+			SELECT s.id FROM campaign_shards s
+			JOIN campaigns c ON c.id = s.campaign_id
+			WHERE s.campaign_id = ? AND s.status = 'pending' AND s.claimed_at IS NULL
+			  AND c.status = 'running'
+			ORDER BY s.sequence
+			LIMIT 1
+			FOR UPDATE OF s SKIP LOCKED
+		)
+		RETURNING *`, campaignID).Scan(&shards).Error
+	if err != nil || len(shards) == 0 {
+		return nil, err
+	}
+	return &shards[0], nil
+}
+
+// publishShard hands the shard's cards to the executor, perSec at most per
+// second when the campaign is throttled, and marks the shard. It returns
+// false when the dispatcher should stop.
+func (s *Service) publishShard(ctx context.Context, shard *db.CampaignShard, perSec int) bool {
+	log := s.logger.With(zap.String("shard_id", shard.ID.String()), zap.String("campaign_id", shard.CampaignID.String()))
+	var events []pipeline.CardEvent
+	if err := json.Unmarshal(shard.Items, &events); err != nil {
+		// A shard that cannot be read would fail the same way again: set it
+		// aside. Its cards stay pending, and recovery plans them at the next
+		// start.
+		log.Error("unreadable shard items, shard skipped", zap.Error(err))
+		s.markShard(shard.ID, "published")
+		return true
 	}
 
-	now := time.Now()
-	if err := s.db.WithContext(ctx).
-		Model(&db.CampaignShard{}).
-		Where("id IN ?", publishedIDs).
-		Updates(map[string]interface{}{
-			"status":       "published",
-			"published_at": now,
-			"updated_at":   now,
-		}).Error; err != nil {
-		s.logger.Error("failed to mark campaign shards published", zap.Error(err))
-		return
+	// Batch-preload card keys, counters, and card states into process-local
+	// caches. Non-fatal: the executor falls back to per-card lookups.
+	if s.preloader != nil && len(events) > 0 {
+		cardIDs := make([]string, 0, len(events))
+		for _, ev := range events {
+			cardIDs = append(cardIDs, ev.CardID)
+		}
+		if err := s.preloader.PreloadShard(ctx, shard.CampaignID.String(), cardIDs); err != nil {
+			log.Warn("shard preload failed, proceeding without cache warming", zap.Error(err))
+		}
 	}
 
-	s.logger.Debug("published campaign shard batch", zap.Int("count", len(publishedIDs)))
+	campaignID := shard.CampaignID.String()
+	for i, event := range events {
+		err := s.throttle.Wait(ctx, campaignID, perSec)
+		if err == nil {
+			err = s.publisher.Publish(ctx, event)
+		}
+		if err == nil {
+			continue
+		}
+		// Only shutdown stops a publish. A shard none of whose cards went
+		// out is claimed again; a partly published one is rebuilt from the
+		// card states by recovery at the next start.
+		if i == 0 {
+			s.markShard(shard.ID, "pending")
+		} else {
+			log.Warn("leaving partially published shard for recovery at the next start",
+				zap.Int("published_events", i), zap.Int("shard_size", len(events)), zap.Error(err))
+		}
+		return false
+	}
+	s.markShard(shard.ID, "published")
 	if s.shardsPublished != nil {
-		s.shardsPublished.Add(ctx, int64(len(publishedIDs)))
+		s.shardsPublished.Add(ctx, 1)
+	}
+	return true
+}
+
+// markShard sets the shard's status; it runs also during shutdown.
+func (s *Service) markShard(id uuid.UUID, status string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	now := time.Now()
+	updates := map[string]interface{}{"status": status, "updated_at": now}
+	switch status {
+	case "published":
+		updates["published_at"] = now
+	case "pending":
+		updates["claimed_at"] = nil
+	}
+	if err := s.db.WithContext(ctx).Model(&db.CampaignShard{}).Where("id = ?", id).Updates(updates).Error; err != nil {
+		s.logger.Error("update campaign shard", zap.String("shard_id", id.String()), zap.String("status", status), zap.Error(err))
 	}
 }

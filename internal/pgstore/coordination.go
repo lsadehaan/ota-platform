@@ -9,7 +9,6 @@ import (
 	"sync"
 	"time"
 
-	"golang.org/x/time/rate"
 	"gorm.io/gorm"
 
 	"ota-platform/internal/db"
@@ -33,10 +32,6 @@ type CoordinationStore struct {
 	cardStates sync.Map // campaignID + "/" + cardID -> *execstate.CardState
 	evictAt    sync.Map // key -> time.Time: final states leave the cache after finalStateTTL
 	janitor    sync.Once
-
-	// Throttle: in-process rate limiters per campaign
-	throttleMu sync.Mutex
-	throttles  map[string]*rate.Limiter
 }
 
 type statusEntry struct {
@@ -48,23 +43,7 @@ const statusCacheTTL = 30 * time.Second
 
 // NewCoordinationStore creates a new executor CoordinationStore.
 func NewCoordinationStore(database *gorm.DB) *CoordinationStore {
-	return &CoordinationStore{
-		db:        database,
-		throttles: make(map[string]*rate.Limiter),
-	}
-}
-
-// AcquireThrottle checks the in-process token bucket for the given campaign.
-// A new limiter is created on first access.
-func (s *CoordinationStore) AcquireThrottle(_ context.Context, campaignID string, ratePerSec int) (bool, error) {
-	s.throttleMu.Lock()
-	lim, ok := s.throttles[campaignID]
-	if !ok || int(lim.Limit()) != ratePerSec {
-		lim = rate.NewLimiter(rate.Limit(ratePerSec), ratePerSec)
-		s.throttles[campaignID] = lim
-	}
-	s.throttleMu.Unlock()
-	return lim.Allow(), nil
+	return &CoordinationStore{db: database}
 }
 
 // GetCachedProfile retrieves a profile from the process-local cache.

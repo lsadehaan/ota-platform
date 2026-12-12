@@ -3,116 +3,210 @@ package planner
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"go.uber.org/zap"
-	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
 
-	"ota-platform/internal/db"
 	"ota-platform/internal/pipeline"
+	"ota-platform/internal/testdb"
 )
 
-type plannerTestPublisher struct {
+func TestMain(m *testing.M) { os.Exit(testdb.Main(m)) }
+
+type recordingPublisher struct {
+	mu     sync.Mutex
 	events []pipeline.CardEvent
+	at     []time.Time
 }
 
-func (p *plannerTestPublisher) Publish(_ context.Context, message interface{}) error {
-	event, ok := message.(pipeline.CardEvent)
-	if !ok {
-		return nil
-	}
-	p.events = append(p.events, event)
+func (p *recordingPublisher) Publish(_ context.Context, message interface{}) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.events = append(p.events, message.(pipeline.CardEvent))
+	p.at = append(p.at, time.Now())
 	return nil
 }
 
-func TestPublishClaimedShardsPublishesAndMarksShardPublished(t *testing.T) {
-	database, err := gorm.Open(sqlite.Open("file::memory:?cache=shared"), &gorm.Config{
-		Logger: logger.Default.LogMode(logger.Silent),
+// count is the number of events of the campaign published so far.
+func (p *recordingPublisher) count(campaignID uuid.UUID) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	n := 0
+	for _, ev := range p.events {
+		if ev.CampaignID == campaignID.String() {
+			n++
+		}
+	}
+	return n
+}
+
+// campaign creates a campaign with shards of cardsPerShard cards each.
+func campaign(t *testing.T, database *gorm.DB, status string, throttle *int, shards, cardsPerShard int) uuid.UUID {
+	t.Helper()
+	id := uuid.New()
+	if err := database.Exec(`INSERT INTO campaigns (id, name, status, throttle_sms_per_sec) VALUES (?, 'planner-test', ?, ?)`,
+		id, status, throttle).Error; err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		database.Exec(`DELETE FROM campaign_shards WHERE campaign_id = ?`, id)
+		database.Exec(`DELETE FROM campaigns WHERE id = ?`, id)
 	})
-	if err != nil {
-		t.Fatalf("open sqlite: %v", err)
+	for seq := 1; seq <= shards; seq++ {
+		events := make([]pipeline.CardEvent, cardsPerShard)
+		for i := range events {
+			events[i] = pipeline.CardEvent{Type: "card.activate", EventID: uuid.NewString(), CardID: uuid.NewString(), CampaignID: id.String(), Step: 1}
+		}
+		items, _ := json.Marshal(events)
+		if err := database.Exec(`INSERT INTO campaign_shards (id, campaign_id, sequence, status, item_count, items) VALUES (?, ?, ?, 'pending', ?, ?)`,
+			uuid.New(), id, seq, cardsPerShard, items).Error; err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := database.Exec(`
-		CREATE TABLE campaigns (
-			id TEXT PRIMARY KEY,
-			name TEXT NOT NULL,
-			status TEXT NOT NULL,
-			campaign_type TEXT NOT NULL,
-			max_retries INTEGER NOT NULL
-		)
-	`).Error; err != nil {
-		t.Fatalf("create campaigns table: %v", err)
-	}
-	if err := database.Exec(`
-		CREATE TABLE campaign_shards (
-			id TEXT PRIMARY KEY,
-			campaign_id TEXT NOT NULL,
-			sequence INTEGER NOT NULL,
-			status TEXT NOT NULL,
-			item_count INTEGER NOT NULL,
-			items BLOB NOT NULL,
-			claimed_at DATETIME,
-			published_at DATETIME,
-			created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-			updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
-		)
-	`).Error; err != nil {
-		t.Fatalf("create campaign_shards table: %v", err)
-	}
+	return id
+}
 
-	campaignID := uuid.New()
-	if err := database.Exec(
-		`INSERT INTO campaigns (id, name, status, campaign_type, max_retries) VALUES (?, ?, ?, ?, ?)`,
-		campaignID.String(), "c1", "running", "script", 3,
-	).Error; err != nil {
-		t.Fatalf("create campaign: %v", err)
+func startPlanner(t *testing.T, database *gorm.DB) (*recordingPublisher, context.CancelFunc) {
+	t.Helper()
+	t.Setenv("PLANNER_POLL_INTERVAL_MS", "20")
+	pub := &recordingPublisher{}
+	svc := NewService(database, pub, nil, pipeline.NewThrottle(), zap.NewNop())
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		svc.Run(ctx)
+		close(done)
+	}()
+	stop := func() {
+		cancel()
+		<-done
 	}
+	t.Cleanup(stop)
+	return pub, stop
+}
 
-	items, err := json.Marshal([]pipeline.CardEvent{
-		{Type: "card.activate", EventID: uuid.New().String(), CardID: uuid.New().String(), CampaignID: campaignID.String(), Step: 1},
-		{Type: "card.activate", EventID: uuid.New().String(), CardID: uuid.New().String(), CampaignID: campaignID.String(), Step: 1},
-	})
-	if err != nil {
-		t.Fatalf("marshal items: %v", err)
+func waitFor(t *testing.T, d time.Duration, cond func() bool) bool {
+	t.Helper()
+	deadline := time.Now().Add(d)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return true
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
+	return cond()
+}
 
-	shardID := uuid.New()
-	if err := database.Exec(
-		`INSERT INTO campaign_shards (id, campaign_id, sequence, status, item_count, items) VALUES (?, ?, ?, ?, ?, ?)`,
-		shardID.String(), campaignID.String(), 1, "pending", 2, items,
-	).Error; err != nil {
-		t.Fatalf("create shard: %v", err)
+func shardStatuses(t *testing.T, database *gorm.DB, campaignID uuid.UUID) map[string]int {
+	t.Helper()
+	var rows []struct {
+		Status string
+		N      int
 	}
+	if err := database.Raw(`SELECT status, count(*) AS n FROM campaign_shards WHERE campaign_id = ? GROUP BY status`, campaignID).
+		Scan(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]int{}
+	for _, r := range rows {
+		out[r.Status] = r.N
+	}
+	return out
+}
 
-	pub := &plannerTestPublisher{}
-	svc := NewService(database, pub, nil, zap.NewNop())
-	svc.publishClaimedShards(context.Background(), []db.CampaignShard{{
-		ID:         shardID,
-		CampaignID: campaignID,
-		Sequence:   1,
-		Status:     "publishing",
-		ItemCount:  2,
-		Items:      items,
-	}})
+// A campaign with more shards than the planner may hold at once is published
+// in full. Before, more than 500 pending shards stopped the planner for good.
+func TestBigCampaignIsPublished(t *testing.T) {
+	database := testdb.DB(t)
+	const shards = 600
+	camp := campaign(t, database, "running", nil, shards, 2)
+	pub, _ := startPlanner(t, database)
+	if !waitFor(t, 20*time.Second, func() bool { return pub.count(camp) == shards*2 }) {
+		t.Fatalf("published %d of %d cards", pub.count(camp), shards*2)
+	}
+	if !waitFor(t, 2*time.Second, func() bool { return shardStatuses(t, database, camp)["published"] == shards }) {
+		t.Fatalf("shard statuses %v", shardStatuses(t, database, camp))
+	}
+}
 
-	if len(pub.events) != 2 {
-		t.Fatalf("expected 2 published events, got %d", len(pub.events))
-	}
+// A throttled campaign is published at its rate, and it does not hold up an
+// unthrottled one.
+func TestThrottledCampaignIsPaced(t *testing.T) {
+	database := testdb.DB(t)
+	perSec := 20
+	slow := campaign(t, database, "running", &perSec, 1, 30)
+	fast := campaign(t, database, "running", nil, 5, 100)
+	started := time.Now()
+	pub, _ := startPlanner(t, database)
 
-	var updated struct {
-		Status      string
-		PublishedAt *string
+	if !waitFor(t, 5*time.Second, func() bool { return pub.count(fast) == 500 }) {
+		t.Fatalf("unthrottled campaign: %d of 500 cards", pub.count(fast))
 	}
-	if err := database.Raw(`SELECT status, published_at FROM campaign_shards WHERE id = ?`, shardID.String()).Scan(&updated).Error; err != nil {
-		t.Fatalf("reload shard: %v", err)
+	if n := pub.count(slow); n == 30 {
+		t.Fatal("the throttled campaign was not paced")
 	}
-	if updated.Status != "published" {
-		t.Fatalf("expected shard status published, got %s", updated.Status)
+	if !waitFor(t, 5*time.Second, func() bool { return pub.count(slow) == 30 }) {
+		t.Fatalf("throttled campaign: %d of 30 cards", pub.count(slow))
 	}
-	if updated.PublishedAt == nil {
-		t.Fatal("expected published_at to be set")
+	// 30 cards at 20/s with a burst of 2: at least 1.4 s.
+	if took := time.Since(started); took < 1300*time.Millisecond {
+		t.Fatalf("30 cards at 20/s took %v", took)
 	}
+}
+
+// The shards of a paused campaign stay pending; they are published when it
+// runs again.
+func TestPausedCampaignIsNotPublished(t *testing.T) {
+	database := testdb.DB(t)
+	camp := campaign(t, database, "paused", nil, 3, 5)
+	pub, _ := startPlanner(t, database)
+	time.Sleep(300 * time.Millisecond)
+	if n := pub.count(camp); n != 0 {
+		t.Fatalf("published %d cards of a paused campaign", n)
+	}
+	if err := database.Exec(`UPDATE campaigns SET status = 'running' WHERE id = ?`, camp).Error; err != nil {
+		t.Fatal(err)
+	}
+	if !waitFor(t, 5*time.Second, func() bool { return pub.count(camp) == 15 }) {
+		t.Fatalf("published %d of 15 cards after resume", pub.count(camp))
+	}
+}
+
+// At shutdown a dispatcher blocked on a full executor channel stops, and the
+// shard none of whose cards went out is claimed again later.
+func TestShutdownReturnsUnpublishedShard(t *testing.T) {
+	database := testdb.DB(t)
+	camp := campaign(t, database, "running", nil, 1, 3)
+	blocked := blockingPublisher{}
+	svc := NewService(database, blocked, nil, pipeline.NewThrottle(), zap.NewNop())
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		svc.Run(ctx)
+		close(done)
+	}()
+	if !waitFor(t, 5*time.Second, func() bool { return shardStatuses(t, database, camp)["publishing"] == 1 }) {
+		t.Fatalf("shard not claimed: %v", shardStatuses(t, database, camp))
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("planner did not stop")
+	}
+	if st := shardStatuses(t, database, camp); st["pending"] != 1 {
+		t.Fatalf("shard statuses after shutdown %v, want it pending", st)
+	}
+}
+
+type blockingPublisher struct{}
+
+func (blockingPublisher) Publish(ctx context.Context, _ interface{}) error {
+	<-ctx.Done()
+	return ctx.Err()
 }
