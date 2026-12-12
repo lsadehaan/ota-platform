@@ -68,7 +68,7 @@ the label `stage="ota_engine"`; the collector adds `instance` from
 | `pipeline_stage_rate_limit_per_second` | sum of `throttle_sms_per_sec` of the running campaigns; 0 if none runs or one runs without a throttle |
 | `pipeline_stage_queue_depth` | SMS built and waiting for the SMPP client |
 | `pipeline_stage_messages_total{outcome}` | `forwarded` when the SMSC took an SMS, then one result for it: `delivered` (receipt, or the card answered), `unknown_subscriber` and `absent_subscriber` (MAP error 1, or 5, 6 and 27, in the receipt's `network_error_code`), `no_por` (the card's expected answer did not come in time), `rejected` (the SMSC refused the submit for good) or `failed` |
-| `pipeline_stage_backpressure_received_total` | submits the SMSC refused with `ESME_RTHROTTLED` or `ESME_RMSGQFUL` |
+| `pipeline_stage_backpressure_received_total` | submits the SMSC refused with `ESME_RTHROTTLED` or `ESME_RMSGQFUL`; no outcome, the card is sent again, or counts as `failed` when it has no attempts left |
 
 ## Stop
 

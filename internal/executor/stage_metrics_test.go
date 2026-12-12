@@ -40,6 +40,11 @@ func TestStageOutcomes(t *testing.T) {
 			func(h *harness) { h.receipt("UNKNOWN") }, map[stagemetrics.Outcome]int64{stagemetrics.Failed: 1}},
 		// the transport counted the failed submit
 		{"failed submit", nil, func(h *harness) { h.receipt(pipeline.DLRFailedSubmit) }, nil},
+		// back-pressure has no outcome until the card is not sent again
+		{"back-pressure and no attempts left", nil, func(h *harness) {
+			h.handle(pipeline.CardEvent{Type: "card.dlr_received", CampaignID: "camp", CardID: "card1",
+				MsgID: h.state("camp", "card1").LastMsgID, DLRStatus: pipeline.DLRFailedSubmit, Backpressure: true})
+		}, map[stagemetrics.Outcome]int64{stagemetrics.Failed: 1}},
 		{"undecodable answer", nil, func(h *harness) { h.mo("0271000005") },
 			map[stagemetrics.Outcome]int64{stagemetrics.Delivered: 1}},
 	} {

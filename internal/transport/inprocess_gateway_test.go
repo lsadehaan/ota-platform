@@ -198,8 +198,14 @@ func TestStageOutcomesOfSubmits(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			rec, read := stagemetricstest.New(t)
-			sendWith(t, rec, c.parts, &fakeSMSC{answers: c.answers})
+			events := sendWith(t, rec, c.parts, &fakeSMSC{answers: c.answers})
 			got := read()
+			// the worker counts failed if a back-pressured card is not sent again
+			for _, e := range events {
+				if e.DLRStatus != "DELIVRD" && e.Backpressure != (c.backpressure == 1) {
+					t.Errorf("event %s: Backpressure %v, want %v", e.DLRStatus, e.Backpressure, c.backpressure == 1)
+				}
+			}
 			for _, o := range stagemetrics.Outcomes {
 				want := int64(0)
 				if o == c.outcome {

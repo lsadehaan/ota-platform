@@ -415,6 +415,7 @@ func (g *InProcessGateway) handleSubmitFailure(ctx context.Context, msg *pipelin
 		ErrorCode:  submitErr.Error(),
 		Timestamp:  time.Now(),
 	}
+	_, event.Backpressure = submitOutcome(cause)
 	select {
 	case g.bus.DLRCh <- event:
 	case <-ctx.Done():
