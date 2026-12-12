@@ -441,7 +441,8 @@ func TestCampaignLifecycle(t *testing.T) {
 	if got := e.must(200, "POST", path+"/resume", nil).data()["status"]; got != "running" {
 		t.Fatalf("resume: %v", got)
 	}
-	if n := e.count("SELECT coalesce(sum(item_count), 0) FROM campaign_shards WHERE campaign_id = ?", id); n != 5 {
+	// The start shard was not claimed yet: resume replaces it.
+	if n := e.count("SELECT coalesce(sum(item_count), 0) FROM campaign_shards WHERE campaign_id = ?", id); n != 2 {
 		t.Fatalf("shard items after resume: %d", n)
 	}
 	aborted := e.must(200, "POST", path+"/abort", nil).data()

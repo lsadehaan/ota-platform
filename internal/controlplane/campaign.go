@@ -9,8 +9,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"go.opentelemetry.io/otel"
-	"go.opentelemetry.io/otel/metric"
 	"go.uber.org/zap"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -45,22 +43,16 @@ func campaignShardSize() int {
 // retry and scheduled starts. Card-level work is done by the planner and
 // executor from the shards it writes; completion is set by the engine.
 type CampaignService struct {
-	db                  *gorm.DB
-	coord               CoordinationStore
-	query               QueryStore
-	wsHub               *WSHub
-	logger              *zap.Logger
-	startRejectOverload metric.Int64Counter
+	db     *gorm.DB
+	coord  CoordinationStore
+	query  QueryStore
+	wsHub  *WSHub
+	logger *zap.Logger
 }
 
 // NewCampaignService creates a new CampaignService.
 func NewCampaignService(database *gorm.DB, coord CoordinationStore, queryStore QueryStore, wsHub *WSHub, logger *zap.Logger) *CampaignService {
-	counter, err := otel.Meter("controlplane").Int64Counter("ota.controlplane.campaign_start_rejected_overload_total",
-		metric.WithDescription("Campaign starts rejected due to shard backlog overload"))
-	if err != nil {
-		logger.Warn("create campaign_start_rejected_overload metric", zap.Error(err))
-	}
-	return &CampaignService{db: database, coord: coord, query: queryStore, wsHub: wsHub, logger: logger, startRejectOverload: counter}
+	return &CampaignService{db: database, coord: coord, query: queryStore, wsHub: wsHub, logger: logger}
 }
 
 // lockCampaign loads the campaign row FOR UPDATE.
@@ -154,18 +146,6 @@ func createShards(ctx context.Context, tx *gorm.DB, campaignID uuid.UUID, events
 // StartCampaign moves a draft or scheduled campaign to running: it writes the
 // first card states and the planner shards in one transaction.
 func (cs *CampaignService) StartCampaign(ctx context.Context, id uuid.UUID) error {
-	var backlog int64
-	if err := cs.db.WithContext(ctx).Model(&db.CampaignShard{}).
-		Where("status IN ?", []string{"pending", "publishing"}).Count(&backlog).Error; err != nil {
-		return err
-	}
-	if maxBacklog := int64(config.GetEnvInt("CAMPAIGN_START_MAX_SHARD_BACKLOG", 1000)); backlog > maxBacklog {
-		if cs.startRejectOverload != nil {
-			cs.startRejectOverload.Add(ctx, 1)
-		}
-		return errConflict("The engine is busy (%d shards waiting). Try again in a moment.", backlog)
-	}
-
 	now := time.Now()
 	var cmds []db.CampaignCommand
 	var cards int
@@ -259,8 +239,13 @@ func (cs *CampaignService) ResumeCampaign(ctx context.Context, id uuid.UUID) err
 	return nil
 }
 
-// activateWaiting makes shards for the cards in pending or queued.
+// activateWaiting makes shards for the cards in pending or queued. They
+// replace the campaign's shards not yet claimed, whose cards they include.
 func (cs *CampaignService) activateWaiting(ctx context.Context, tx *gorm.DB, id uuid.UUID, cmds []db.CampaignCommand, now time.Time) error {
+	if err := tx.WithContext(ctx).Where("campaign_id = ? AND status = ?", id, "pending").
+		Delete(&db.CampaignShard{}).Error; err != nil {
+		return fmt.Errorf("drop unclaimed shards: %w", err)
+	}
 	states, err := cs.query.ListCardStates(ctx, tx, id, statusesToActivate)
 	if err != nil {
 		return err

@@ -5,7 +5,7 @@ import (
 	"fmt"
 )
 
-// PlannerPublisher satisfies planner.Publisher and planner.BatchPublisher.
+// PlannerPublisher satisfies planner.Publisher.
 type PlannerPublisher struct {
 	ch chan<- CardEvent
 }
@@ -25,15 +25,4 @@ func (p *PlannerPublisher) Publish(ctx context.Context, message interface{}) err
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-}
-
-func (p *PlannerPublisher) PublishBatch(ctx context.Context, events []CardEvent) error {
-	for _, msg := range events {
-		select {
-		case p.ch <- msg:
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
-	return nil
 }

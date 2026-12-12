@@ -10,7 +10,10 @@ import (
 )
 
 type Bus struct {
+	// ActivateCh carries the planner's cards; FollowUps the events the
+	// engine raises itself. The activate workers serve FollowUps first.
 	ActivateCh   chan CardEvent
+	FollowUps    *EventQueue
 	SendSMSCh    chan SendSMSMessage
 	DLRCh        chan CardEvent
 	MOCh         chan CardEvent
@@ -28,6 +31,7 @@ func NewBus() *Bus {
 	cardStateBuf := envInt("ENGINE_CARD_STATE_BUFFER", 50000)
 	return &Bus{
 		ActivateCh:   make(chan CardEvent, bufSize),
+		FollowUps:    NewEventQueue(),
 		SendSMSCh:    make(chan SendSMSMessage, bufSize),
 		DLRCh:        make(chan CardEvent, bufSize),
 		MOCh:         make(chan CardEvent, bufSize),
@@ -62,6 +66,11 @@ func (b *Bus) RegisterMetrics() {
 			o.Observe(int64(len(b.ActivateCh)))
 			return nil
 		})
+	mustGauge("ota.bus.follow_ups_depth", "Events the engine raised itself, due or not",
+		func(_ context.Context, o metric.Int64Observer) error {
+			o.Observe(int64(b.FollowUps.Len()))
+			return nil
+		})
 	mustGauge("ota.bus.send_sms_ch_depth", "Depth of SendSMSCh channel",
 		func(_ context.Context, o metric.Int64Observer) error {
 			o.Observe(int64(len(b.SendSMSCh)))
@@ -93,6 +102,7 @@ func (b *Bus) RegisterMetrics() {
 func (b *Bus) ChannelDepths() map[string]int {
 	return map[string]int{
 		"activate":    len(b.ActivateCh),
+		"follow_ups":  b.FollowUps.Len(),
 		"send_sms":    len(b.SendSMSCh),
 		"dlr":         len(b.DLRCh),
 		"mo":          len(b.MOCh),

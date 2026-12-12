@@ -40,7 +40,6 @@ func (f *fakeCoord) SetCampaignStatus(_ context.Context, id, s string) error {
 	f.status[id] = s
 	return nil
 }
-func (f *fakeCoord) AcquireThrottle(context.Context, string, int) (bool, error) { return true, nil }
 func (f *fakeCoord) SetCardState(_ context.Context, campaignID, cardID string, st *execstate.CardState) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -125,6 +124,7 @@ func (fakeKeys) GetKeys(_ context.Context, cardID string) (*keystore.CardKeyMate
 type captured struct {
 	mu   sync.Mutex
 	msgs []interface{}
+	due  []time.Time // Push: when each queued event is due
 }
 
 func (c *captured) Publish(_ context.Context, m interface{}) error {
@@ -134,11 +134,27 @@ func (c *captured) Publish(_ context.Context, m interface{}) error {
 	return nil
 }
 func (c *captured) Close() error { return nil }
+
+// Push records a queued event (the engine's event queue).
+func (c *captured) Push(ev pipeline.CardEvent, at time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.msgs = append(c.msgs, ev)
+	c.due = append(c.due, at)
+}
+
+func (c *captured) dueTimes() []time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	d := c.due
+	c.due = nil
+	return d
+}
 func (c *captured) take() []interface{} {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	m := c.msgs
-	c.msgs = nil
+	c.msgs, c.due = nil, nil
 	return m
 }
 
@@ -204,7 +220,7 @@ func newHarness(t *testing.T, maxAttempts int, campaigns ...string) *harness {
 	}
 	h := &harness{t: t, coord: coord, sms: &captured{}, logs: &captured{}, events: &captured{}, states: &stateLog{}, timeout: 90 * time.Second}
 	h.leases = &fakeLeases{holder: map[string]string{}, order: campaigns, coord: coord}
-	h.w = NewCardWorker(nil, coord, h.leases, h.timeout, fakeKeys{}, nil, h.sms, h.logs, h.events, h.states,
+	h.w = NewCardWorker(nil, coord, h.leases, h.timeout, fakeKeys{}, nil, h.sms, h.logs, h.events, pipeline.NewThrottle(), h.states,
 		&fakeCounters{n: map[string]int64{}}, nil, zaptest.NewLogger(t))
 	return h
 }

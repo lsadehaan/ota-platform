@@ -89,27 +89,3 @@ func (p *LogProducer) RegisterDropMetric() {
 }
 
 func (p *LogProducer) Close() error { return nil }
-
-// EventProducer sends CardEvent to a channel (for DLR/MO events back to executor).
-type EventProducer struct {
-	ch chan<- CardEvent
-}
-
-func NewEventProducer(ch chan<- CardEvent) *EventProducer {
-	return &EventProducer{ch: ch}
-}
-
-func (p *EventProducer) Publish(ctx context.Context, message interface{}) error {
-	msg, ok := message.(CardEvent)
-	if !ok {
-		return fmt.Errorf("EventProducer: expected CardEvent, got %T", message)
-	}
-	select {
-	case p.ch <- msg:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-}
-
-func (p *EventProducer) Close() error { return nil }

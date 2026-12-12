@@ -15,7 +15,6 @@ import (
 type CoordinationStore interface {
 	GetCampaignStatus(ctx context.Context, campaignID string) (string, error)
 	SetCampaignStatus(ctx context.Context, campaignID, status string) error
-	AcquireThrottle(ctx context.Context, campaignID string, ratePerSec int) (bool, error)
 	// Card state is per (campaign, card).
 	SetCardState(ctx context.Context, campaignID, cardID string, state *execstate.CardState) error
 	GetCardState(ctx context.Context, campaignID, cardID string) (*execstate.CardState, error)
@@ -48,6 +47,13 @@ type WSHub interface {
 	BroadcastToCampaign(campaignID string, event *WSEvent)
 }
 
+// EventQueue takes the card events the engine raises itself (resends, next
+// steps, timeouts, queued cards whose turn came), each due at a time. Push
+// never blocks.
+type EventQueue interface {
+	Push(ev pipeline.CardEvent, at time.Time)
+}
+
 type Producer interface {
 	Publish(ctx context.Context, message interface{}) error
 	Close() error
@@ -62,8 +68,8 @@ type CardStateWriter interface {
 type Service = CardWorker
 
 // NewService constructs the executor service.
-func NewService(database *gorm.DB, store CoordinationStore, leases LeaseStore, responseTimeout time.Duration, ks keystore.KeyStore, cp keystore.CryptoProvider, smsProducer, logProducer, eventProducer Producer, cardState CardStateWriter, counterStore CounterStore, wsHub WSHub, logger *zap.Logger) *Service {
-	return NewCardWorker(database, store, leases, responseTimeout, ks, cp, smsProducer, logProducer, eventProducer, cardState, counterStore, wsHub, logger)
+func NewService(database *gorm.DB, store CoordinationStore, leases LeaseStore, responseTimeout time.Duration, ks keystore.KeyStore, cp keystore.CryptoProvider, smsProducer, logProducer Producer, events EventQueue, throttle *pipeline.Throttle, cardState CardStateWriter, counterStore CounterStore, wsHub WSHub, logger *zap.Logger) *Service {
+	return NewCardWorker(database, store, leases, responseTimeout, ks, cp, smsProducer, logProducer, events, throttle, cardState, counterStore, wsHub, logger)
 }
 
 // LeaseStore serialises campaigns per card: a card exchanges with one
