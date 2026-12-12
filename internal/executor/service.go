@@ -6,26 +6,25 @@ import (
 	"gorm.io/gorm"
 	"time"
 
+	"ota-platform/internal/execstate"
 	"ota-platform/internal/keystore"
 	"ota-platform/internal/pipeline"
-	redispkg "ota-platform/internal/redis"
 )
 
 // CoordinationStore captures the coordination operations the executor depends on.
 type CoordinationStore interface {
-	CheckAndSetDedupe(ctx context.Context, eventID string) (bool, error)
 	GetCampaignStatus(ctx context.Context, campaignID string) (string, error)
 	SetCampaignStatus(ctx context.Context, campaignID, status string) error
 	AcquireThrottle(ctx context.Context, campaignID string, ratePerSec int) (bool, error)
 	// Card state is per (campaign, card).
-	SetCardState(ctx context.Context, campaignID, cardID string, state *redispkg.CardState) error
-	GetCardState(ctx context.Context, campaignID, cardID string) (*redispkg.CardState, error)
+	SetCardState(ctx context.Context, campaignID, cardID string, state *execstate.CardState) error
+	GetCardState(ctx context.Context, campaignID, cardID string) (*execstate.CardState, error)
 	GetCachedProfile(ctx context.Context, profileID string, out interface{}) error
 	CacheProfile(ctx context.Context, profileID string, profile interface{}) error
-	GetCachedCampaignParams(ctx context.Context, campaignID string) (*redispkg.CampaignParams, error)
-	CacheCampaignParams(ctx context.Context, campaignID string, params *redispkg.CampaignParams) error
-	GetCampaignCommands(ctx context.Context, campaignID string) ([]redispkg.CampaignCommandCache, error)
-	CacheCampaignCommands(ctx context.Context, campaignID string, cmds []redispkg.CampaignCommandCache) error
+	GetCachedCampaignParams(ctx context.Context, campaignID string) (*execstate.CampaignParams, error)
+	CacheCampaignParams(ctx context.Context, campaignID string, params *execstate.CampaignParams) error
+	GetCampaignCommands(ctx context.Context, campaignID string) ([]execstate.CampaignCommandCache, error)
+	CacheCampaignCommands(ctx context.Context, campaignID string, cmds []execstate.CampaignCommandCache) error
 	EvictCardState(campaignID, cardID string)
 }
 
@@ -50,13 +49,13 @@ type WSHub interface {
 }
 
 type Producer interface {
-	Publish(ctx context.Context, key string, message interface{}) (*pipeline.PublishFuture, error)
+	Publish(ctx context.Context, message interface{}) error
 	Close() error
 }
 
-// CardStateWriter writes card state changes directly to ScyllaDB.
+// CardStateWriter queues card state changes for the batched Postgres writer.
 type CardStateWriter interface {
-	WriteCardState(ctx context.Context, ev pipeline.CardStateChange) (*pipeline.PublishFuture, error)
+	WriteCardState(ctx context.Context, ev pipeline.CardStateChange) error
 }
 
 // Service is the executor service type.

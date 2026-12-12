@@ -14,25 +14,21 @@ func NewPlannerPublisher(ch chan<- CardEvent) *PlannerPublisher {
 	return &PlannerPublisher{ch: ch}
 }
 
-func (p *PlannerPublisher) Publish(ctx context.Context, key string, message interface{}) (*PublishFuture, error) {
+func (p *PlannerPublisher) Publish(ctx context.Context, message interface{}) error {
 	msg, ok := message.(CardEvent)
 	if !ok {
-		return nil, fmt.Errorf("PlannerPublisher: expected CardEvent, got %T", message)
+		return fmt.Errorf("PlannerPublisher: expected CardEvent, got %T", message)
 	}
 	select {
 	case p.ch <- msg:
-		return ResolvedFuture(nil), nil
+		return nil
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return ctx.Err()
 	}
 }
 
-func (p *PlannerPublisher) PublishBatch(ctx context.Context, items []BatchItem) error {
-	for _, item := range items {
-		msg, ok := item.Value.(CardEvent)
-		if !ok {
-			return fmt.Errorf("PlannerPublisher.PublishBatch: expected CardEvent, got %T", item.Value)
-		}
+func (p *PlannerPublisher) PublishBatch(ctx context.Context, events []CardEvent) error {
+	for _, msg := range events {
 		select {
 		case p.ch <- msg:
 		case <-ctx.Done():

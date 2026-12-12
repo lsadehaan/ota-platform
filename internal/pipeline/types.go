@@ -1,41 +1,6 @@
 package pipeline
 
-import (
-	"context"
-	"time"
-)
-
-// PublishFuture represents a pending async publish. Call Await to block until
-// the broker acknowledges (or rejects) the message.
-type PublishFuture struct {
-	ch chan error
-}
-
-// Await blocks until the publish completes or the context is cancelled.
-func (f *PublishFuture) Await(ctx context.Context) error {
-	if f == nil {
-		return nil
-	}
-	select {
-	case err := <-f.ch:
-		return err
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-}
-
-// ResolvedFuture creates a pre-resolved future (for test mocks and sync paths).
-func ResolvedFuture(err error) *PublishFuture {
-	f := &PublishFuture{ch: make(chan error, 1)}
-	f.ch <- err
-	return f
-}
-
-// BatchItem represents a single message in a batch publish operation.
-type BatchItem struct {
-	Key   string
-	Value interface{}
-}
+import "time"
 
 // SendSMSMessage is produced to request sending an OTA SMS.
 type SendSMSMessage struct {

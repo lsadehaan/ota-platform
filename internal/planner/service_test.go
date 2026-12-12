@@ -19,13 +19,13 @@ type plannerTestPublisher struct {
 	events []pipeline.CardEvent
 }
 
-func (p *plannerTestPublisher) Publish(_ context.Context, _ string, message interface{}) (*pipeline.PublishFuture, error) {
+func (p *plannerTestPublisher) Publish(_ context.Context, message interface{}) error {
 	event, ok := message.(pipeline.CardEvent)
 	if !ok {
-		return pipeline.ResolvedFuture(nil), nil
+		return nil
 	}
 	p.events = append(p.events, event)
-	return pipeline.ResolvedFuture(nil), nil
+	return nil
 }
 
 func TestPublishClaimedShardsPublishesAndMarksShardPublished(t *testing.T) {

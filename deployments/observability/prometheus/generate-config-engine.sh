@@ -51,7 +51,7 @@ docker ps --format '{{.ID}} {{.Names}}' | while read -r id name; do
     ${project}-*)
       service=$(printf '%s' "$name" | sed "s/^${project}-//" | sed 's/-[0-9]*$//')
       case "$service" in
-        ota-engine|mock-smsc|web|postgres)
+        ota-engine|mock-smsc|postgres)
           cat >> "$out" <<CFG
       - source_labels: [id]
         regex: .*/docker-${id}.*\\.scope

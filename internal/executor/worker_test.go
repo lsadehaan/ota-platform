@@ -13,9 +13,9 @@ import (
 	"go.uber.org/zap/zaptest"
 
 	"ota-platform/internal/db"
+	"ota-platform/internal/execstate"
 	"ota-platform/internal/keystore"
 	"ota-platform/internal/pipeline"
-	redispkg "ota-platform/internal/redis"
 )
 
 // ---- fakes ----
@@ -23,13 +23,12 @@ import (
 type fakeCoord struct {
 	mu      sync.Mutex
 	status  map[string]string
-	states  map[string]*redispkg.CardState // stands for cache + card_execution_states
-	cmds    map[string][]redispkg.CampaignCommandCache
-	params  map[string]*redispkg.CampaignParams
+	states  map[string]*execstate.CardState // stands for cache + card_execution_states
+	cmds    map[string][]execstate.CampaignCommandCache
+	params  map[string]*execstate.CampaignParams
 	profile db.Profile
 }
 
-func (f *fakeCoord) CheckAndSetDedupe(context.Context, string) (bool, error) { return true, nil }
 func (f *fakeCoord) GetCampaignStatus(_ context.Context, id string) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -42,14 +41,14 @@ func (f *fakeCoord) SetCampaignStatus(_ context.Context, id, s string) error {
 	return nil
 }
 func (f *fakeCoord) AcquireThrottle(context.Context, string, int) (bool, error) { return true, nil }
-func (f *fakeCoord) SetCardState(_ context.Context, campaignID, cardID string, st *redispkg.CardState) error {
+func (f *fakeCoord) SetCardState(_ context.Context, campaignID, cardID string, st *execstate.CardState) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	c := *st
 	f.states[campaignID+"/"+cardID] = &c
 	return nil
 }
-func (f *fakeCoord) GetCardState(_ context.Context, campaignID, cardID string) (*redispkg.CardState, error) {
+func (f *fakeCoord) GetCardState(_ context.Context, campaignID, cardID string) (*execstate.CardState, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if st, ok := f.states[campaignID+"/"+cardID]; ok {
@@ -64,16 +63,16 @@ func (f *fakeCoord) GetCachedProfile(_ context.Context, _ string, out interface{
 	return json.Unmarshal(b, out)
 }
 func (f *fakeCoord) CacheProfile(context.Context, string, interface{}) error { return nil }
-func (f *fakeCoord) GetCachedCampaignParams(_ context.Context, id string) (*redispkg.CampaignParams, error) {
+func (f *fakeCoord) GetCachedCampaignParams(_ context.Context, id string) (*execstate.CampaignParams, error) {
 	return f.params[id], nil
 }
-func (f *fakeCoord) CacheCampaignParams(context.Context, string, *redispkg.CampaignParams) error {
+func (f *fakeCoord) CacheCampaignParams(context.Context, string, *execstate.CampaignParams) error {
 	return nil
 }
-func (f *fakeCoord) GetCampaignCommands(_ context.Context, id string) ([]redispkg.CampaignCommandCache, error) {
+func (f *fakeCoord) GetCampaignCommands(_ context.Context, id string) ([]execstate.CampaignCommandCache, error) {
 	return f.cmds[id], nil
 }
-func (f *fakeCoord) CacheCampaignCommands(context.Context, string, []redispkg.CampaignCommandCache) error {
+func (f *fakeCoord) CacheCampaignCommands(context.Context, string, []execstate.CampaignCommandCache) error {
 	return nil
 }
 
@@ -128,11 +127,11 @@ type captured struct {
 	msgs []interface{}
 }
 
-func (c *captured) Publish(_ context.Context, _ string, m interface{}) (*pipeline.PublishFuture, error) {
+func (c *captured) Publish(_ context.Context, m interface{}) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.msgs = append(c.msgs, m)
-	return nil, nil
+	return nil
 }
 func (c *captured) Close() error { return nil }
 func (c *captured) take() []interface{} {
@@ -148,11 +147,11 @@ type stateLog struct {
 	rows []pipeline.CardStateChange
 }
 
-func (s *stateLog) WriteCardState(_ context.Context, ev pipeline.CardStateChange) (*pipeline.PublishFuture, error) {
+func (s *stateLog) WriteCardState(_ context.Context, ev pipeline.CardStateChange) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.rows = append(s.rows, ev)
-	return nil, nil
+	return nil
 }
 
 type fakeCounters struct {
@@ -187,16 +186,16 @@ var tar = []byte{0xb0, 0x00, 0x12}
 func newHarness(t *testing.T, maxAttempts int, campaigns ...string) *harness {
 	coord := &fakeCoord{
 		status:  map[string]string{},
-		states:  map[string]*redispkg.CardState{},
-		cmds:    map[string][]redispkg.CampaignCommandCache{},
-		params:  map[string]*redispkg.CampaignParams{},
+		states:  map[string]*execstate.CardState{},
+		cmds:    map[string][]execstate.CampaignCommandCache{},
+		params:  map[string]*execstate.CampaignParams{},
 		profile: db.Profile{Name: "lab", PID: 0x7f, DCS: 0xf6, BufferSize: 140, MaxConcatSMS: 1},
 	}
 	script, _ := hex.DecodeString("00a4000c026f7b00b000000c")
 	for _, c := range campaigns {
 		coord.status[c] = "running"
-		coord.params[c] = &redispkg.CampaignParams{MaxRetries: maxAttempts}
-		coord.cmds[c] = []redispkg.CampaignCommandCache{{
+		coord.params[c] = &execstate.CampaignParams{MaxRetries: maxAttempts}
+		coord.cmds[c] = []execstate.CampaignCommandCache{{
 			Sequence: 1, ApplicationID: "app", Script: script, ExpectResponse: true, TAR: tar,
 			KIcAlgo: "AES", KIcMode: "AES_CBC", KIcKeysetID: 3, KIdAlgo: "AES", KIdMode: "AES_CMAC", KIdKeysetID: 3,
 			CertMode: "CC", Ciphered: true, CounterMode: "COUNTER_MUST_BE_HIGHER",
@@ -224,7 +223,7 @@ func (h *harness) activate(campaign, card string, retry int) {
 	h.handle(pipeline.CardEvent{Type: "card.activate", CampaignID: campaign, CardID: card, Step: 1, RetryCount: retry})
 }
 
-func (h *harness) state(campaign, card string) *redispkg.CardState {
+func (h *harness) state(campaign, card string) *execstate.CardState {
 	st, _ := h.coord.GetCardState(context.Background(), campaign, card)
 	if st == nil {
 		h.t.Fatalf("no state for %s/%s", campaign, card)
@@ -289,16 +288,16 @@ func (h *harness) expect(status, errText string) {
 }
 
 // command changes the campaign's commands.
-func (h *harness) command(change func(*redispkg.CampaignCommandCache)) {
+func (h *harness) command(change func(*execstate.CampaignCommandCache)) {
 	for i := range h.coord.cmds["camp"] {
 		change(&h.coord.cmds["camp"][i])
 	}
 }
 
-func noResponse(c *redispkg.CampaignCommandCache) { c.ExpectResponse = false }
+func noResponse(c *execstate.CampaignCommandCache) { c.ExpectResponse = false }
 
 // noCheck: the card takes any counter (AES cannot be used that way).
-func noCheck(c *redispkg.CampaignCommandCache) {
+func noCheck(c *execstate.CampaignCommandCache) {
 	c.CounterMode = "COUNTER_NO_REPLAY"
 	c.KIcAlgo, c.KIcMode, c.KIdAlgo, c.KIdMode = "DES", "TRIPLE_DES_CBC_2_KEYS", "DES", "TRIPLE_DES_CBC_2_KEYS"
 }
@@ -531,7 +530,7 @@ func TestResponseTimeout(t *testing.T) {
 // row the campaign start wrote), so every change is a new row.
 func TestTransitionSeqContinues(t *testing.T) {
 	h := newHarness(t, 1, "camp")
-	h.coord.states["camp/card1"] = &redispkg.CardState{CampaignID: "camp", CurrentStep: 1, Status: "pending", TransitionSeq: 4}
+	h.coord.states["camp/card1"] = &execstate.CardState{CampaignID: "camp", CurrentStep: 1, Status: "pending", TransitionSeq: 4}
 	h.activate("camp", "card1", 0)
 	mt := h.state("camp", "card1").LastMsgID
 	h.handle(pipeline.CardEvent{Type: "card.dlr_received", CampaignID: "camp", CardID: "card1", MsgID: mt, DLRStatus: "DELIVRD"})

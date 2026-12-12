@@ -4,8 +4,8 @@ import (
 	"context"
 	"testing"
 
+	"ota-platform/internal/execstate"
 	"ota-platform/internal/pipeline"
-	redispkg "ota-platform/internal/redis"
 )
 
 // A resend is the same packet, so a card that checks the counter never runs
@@ -228,7 +228,7 @@ func TestQueuedResendKeepsCounter(t *testing.T) {
 func TestAnswerWithoutCounter(t *testing.T) {
 	h := newHarness(t, 1, "camp")
 	h.command(noCheck)
-	h.command(func(c *redispkg.CampaignCommandCache) { c.CounterMode = "NO_COUNTER" })
+	h.command(func(c *execstate.CampaignCommandCache) { c.CounterMode = "NO_COUNTER" })
 	h.activate("camp", "card1", 0)
 	h.receipt("DELIVRD")
 	h.mo(porUDFor(0, 0x00, "019000"))

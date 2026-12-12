@@ -7,13 +7,13 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 
-	redispkg "ota-platform/internal/redis"
+	"ota-platform/internal/execstate"
 	"ota-platform/internal/store"
 )
 
 // CoordinationStore captures the coordination operations required by the control plane.
 type CoordinationStore interface {
-	CacheCampaignCommands(ctx context.Context, campaignID string, cmds []redispkg.CampaignCommandCache) error
+	CacheCampaignCommands(ctx context.Context, campaignID string, cmds []execstate.CampaignCommandCache) error
 	SetCampaignStatus(ctx context.Context, campaignID, status string) error
 	// ForgetCardState makes the executor read the card's state from the
 	// database again.

@@ -26,7 +26,8 @@ type ShardPreloader interface {
 	PreloadShard(ctx context.Context, campaignID string, cardIDs []string) error
 }
 
-// Service publishes planner-owned campaign shards to Kafka.
+// Service claims pending campaign shards and publishes their card events to
+// the executor channel.
 type Service struct {
 	db                *gorm.DB
 	publisher         Publisher
@@ -43,11 +44,11 @@ type Service struct {
 }
 
 type Publisher interface {
-	Publish(ctx context.Context, key string, message interface{}) (*pipeline.PublishFuture, error)
+	Publish(ctx context.Context, message interface{}) error
 }
 
 type BatchPublisher interface {
-	PublishBatch(ctx context.Context, items []pipeline.BatchItem) error
+	PublishBatch(ctx context.Context, events []pipeline.CardEvent) error
 }
 
 func NewService(database *gorm.DB, publisher Publisher, preloader ShardPreloader, logger *zap.Logger) *Service {
@@ -137,7 +138,8 @@ func (s *Service) publishBatch(ctx context.Context) {
 
 	// Backlog pacing: skip publish cycle if too many shards are pending/publishing
 	// across running campaigns. This is a coarse signal — it does not reflect
-	// executor drain rate, just limits how fast the planner pumps events into Kafka.
+	// executor drain rate, just limits how fast the planner pumps events into
+	// the executor channel.
 	var backlog int64
 	s.db.WithContext(ctx).Model(&db.CampaignShard{}).
 		Joins("JOIN campaigns ON campaigns.id = campaign_shards.campaign_id").
@@ -226,14 +228,7 @@ func (s *Service) publishClaimedShards(ctx context.Context, shards []db.Campaign
 		}
 
 		if batchPublisher, ok := s.publisher.(BatchPublisher); ok {
-			items := make([]pipeline.BatchItem, 0, len(events))
-			for _, event := range events {
-				items = append(items, pipeline.BatchItem{
-					Key:   event.CardID,
-					Value: event,
-				})
-			}
-			if err := batchPublisher.PublishBatch(ctx, items); err != nil {
+			if err := batchPublisher.PublishBatch(ctx, events); err != nil {
 				s.logger.Error("failed to publish shard batch",
 					zap.String("shard_id", shard.ID.String()),
 					zap.Int("shard_size", len(events)),
@@ -252,7 +247,7 @@ func (s *Service) publishClaimedShards(ctx context.Context, shards []db.Campaign
 		ok := true
 		publishedFromShard := 0
 		for _, event := range events {
-			if _, err := s.publisher.Publish(ctx, event.CardID, event); err != nil {
+			if err := s.publisher.Publish(ctx, event); err != nil {
 				s.logger.Error("failed to publish shard event",
 					zap.String("shard_id", shard.ID.String()),
 					zap.String("event_id", event.EventID),
@@ -262,7 +257,7 @@ func (s *Service) publishClaimedShards(ctx context.Context, shards []db.Campaign
 				if publishedFromShard == 0 {
 					pendingResetIDs = append(pendingResetIDs, shard.ID)
 				} else {
-					s.logger.Warn("leaving partially published shard for reconciler recovery",
+					s.logger.Warn("leaving partially published shard for recovery at the next start",
 						zap.String("shard_id", shard.ID.String()),
 						zap.Int("published_events", publishedFromShard),
 						zap.Int("shard_size", len(events)),

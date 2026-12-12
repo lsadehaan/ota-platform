@@ -58,11 +58,11 @@ type recorder struct {
 	events []pipeline.CardEvent
 }
 
-func (r *recorder) Publish(_ context.Context, _ string, msg interface{}) (*pipeline.PublishFuture, error) {
+func (r *recorder) Publish(_ context.Context, msg interface{}) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.events = append(r.events, msg.(pipeline.CardEvent))
-	return nil, nil
+	return nil
 }
 
 func (r *recorder) wait(t *testing.T, typ string) pipeline.CardEvent {

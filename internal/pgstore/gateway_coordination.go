@@ -6,7 +6,7 @@ import (
 
 	"gorm.io/gorm"
 
-	redispkg "ota-platform/internal/redis"
+	"ota-platform/internal/execstate"
 )
 
 // GatewayCoordinationStore answers the gateway's two durable lookups: which
@@ -21,7 +21,7 @@ func NewGatewayCoordinationStore(database *gorm.DB) *GatewayCoordinationStore {
 }
 
 // FindMT returns the MT that was submitted with this SMSC message id, or nil.
-func (s *GatewayCoordinationStore) FindMT(ctx context.Context, smppMsgID string) (*redispkg.SMPPMapping, error) {
+func (s *GatewayCoordinationStore) FindMT(ctx context.Context, smppMsgID string) (*execstate.SMPPMapping, error) {
 	var rows []struct {
 		ID         string `gorm:"column:id"`
 		CampaignID string `gorm:"column:campaign_id"`
@@ -40,7 +40,7 @@ func (s *GatewayCoordinationStore) FindMT(ctx context.Context, smppMsgID string)
 		return nil, nil
 	}
 	r := rows[0]
-	return &redispkg.SMPPMapping{MsgID: r.ID, CampaignID: r.CampaignID, CardID: r.CardID, MSISDN: r.MSISDN}, nil
+	return &execstate.SMPPMapping{MsgID: r.ID, CampaignID: r.CampaignID, CardID: r.CardID, MSISDN: r.MSISDN}, nil
 }
 
 // ActiveCampaign returns the campaign holding the card's lease, or "".

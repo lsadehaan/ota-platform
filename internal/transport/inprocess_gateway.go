@@ -13,8 +13,8 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/idnteq/go-smsc/smpp"
+	"ota-platform/internal/execstate"
 	"ota-platform/internal/pipeline"
-	redispkg "ota-platform/internal/redis"
 	"ota-platform/pkg/gsm0348"
 	"ota-platform/pkg/smsframe"
 )
@@ -31,7 +31,7 @@ const TagDeliverReport smpp.Tag = 0x1400
 const correlationWait = 3 * time.Second
 
 type correlationEntry struct {
-	mapping   *redispkg.SMPPMapping
+	mapping   *execstate.SMPPMapping
 	expiresAt time.Time
 }
 
@@ -134,7 +134,7 @@ func (g *InProcessGateway) HandleSendSMS(ctx context.Context, msg pipeline.SendS
 	if len(msg.Parts) > 1 {
 		g.multipart.Store(msg.MsgID, &multipartState{total: len(msg.Parts), resolved: map[string]bool{}})
 	}
-	mapping := &redispkg.SMPPMapping{MsgID: msg.MsgID, CampaignID: msg.CampaignID, CardID: msg.CardID, MSISDN: msg.MSISDN}
+	mapping := &execstate.SMPPMapping{MsgID: msg.MsgID, CampaignID: msg.CampaignID, CardID: msg.CardID, MSISDN: msg.MSISDN}
 
 	submitted := 0
 	var smscIDs []string
@@ -268,7 +268,7 @@ func (g *InProcessGateway) handleDLR(d *smpp.Deliver) {
 
 // lookupCorrelation finds the MT for an SMSC message id: in memory, then in
 // message_history, retrying briefly for a receipt that overtook its submit.
-func (g *InProcessGateway) lookupCorrelation(ctx context.Context, smscID string) *redispkg.SMPPMapping {
+func (g *InProcessGateway) lookupCorrelation(ctx context.Context, smscID string) *execstate.SMPPMapping {
 	deadline := time.Now().Add(correlationWait)
 	for {
 		if v, ok := g.correlations.Load(smscID); ok {

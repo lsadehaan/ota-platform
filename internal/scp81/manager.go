@@ -22,7 +22,7 @@ import (
 
 // Publisher publishes card events (the executor's card-events channel).
 type Publisher interface {
-	Publish(ctx context.Context, key string, message interface{}) (*pipeline.PublishFuture, error)
+	Publish(ctx context.Context, message interface{}) error
 }
 
 // Card event types the manager publishes. MsgID is the trigger MT.
@@ -342,7 +342,7 @@ func (s *session) resumeExpired(gen uint64) {
 func (m *Manager) publish(p *pending, sessionID, typ string, ok, retryable bool, detail string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if _, err := m.events.Publish(ctx, p.cardID, pipeline.CardEvent{
+	if err := m.events.Publish(ctx, pipeline.CardEvent{
 		Type: typ, EventID: uuid.New().String(), CardID: p.cardID, CampaignID: p.campaignID, MsgID: p.msgID,
 		SessionID: sessionID, SessionOK: ok, Retryable: retryable, Detail: detail, Timestamp: time.Now(),
 	}); err != nil {

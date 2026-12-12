@@ -17,8 +17,8 @@ import (
 
 	"ota-platform/internal/config"
 	"ota-platform/internal/db"
+	"ota-platform/internal/execstate"
 	"ota-platform/internal/pipeline"
-	redispkg "ota-platform/internal/redis"
 )
 
 const (
@@ -46,7 +46,7 @@ func campaignShardSize() int {
 // executor from the shards it writes; completion is set by the engine.
 type CampaignService struct {
 	db                  *gorm.DB
-	redis               CoordinationStore
+	coord               CoordinationStore
 	query               QueryStore
 	wsHub               *WSHub
 	logger              *zap.Logger
@@ -54,13 +54,13 @@ type CampaignService struct {
 }
 
 // NewCampaignService creates a new CampaignService.
-func NewCampaignService(database *gorm.DB, rdb CoordinationStore, queryStore QueryStore, wsHub *WSHub, logger *zap.Logger) *CampaignService {
+func NewCampaignService(database *gorm.DB, coord CoordinationStore, queryStore QueryStore, wsHub *WSHub, logger *zap.Logger) *CampaignService {
 	counter, err := otel.Meter("controlplane").Int64Counter("ota.controlplane.campaign_start_rejected_overload_total",
 		metric.WithDescription("Campaign starts rejected due to shard backlog overload"))
 	if err != nil {
 		logger.Warn("create campaign_start_rejected_overload metric", zap.Error(err))
 	}
-	return &CampaignService{db: database, redis: rdb, query: queryStore, wsHub: wsHub, logger: logger, startRejectOverload: counter}
+	return &CampaignService{db: database, coord: coord, query: queryStore, wsHub: wsHub, logger: logger, startRejectOverload: counter}
 }
 
 // lockCampaign loads the campaign row FOR UPDATE.
@@ -86,13 +86,13 @@ func setStatus(ctx context.Context, tx *gorm.DB, id uuid.UUID, updates map[strin
 }
 
 func (cs *CampaignService) cacheCommands(ctx context.Context, id uuid.UUID, cmds []db.CampaignCommand) {
-	if cs.redis == nil {
+	if cs.coord == nil {
 		return
 	}
-	cache := make([]redispkg.CampaignCommandCache, len(cmds))
+	cache := make([]execstate.CampaignCommandCache, len(cmds))
 	for i, cmd := range cmds {
 		app := cmd.Application
-		cache[i] = redispkg.CampaignCommandCache{
+		cache[i] = execstate.CampaignCommandCache{
 			Sequence: cmd.Sequence, ApplicationID: cmd.ApplicationID.String(), Script: cmd.Script,
 			ExpectResponse: cmd.ExpectResponse, TAR: app.TAR,
 			KIcAlgo: app.KIcAlgo, KIcMode: app.KIcMode, KIcKeysetID: int(app.KIcKeysetID),
@@ -101,15 +101,15 @@ func (cs *CampaignService) cacheCommands(ctx context.Context, id uuid.UUID, cmds
 			PORMode: app.PORMode, PORProtocol: app.PORProtocol, PORCiphered: app.PORCiphered, PORCertMode: app.PORCertMode,
 		}
 	}
-	if err := cs.redis.CacheCampaignCommands(ctx, id.String(), cache); err != nil {
+	if err := cs.coord.CacheCampaignCommands(ctx, id.String(), cache); err != nil {
 		cs.logger.Warn("cache campaign commands", zap.String("campaign_id", id.String()), zap.Error(err))
 	}
 }
 
 // announce publishes the new status to the coordination store and WebSocket.
 func (cs *CampaignService) announce(ctx context.Context, id uuid.UUID, status string) {
-	if cs.redis != nil {
-		if err := cs.redis.SetCampaignStatus(ctx, id.String(), status); err != nil {
+	if cs.coord != nil {
+		if err := cs.coord.SetCampaignStatus(ctx, id.String(), status); err != nil {
 			cs.logger.Warn("set campaign status in coordination store", zap.Error(err))
 		}
 	}
@@ -331,9 +331,9 @@ func (cs *CampaignService) RetryFailed(ctx context.Context, id uuid.UUID) error 
 		if len(reset) == 0 {
 			return errConflict("The campaign has no failed cards.")
 		}
-		if cs.redis != nil {
+		if cs.coord != nil {
 			for _, cardID := range reset {
-				cs.redis.ForgetCardState(id.String(), cardID.String())
+				cs.coord.ForgetCardState(id.String(), cardID.String())
 			}
 		}
 		if err := setStatus(ctx, tx, id, map[string]any{"status": "running", "completed_at": nil}); err != nil {

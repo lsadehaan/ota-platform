@@ -51,7 +51,6 @@ updates:
     directories:
       - "/cmd/*"
       - "/deployments/toolbox"
-      - "/web"
     schedule:
       interval: monthly
     open-pull-requests-limit: 2

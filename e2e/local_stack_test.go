@@ -101,7 +101,7 @@ func TestLocalStackCampaignLifecycle(t *testing.T) {
 		t.Fatalf("unexpected terminal campaign status: %s", campaign.Status)
 	}
 	if campaign.Status == "running" {
-		t.Logf("campaign still 'running' despite all cards terminal (reconciler lag)")
+		t.Logf("campaign still 'running' despite all cards terminal (completion lag)")
 	}
 
 	throughput := getCampaignThroughput(t, client, campaignID, int64(cardCount))

@@ -50,12 +50,15 @@ services:
       DATABASE_URL: postgres://ota:ota_secret@postgres:5432/ota_platform?sslmode=disable
       OTA_API_PORT: "8080"
       OTA_KEYSTORE_MASTER_KEY: ${OTA_KEYSTORE_MASTER_KEY:?set OTA_KEYSTORE_MASTER_KEY to 64 hex digits, e.g. openssl rand -hex 32}
+      # Admin key for the API and the console sign-in.
+      API_KEY: ${API_KEY:?set API_KEY to the admin key for the API and console, e.g. openssl rand -hex 24}
       SMPP_HOST: mock-smsc
       SMPP_PORT: "2775"
       SMPP_SYSTEM_ID: ota_user
       SMPP_PASSWORD: ota_pass
       SMPP_SOURCE_ADDR: "357"
-      ALLOWED_ORIGINS: http://localhost:3001,http://10.100.0.1:3001
+      # No SIM view in this stack.
+      OTA_SIM_VIEW_URL: ""
       OTEL_EXPORTER_OTLP_ENDPOINT: otel-collector:4317
       GOMEMLIMIT: "2GiB"
       PLANNER_CLAIM_BATCH_SIZE: "5000"
@@ -85,46 +88,6 @@ services:
       ENABLE_MO: "true"
       MO_DELAY_MS: "25"
       MO_PAYLOAD_HEX: "000B0A01020300000000000000"
-
-  smsc-gateway:
-    build:
-      context: ..
-      dockerfile: cmd/smsc-gateway/Dockerfile
-    profiles: ["gateway"]
-    ports:
-      - "2776:2776"
-      - "8082:8080"
-      - "9092:9090"
-    environment:
-      GW_LISTEN_ADDR: ":2776"
-      GW_HTTP_ADDR: ":8080"
-      GW_SMSC_HOST: mock-smsc
-      GW_SMSC_PORT: "2775"
-      GW_SMSC_SYSTEM_ID: smppclient
-      GW_SMSC_PASSWORD: password
-      GW_SMSC_SOURCE_ADDR: "357"
-      GW_POOL_CONNECTIONS: "5"
-      GW_POOL_WINDOW_SIZE: "10"
-      GW_DATA_DIR: /data/smscgw
-      GW_JWT_SECRET: "smscgw-dev-secret-change-in-prod"
-    volumes:
-      - smscgw-data:/data/smscgw
-    depends_on:
-      mock-smsc:
-        condition: service_started
-
-  web:
-    build:
-      context: ../web
-      dockerfile: Dockerfile
-    ports:
-      - "3001:3000"
-    environment:
-      INTERNAL_API_URL: http://ota-engine:8080
-      NEXT_PUBLIC_API_PORT: "8080"
-      NEXT_PUBLIC_GRAFANA_URL: http://localhost:3002
-    depends_on:
-      - ota-engine
 
   # --- Observability ---
 
@@ -254,22 +217,8 @@ services:
       - gomodcache:/go/pkg/mod
       - gobuildcache:/root/.cache/go-build
 
-  e2e-load-runner:
-    build:
-      context: ..
-      dockerfile: deployments/toolbox/Dockerfile
-    profiles: ["tools"]
-    working_dir: /workspace
-    entrypoint: ["bash", "-c"]
-    command: ["go run ./cmd/e2e-load-runner "]
-    volumes:
-      - ..:/workspace
-      - gomodcache:/go/pkg/mod
-      - gobuildcache:/root/.cache/go-build
-
 volumes:
   pgdata:
   prometheus-config:
   gomodcache:
   gobuildcache:
-  smscgw-data:

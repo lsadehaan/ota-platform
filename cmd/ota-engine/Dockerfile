@@ -1,3 +1,11 @@
+# The console (web/) is a static export; the engine serves it at / from OTA_WEB_DIR.
+FROM node:20-alpine AS web
+WORKDIR /web
+COPY web/package.json web/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY web/ ./
+RUN npm run build
+
 FROM golang:1.26-bookworm AS builder
 WORKDIR /app
 COPY go.mod go.sum ./
@@ -9,4 +17,6 @@ FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates && rm -rf /var/lib/apt/lists/*
 COPY --from=builder /ota-engine /ota-engine
+COPY --from=web /web/out /web
+ENV OTA_WEB_DIR=/web
 ENTRYPOINT ["/ota-engine"]
