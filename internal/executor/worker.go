@@ -24,6 +24,7 @@ import (
 	"ota-platform/internal/execstate"
 	"ota-platform/internal/keystore"
 	"ota-platform/internal/pipeline"
+	"ota-platform/internal/stagemetrics"
 	"ota-platform/pkg/gsm0348"
 	"ota-platform/pkg/hexutil"
 	"ota-platform/pkg/smsframe"
@@ -95,6 +96,7 @@ type CardWorker struct {
 	wsHub          WSHub
 	logger         *zap.Logger
 	telemetry      *executorTelemetry
+	stage          *stagemetrics.Recorder // how the SMS ended (receipts, PoRs, timeouts)
 
 	// How long a card may wait for a delivery report or a PoR before it is
 	// resent (attempts left) or failed.
@@ -131,6 +133,9 @@ type SCP81Hook interface {
 	Release(campaignID, cardID string)
 }
 
+// SetStageMetrics replaces the recorder of the stage outcomes (tests).
+func (w *CardWorker) SetStageMetrics(r *stagemetrics.Recorder) { w.stage = r }
+
 // SetSCP81 enables SCP81 campaigns.
 func (w *CardWorker) SetSCP81(h SCP81Hook) { w.scp81 = h }
 
@@ -165,7 +170,13 @@ func NewCardWorker(database *gorm.DB, coord CoordinationStore, leases LeaseStore
 		logger.Warn("create campaign_cache_misses metric", zap.Error(err))
 	}
 
+	stage, err := stagemetrics.New(otel.Meter("ota-engine-stage"))
+	if err != nil {
+		logger.Warn("create stage metrics", zap.Error(err))
+	}
+
 	return &CardWorker{
+		stage:               stage,
 		db:                  database,
 		coord:               coord,
 		leases:              leases,
@@ -578,14 +589,28 @@ func (w *CardWorker) handleReceipt(ctx context.Context, event *pipeline.CardEven
 			return nil
 		}
 		if cmd != nil && campaignCtx.params.CampaignType == "scp81" {
+			if delivered {
+				w.stage.Count(ctx, stagemetrics.Delivered)
+			} else {
+				w.stage.Count(ctx, stagemetrics.Failed)
+			}
 			return w.awaitSession(ctx, event.CampaignID, event.CardID, state)
 		}
 		if delivered {
 			if event.HasPoR {
 				return nil // the card's answer, handled next, can still refuse the command
 			}
+			w.stage.Count(ctx, stagemetrics.Delivered)
 			return w.advanceOrComplete(ctx, event.CampaignID, event.CardID, state, campaignCtx.commands, nil)
 		}
+	}
+	if !submitStatus(event.DLRStatus) {
+		// A failed submit was counted when it failed.
+		outcome := stagemetrics.Failed
+		if !unknown {
+			outcome = stagemetrics.ReceiptOutcome(event.MAPError)
+		}
+		w.stage.Count(ctx, outcome)
 	}
 	reason := "dlr_failure"
 	if unknown {
@@ -593,6 +618,16 @@ func (w *CardWorker) handleReceipt(ctx context.Context, event *pipeline.CardEven
 	}
 	w.telemetry.recordRetry(ctx, reason)
 	return w.retryOrFail(ctx, event.CampaignID, event.CardID, dlrErrorText(event), unknown)
+}
+
+// submitStatus reports whether a receipt status stands for a submit that
+// failed (the transport made the event, no SMSC sent a receipt).
+func submitStatus(status string) bool {
+	switch status {
+	case pipeline.DLRFailedSubmit, pipeline.DLRFailedPartialSubmit, pipeline.DLRUnansweredSubmit:
+		return true
+	}
+	return false
 }
 
 // dlrErrorText explains a receipt that does not confirm the delivery.
@@ -727,6 +762,7 @@ func (w *CardWorker) handleMO(ctx context.Context, event *pipeline.CardEvent) er
 	if err != nil {
 		errText := fmt.Sprintf("the card answered, but the answer could not be decoded: %v", err)
 		logMO("undecodable", errText)
+		w.stage.Count(ctx, stagemetrics.Delivered) // the card answered
 		w.storeLogUpdate(ctx, event.CardID, mtID, map[string]interface{}{"status": "failed", "error_code": errText, "mo_id": moID})
 		status := "unknown"
 		if campaignCtx.params.CampaignType == "scp81" {
@@ -760,6 +796,7 @@ func (w *CardWorker) handleMO(ctx context.Context, event *pipeline.CardEvent) er
 		return nil
 	}
 	logMO("received", "")
+	w.stage.Count(ctx, stagemetrics.Delivered) // the card answered
 
 	mtStatus := "processed"
 	errText := ""
@@ -859,8 +896,11 @@ func (w *CardWorker) handleTimeout(ctx context.Context, event *pipeline.CardEven
 	secs := int(w.responseTimeout / time.Second)
 	errText := fmt.Sprintf("no delivery report within %d s", secs)
 	switch state.Status {
+	case "awaiting_dlr":
+		w.stage.Count(ctx, stagemetrics.Failed)
 	case "awaiting_mo":
 		errText = fmt.Sprintf("no proof of receipt from the card within %d s", secs)
+		w.stage.Count(ctx, stagemetrics.NoPoR)
 	case "awaiting_session":
 		errText = fmt.Sprintf("the card did not open an admin session within %d s", secs)
 	case "in_session":

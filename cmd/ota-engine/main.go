@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"net"
 	"net/http"
@@ -12,8 +13,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"go.opentelemetry.io/otel"
 	"go.uber.org/zap"
 	"gorm.io/gorm"
 
@@ -29,6 +32,7 @@ import (
 	"ota-platform/internal/pipeline"
 	"ota-platform/internal/planner"
 	"ota-platform/internal/scp81"
+	"ota-platform/internal/stagemetrics"
 	"ota-platform/internal/transport"
 )
 
@@ -174,6 +178,18 @@ func run(ctx context.Context, logger *zap.Logger) error {
 		SubmitTimeout:    time.Duration(config.GetEnvInt("SMPP_SUBMIT_TIMEOUT_SEC", 60)) * time.Second,
 	}
 	gateway := transport.NewInProcessGateway(smppCfg, poolCfg, bus, gwCoordination, msisdnResolver, logger.Named("gateway"))
+
+	// The engine as a stage of the SMS chain: how full it is (pipeline_stage_*).
+	var rateLimit atomic.Int64
+	go watchRateLimit(runCtx, database, &rateLimit, logger.Named("stage-metrics"))
+	if err := stagemetrics.RegisterFill(otel.Meter("ota-engine-stage"), stagemetrics.Fill{
+		Inflight:   gateway.WindowInUse,
+		Capacity:   gateway.WindowCapacity,
+		RateLimit:  rateLimit.Load,
+		QueueDepth: func() int64 { return int64(len(bus.SendSMSCh)) },
+	}); err != nil {
+		logger.Warn("stage metrics", zap.Error(err))
+	}
 
 	// 10. Campaign service + API.
 	campaignSvc := controlplane.NewCampaignService(database, coordination, queryStore, wsHub, logger.Named("campaign"))
@@ -405,6 +421,36 @@ func runCompletionChecker(ctx context.Context, database *gorm.DB, wsHub *control
 					Data:       map[string]interface{}{"status": final},
 				})
 			}
+		}
+	}
+}
+
+// watchRateLimit keeps rate up to date with the rate ceiling of the running
+// campaigns (stagemetrics.CombinedRate), read every 5 s.
+func watchRateLimit(ctx context.Context, database *gorm.DB, rate *atomic.Int64, logger *zap.Logger) {
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+	for {
+		var rows []sql.NullInt64
+		if err := database.WithContext(ctx).Model(&db.Campaign{}).Where("status = ?", "running").
+			Pluck("throttle_sms_per_sec", &rows).Error; err != nil {
+			if ctx.Err() == nil {
+				logger.Warn("read the throttles of the running campaigns", zap.Error(err))
+			}
+		} else {
+			throttles := make([]*int, len(rows))
+			for i, r := range rows {
+				if r.Valid {
+					v := int(r.Int64)
+					throttles[i] = &v
+				}
+			}
+			rate.Store(stagemetrics.CombinedRate(throttles))
+		}
+		select {
+		case <-ticker.C:
+		case <-ctx.Done():
+			return
 		}
 	}
 }
