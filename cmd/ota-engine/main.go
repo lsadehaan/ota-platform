@@ -27,6 +27,7 @@ import (
 	"ota-platform/internal/db"
 	"ota-platform/internal/executor"
 	"ota-platform/internal/geo"
+	"ota-platform/internal/integration"
 	"ota-platform/internal/keystore"
 	"ota-platform/internal/observability"
 	"ota-platform/internal/pgstore"
@@ -49,7 +50,7 @@ func main() {
 
 func run(ctx context.Context, logger *zap.Logger) error {
 	// 1. OTel
-	shutdownTelemetry, err := observability.Init(ctx, "ota-engine", logger)
+	shutdownTelemetry, metricsHandler, err := observability.Init(ctx, "ota-engine", integration.InstanceFromEnv(), logger)
 	if err != nil {
 		return fmt.Errorf("init telemetry: %w", err)
 	}
@@ -213,6 +214,7 @@ func run(ctx context.Context, logger *zap.Logger) error {
 	}
 	api.SetChannelStats(bus)
 	api.SetThrottle(throttle)
+	api.SetMetrics(metricsHandler)
 	api.SetSMSCLink(smscLink{gateway}, linkGate, queueDepth)
 	if scpMgr != nil {
 		api.SetSCP81(scpMgr)

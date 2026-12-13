@@ -1,8 +1,8 @@
 "use client"
 
-// The console's globe page: picks a campaign or simulation, runs the
-// simulation controls and campaign actions, and shows the globe through the
-// same <idnteq-campaign-globe> element other apps load from /ui/widgets.js.
+// The globe page: picks a campaign or simulation, runs the simulation
+// controls and campaign actions, and shows the globe through the same
+// <idnteq-ota-campaign-globe> element other apps load from /ui/widgets.js.
 
 import React, { useCallback, useEffect, useState } from "react"
 import Link from "next/link"
@@ -10,33 +10,17 @@ import { useRouter, useSearchParams } from "next/navigation"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { campaignsAPI, errorText } from "@/lib/api"
 import { BASE } from "@/lib/base"
+import { useWidget } from "@/lib/widgets"
 import { useAuth } from "@/lib/auth"
 import { fmt, simulationsAPI, type GlobeSummary } from "@/lib/globe"
 import { IssueForm, NewSimulationForm } from "./forms"
-
-const WIDGETS = `${BASE}/ui/widgets.js`
-
-function useWidgets(): boolean {
-  const [ready, setReady] = useState(false)
-  useEffect(() => {
-    if (customElements.get("idnteq-campaign-globe")) return setReady(true)
-    if (!document.querySelector(`script[src="${WIDGETS}"]`)) {
-      const el = document.createElement("script")
-      el.type = "module"
-      el.src = WIDGETS
-      document.head.appendChild(el)
-    }
-    customElements.whenDefined("idnteq-campaign-globe").then(() => setReady(true))
-  }, [])
-  return ready
-}
 
 export function GlobePage() {
   const params = useSearchParams()
   const router = useRouter()
   const { can } = useAuth()
   const qc = useQueryClient()
-  const ready = useWidgets()
+  const ready = useWidget("idnteq-ota-campaign-globe")
   const campaignId = params.get("campaign")
   const simulationId = campaignId ? null : params.get("simulation")
   const picked = campaignId ? `campaign:${campaignId}` : simulationId ? `simulation:${simulationId}` : ""
@@ -214,12 +198,12 @@ export function GlobePage() {
         <div className="gp-panel">
           {picked ? (
             ready && (
-              <idnteq-campaign-globe
+              <idnteq-ota-campaign-globe
                 key={picked}
                 ref={globe}
                 campaign={campaignId ?? undefined}
                 simulation={simulationId ?? undefined}
-                sim-link="/cards/view/?id={id}"
+                sim-link={`${BASE}/cards/view/?id={id}`}
                 style={{ flex: 1, minWidth: 0 }}
               />
             )

@@ -1,7 +1,8 @@
 "use client"
 
-import React from "react"
+import React, { useEffect, useRef } from "react"
 import Link from "next/link"
+import { useRouter } from "next/navigation"
 import { useQuery } from "@tanstack/react-query"
 import { Plus } from "lucide-react"
 import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts"
@@ -11,6 +12,7 @@ import { Progress } from "@/components/ui/progress"
 import { ErrorBox, Loading, Notice, PageHeader, StatusPill } from "@/components/common"
 import { campaignsAPI, dashboardAPI } from "@/lib/api"
 import { useAuth } from "@/lib/auth"
+import { useWidget } from "@/lib/widgets"
 import { CAMPAIGN_STATUS_LABEL, campaignTone, formatClock, formatDateTime, isCampaignActive } from "@/lib/format"
 
 function Kpi({ label, value, help }: { label: string; value: React.ReactNode; help: string }) {
@@ -81,6 +83,33 @@ function Throughput() {
           </ResponsiveContainer>
         )}
       </CardContent>
+    </Card>
+  )
+}
+
+/** The newest running campaign (else the newest) through the same element the IDNTEQ console shows. */
+function CurrentCampaign() {
+  const ready = useWidget("idnteq-ota-campaign-overview")
+  const router = useRouter()
+  const el = useRef<HTMLElement>(null)
+  useEffect(() => {
+    const node = el.current
+    if (!node) return
+    const open = (e: Event) => {
+      const d = (e as CustomEvent<{ kind: string; id: string }>).detail
+      if (d.kind !== "campaign") return
+      e.preventDefault()
+      router.push(`/campaigns/view/?id=${d.id}`)
+    }
+    node.addEventListener("idnteq-select", open)
+    return () => node.removeEventListener("idnteq-select", open)
+  }, [ready, router])
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="text-base">Current campaign</CardTitle>
+      </CardHeader>
+      <CardContent>{ready ? <idnteq-ota-campaign-overview ref={el} /> : <Loading />}</CardContent>
     </Card>
   )
 }
@@ -190,7 +219,10 @@ export default function DashboardPage() {
           <Throughput />
           <Activity />
         </div>
-        <RecentCampaigns />
+        <div className="space-y-6">
+          <CurrentCampaign />
+          <RecentCampaigns />
+        </div>
       </div>
     </div>
   )

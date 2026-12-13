@@ -475,6 +475,10 @@ etc., `GET /caps` etc. (CAP upload and inspection), `GET /debug/...` (admin): en
 - `OTA_MESSAGE_RETENTION_DAYS` (default 0: keep): the message log drops SMS older than
   this (a TimescaleDB retention policy on `message_history`, set at engine start).
   Campaign results keep each card's last PoR.
+- `GET /healthz` (no key): `{"status": "ok"}`.
+- `GET /metrics` (no key): every engine metric in Prometheus text format, each series with
+  `instance="<OTA_INSTANCE>"`; `GET /.well-known/idnteq.json` (no key): the manifest. Both in
+  `integration.md`.
 
 ### SMSC link
 
@@ -482,7 +486,6 @@ etc., `GET /caps` etc. (CAP upload and inspection), `GET /debug/...` (admin): en
 |---|---|---|
 | `GET /smsc/link` | read | `{host, port, system_id, source_addr, connections, window_size, tls, state (bound \| partly_bound \| not_bound), active_connections, window_in_use, window_capacity, queue_depth, sending, reason, changed_by, changed_at}`; no password |
 | `PUT /smsc/link` | operate | `{sending: bool, reason?}` (reason at most 200 characters). Off holds the new SMS of every campaign: the planner hands out no card and activations wait; no card fails for it. The SMPP bind stays up for receipts and PoRs of SMS already sent. The switch is stored and survives a restart |
-- `GET /healthz` (no key): `{"status": "ok"}`.
 
 WebSocket `/ws?token=`: `{"type": "card_status", "campaign_id", "card_id", "data": {"status", ...}}`
 `{"type": "campaign_status", "campaign_id", "data": {"status"}}` (start, pause, resume, abort, retry)
@@ -511,5 +514,6 @@ an app that frames the console. `?embed=1` is kept for the browser tab (`?embed=
 `X-Forwarded-Prefix: /p/<instance>` and every page, script and API call of the console
 uses that prefix.
 
-**Widgets:** `/ui/widgets.js` is an ES module with the console's custom elements for other
-apps, at present `<idnteq-campaign-globe>` (see `campaign-globe.md`).
+**Widgets:** `/ui/widgets.js` is an ES module with the engine's custom elements, for its own
+pages and for other apps: `<idnteq-ota-campaign-overview>` and `<idnteq-ota-campaign-globe>`
+(see `integration.md` and `campaign-globe.md`).
