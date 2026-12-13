@@ -1,7 +1,7 @@
-// Console side of the campaign globe: simulations and location tables, with
-// the signed-in key. The globe itself is the custom element in widgets/.
+// Console side of the campaign globe: simulations and location tables, for the
+// signed-in user. The globe itself is the custom element in widgets/.
 
-import { getStoredKey, ApiError } from "./api"
+import { ApiError, buildURL } from "./api"
 import type { IssueSpec, Simulation, LocationTables, ImportResult } from "@/widgets/model"
 
 export * from "@/widgets/model"
@@ -9,12 +9,14 @@ export * from "@/widgets/model"
 const V1 = "/api/v1"
 
 async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const key = getStoredKey()
-  const headers: Record<string, string> = { Accept: "application/json", ...(init.headers as Record<string, string>) }
-  if (key) headers["Authorization"] = `Bearer ${key}`
+  const headers: Record<string, string> = {
+    Accept: "application/json",
+    "X-Requested-With": "ota-console",
+    ...(init.headers as Record<string, string>),
+  }
   let res: Response
   try {
-    res = await fetch(path, { ...init, headers })
+    res = await fetch(buildURL(path), { ...init, headers, credentials: "same-origin" })
   } catch {
     throw new ApiError(0, "The engine could not be reached. Check the network connection.")
   }

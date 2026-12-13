@@ -9,7 +9,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { BackLink, DefinitionList, ErrorBox, FieldError, Help, Loading, Notice, PageHeader, Steps } from "@/components/common"
 import { applicationSummary } from "@/components/profile-forms"
-import { RequireScope } from "@/components/require-scope"
+import { RequirePermission } from "@/components/require-permission"
 import { ApiError, cardsAPI, profilesAPI } from "@/lib/api"
 import { useAuth } from "@/lib/auth"
 import { hexProblem, iccidProblem, imsiProblem, keyLengths, msisdnProblem, normalizeHex } from "@/lib/format"
@@ -134,10 +134,13 @@ function RegisterCard() {
   const kicLens = profileKeyLengths(profile, "kic")
   const kidLens = profileKeyLengths(profile, "kid")
 
+  // Card keys are written by key custodians and admins; operators register the
+  // card and a key custodian loads its keys (Key imports).
+  const withKeys = can("keys")
   const problems: Record<number, Record<string, string | null>> = {
     1: { iccid: iccidProblem(digits(iccid)), imsi: imsiProblem(digits(imsi)), msisdn: msisdnProblem(digits(msisdn)) },
     2: { profile: profileId ? null : "Choose a profile." },
-    3: {
+    3: !withKeys ? {} : {
       kic: hexProblem(kic, { exactBytes: kicLens, label: "KIc" }),
       kid: hexProblem(kid, { exactBytes: kidLens, label: "KID" }),
       kek: kek.trim() ? hexProblem(kek, { exactBytes: [16, 24, 32], label: "KEK" }) : null,
@@ -153,9 +156,8 @@ function RegisterCard() {
         imsi: digits(imsi),
         msisdn: digits(msisdn),
         profile_id: profileId,
-        kic: normalizeHex(kic),
-        kid: normalizeHex(kid),
-        ...(kek.trim() ? { kek: normalizeHex(kek) } : {}),
+        ...(withKeys ? { kic: normalizeHex(kic), kid: normalizeHex(kid) } : {}),
+        ...(withKeys && kek.trim() ? { kek: normalizeHex(kek) } : {}),
       }),
     onSuccess: (c) => router.push(`/cards/view/?id=${c.id}`),
     onError: (err) => {
@@ -257,7 +259,18 @@ function RegisterCard() {
         </div>
       )}
 
-      {step === 3 && (
+      {step === 3 && !withKeys && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">Keys</CardTitle>
+            <CardDescription>
+              A key custodian or admin loads this card&apos;s keys, from the card vendor&apos;s file on the Key imports page. Until then campaigns cannot reach the card.
+            </CardDescription>
+          </CardHeader>
+        </Card>
+      )}
+
+      {step === 3 && withKeys && (
         <Card>
           <CardHeader>
             <CardTitle className="text-base">Keys</CardTitle>
@@ -308,9 +321,9 @@ function RegisterCard() {
                 ["MSISDN", <span key="s" className="font-mono">{digits(msisdn)}</span>],
                 ["Profile", profile?.name ?? "—"],
                 ["Applications", profile?.applications.map((a) => `${a.name} (TAR ${a.tar})`).join(", ") || "—"],
-                ["KIc", `${normalizeHex(kic).length / 2} bytes`],
-                ["KID", `${normalizeHex(kid).length / 2} bytes`],
-                ["KEK", kek.trim() ? `${normalizeHex(kek).length / 2} bytes` : "none"],
+                ["KIc", withKeys ? `${normalizeHex(kic).length / 2} bytes` : "loaded later"],
+                ["KID", withKeys ? `${normalizeHex(kid).length / 2} bytes` : "loaded later"],
+                ["KEK", withKeys && kek.trim() ? `${normalizeHex(kek).length / 2} bytes` : "none"],
               ]}
             />
           </CardContent>
@@ -337,8 +350,8 @@ function RegisterCard() {
 
 export default function RegisterCardPage() {
   return (
-    <RequireScope scope="operate">
+    <RequirePermission need="operate">
       <RegisterCard />
-    </RequireScope>
+    </RequirePermission>
   )
 }

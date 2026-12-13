@@ -8,12 +8,13 @@ import React, { useCallback, useEffect, useState } from "react"
 import Link from "next/link"
 import { useRouter, useSearchParams } from "next/navigation"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { campaignsAPI, errorText, getStoredKey } from "@/lib/api"
+import { campaignsAPI, errorText } from "@/lib/api"
+import { BASE } from "@/lib/base"
 import { useAuth } from "@/lib/auth"
 import { fmt, simulationsAPI, type GlobeSummary } from "@/lib/globe"
 import { IssueForm, NewSimulationForm } from "./forms"
 
-const WIDGETS = "/ui/widgets.js"
+const WIDGETS = `${BASE}/ui/widgets.js`
 
 function useWidgets(): boolean {
   const [ready, setReady] = useState(false)
@@ -59,14 +60,12 @@ export function GlobePage() {
     else if (campaigns.data.data[0]) router.replace(`/globe/?campaign=${campaigns.data.data[0].id}`)
   }, [picked, campaigns.data, simulations.data, router])
 
-  // The element gets the signed-in key as soon as it is in the page and
-  // reports its summary, which the page uses for the actions.
+  // The element reads with the page's session cookie and reports its summary,
+  // which the page uses for the actions.
   const [summary, setSummary] = useState<GlobeSummary | null>(null)
   const [form, setForm] = useState<"none" | "new" | "issue">("none")
-  const globe = useCallback((el: (HTMLElement & { authorization: string | null }) | null) => {
+  const globe = useCallback((el: HTMLElement | null) => {
     if (!el) return
-    const key = getStoredKey()
-    el.authorization = key ? `Bearer ${key}` : null
     el.addEventListener("globe-summary", (e) => setSummary((e as CustomEvent<GlobeSummary>).detail))
   }, [])
   useEffect(() => {

@@ -369,7 +369,10 @@ func (cs *CampaignService) startDue(ctx context.Context) {
 	for _, id := range ids {
 		if err := cs.StartCampaign(ctx, id); err != nil {
 			cs.logger.Warn("start scheduled campaign", zap.String("campaign_id", id.String()), zap.Error(err))
+			AuditEngine(ctx, cs.db, cs.logger, "campaign.start", "campaign", id.String(), "Scheduled start failed: "+err.Error())
+			continue
 		}
+		AuditEngine(ctx, cs.db, cs.logger, "campaign.start", "campaign", id.String(), "Started at its scheduled time")
 	}
 }
 

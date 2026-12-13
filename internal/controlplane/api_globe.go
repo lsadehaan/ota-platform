@@ -276,7 +276,7 @@ func (a *API) createSimulation(c *gin.Context) {
 		a.fail(c, errInvalid("%s.", err.Error()))
 		return
 	}
-	s, err := sim.Create(c.Request.Context(), spec, currentPrincipal(c).Name)
+	s, err := sim.Create(c.Request.Context(), spec, currentPrincipal(c).actor())
 	if err != nil {
 		a.fail(c, err)
 		return

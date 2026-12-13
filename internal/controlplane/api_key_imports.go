@@ -57,8 +57,6 @@ type keyImportTransport struct {
 
 const maxImportCards = 100000
 
-func keyName(c *gin.Context) string { return currentPrincipal(c).Name }
-
 // importKeys loads card keys in one transaction: 201 with the result, 200
 // for a dry run, 422 with every problem by line (nothing written).
 func (a *API) importKeys(c *gin.Context) {
@@ -86,7 +84,7 @@ func (a *API) importKeys(c *gin.Context) {
 	}
 	batch, problems := buildImportBatch(req)
 	defer wipeBatch(&batch)
-	batch.CreatedBy = keyName(c)
+	batch.CreatedBy = currentPrincipal(c).actor()
 	if len(problems) > 0 {
 		rejectImport(c, len(problems), problems)
 		return

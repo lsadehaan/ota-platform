@@ -8,8 +8,12 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/gin-gonic/gin"
+
+	"ota-platform/internal/integration"
 )
 
 // runtimeConfig is the console's /config.json.
@@ -48,13 +52,87 @@ func isAPIPath(p string) bool {
 	return p == "/api" || p == "/ws" || p == "/debug"
 }
 
-// serveConsole serves the static console export (OTA_WEB_DIR) for every path
-// no route matched: /x/ is x/index.html, /x is x/index.html or x.html, other
-// files as they are; anything else is 404.html with status 404.
+// basePlaceholder is the base path the console is built with (web/
+// next.config.js). The engine replaces it in every text file it serves with
+// the prefix the request came through: nothing when the console is opened
+// directly, "/p/<instance>" behind the IDNTEQ console's proxy. One build
+// works under any prefix.
+const basePlaceholder = "/__ota_base__"
+
+// webFiles serves the static console export (OTA_WEB_DIR).
+type webFiles struct {
+	dir   string
+	mu    sync.Mutex
+	cache map[string]webEntry // file and prefix -> rewritten body
+}
+
+type webEntry struct {
+	mod  time.Time
+	body []byte
+}
+
+func newWebFiles(dir string) *webFiles {
+	return &webFiles{dir: dir, cache: map[string]webEntry{}}
+}
+
+// rewritten are the types that carry the base path, with their content type.
+var rewritten = map[string]string{
+	".html": "text/html; charset=utf-8",
+	".js":   "text/javascript; charset=utf-8",
+	".css":  "text/css; charset=utf-8",
+	".txt":  "text/plain; charset=utf-8", // the router's page data of a static export
+	".json": "application/json",
+}
+
+// file maps a cleaned URL path to a regular file inside the directory.
+func (w *webFiles) file(rel string) (string, os.FileInfo, bool) {
+	full := filepath.Join(w.dir, filepath.FromSlash(rel))
+	if !strings.HasPrefix(full, filepath.Clean(w.dir)) {
+		return "", nil, false
+	}
+	st, err := os.Stat(full)
+	if err != nil || !st.Mode().IsRegular() {
+		return "", nil, false
+	}
+	return full, st, true
+}
+
+// body is the file with the base path set to prefix.
+func (w *webFiles) body(file string, st os.FileInfo, prefix string) ([]byte, error) {
+	k := file + "\x00" + prefix
+	w.mu.Lock()
+	e, ok := w.cache[k]
+	w.mu.Unlock()
+	if ok && e.mod.Equal(st.ModTime()) {
+		return e.body, nil
+	}
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return nil, err
+	}
+	b = bytes.ReplaceAll(b, []byte(basePlaceholder), []byte(prefix))
+	w.mu.Lock()
+	if len(w.cache) > 4096 {
+		w.cache = map[string]webEntry{}
+	}
+	w.cache[k] = webEntry{mod: st.ModTime(), body: b}
+	w.mu.Unlock()
+	return b, nil
+}
+
+// serveConsole serves the console for every path no route matched: /x/ is
+// x/index.html, /x is x/index.html or x.html, other files as they are;
+// anything else is 404.html with status 404. HTML pages asked for in embedded
+// mode (X-Idnteq-Embed: 1 or ?embed=1) are marked so the console leaves out
+// its own navigation.
 func (a *API) serveConsole(c *gin.Context) {
 	p := c.Request.URL.Path
 	if a.webDir == "" || isAPIPath(p) || (c.Request.Method != http.MethodGet && c.Request.Method != http.MethodHead) {
 		errorResponse(c, http.StatusNotFound, "Not found.")
+		return
+	}
+	if strings.HasSuffix(p, "/index.html") {
+		c.Redirect(http.StatusMovedPermanently, "./")
 		return
 	}
 	clean := path.Clean("/" + p)
@@ -65,52 +143,40 @@ func (a *API) serveConsole(c *gin.Context) {
 		candidates = []string{clean, path.Join(clean, "index.html"), clean + ".html"}
 	}
 	for _, rel := range candidates {
-		if file, ok := a.webFile(rel); ok {
-			if embedded(c) && strings.HasSuffix(file, ".html") {
-				serveEmbedded(c, file)
-				return
-			}
-			c.File(file)
+		if file, st, ok := a.web.file(rel); ok {
+			a.serveWebFile(c, http.StatusOK, file, st)
 			return
 		}
 	}
-	if file, ok := a.webFile("/404.html"); ok {
-		if body, err := os.ReadFile(file); err == nil {
-			c.Data(http.StatusNotFound, "text/html; charset=utf-8", body)
-			return
-		}
+	if file, st, ok := a.web.file("/404.html"); ok {
+		a.serveWebFile(c, http.StatusNotFound, file, st)
+		return
 	}
 	errorResponse(c, http.StatusNotFound, "Not found.")
 }
 
-// embedded reports a request from an app that frames the console (the
-// X-Embedded header): its pages then leave out their own sidebar and top bar.
-func embedded(c *gin.Context) bool {
-	v, err := strconv.ParseBool(c.GetHeader("X-Embedded"))
-	return err == nil && v
-}
-
-// serveEmbedded serves an HTML page marked as embedded for the console script.
-func serveEmbedded(c *gin.Context, file string) {
-	body, err := os.ReadFile(file)
+func (a *API) serveWebFile(c *gin.Context, status int, file string, st os.FileInfo) {
+	ext := strings.ToLower(filepath.Ext(file))
+	ct, ok := rewritten[ext]
+	if !ok {
+		c.File(file)
+		return
+	}
+	body, err := a.web.body(file, st, integration.Prefix(c.Request))
 	if err != nil {
 		errorResponse(c, http.StatusNotFound, "Not found.")
 		return
 	}
-	body = bytes.Replace(body, []byte("<html"), []byte(`<html data-embedded="1"`), 1)
-	c.Header("Vary", "X-Embedded")
-	c.Data(http.StatusOK, "text/html; charset=utf-8", body)
-}
-
-// webFile maps a cleaned URL path to a regular file inside webDir.
-func (a *API) webFile(rel string) (string, bool) {
-	full := filepath.Join(a.webDir, filepath.FromSlash(rel))
-	if !strings.HasPrefix(full, filepath.Clean(a.webDir)) {
-		return "", false
+	c.Header("Vary", integration.PrefixHeader+", "+integration.EmbedHeader)
+	if ext == ".html" {
+		c.Header("Cache-Control", "no-cache")
+		if integration.Embedded(c.Request) {
+			body = bytes.Replace(body, []byte("<html"), []byte(`<html data-embedded="1"`), 1)
+		}
+	} else if strings.Contains(file, string(filepath.Separator)+"_next"+string(filepath.Separator)+"static"+string(filepath.Separator)) {
+		c.Header("Cache-Control", "public, max-age=31536000, immutable")
+	} else {
+		c.Header("Cache-Control", "no-cache")
 	}
-	st, err := os.Stat(full)
-	if err != nil || !st.Mode().IsRegular() {
-		return "", false
-	}
-	return full, true
+	c.Data(status, ct, body)
 }

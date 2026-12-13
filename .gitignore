@@ -51,3 +51,4 @@ __pycache__/
 
 # Built by web/widgets/build.mjs
 web/public/ui/
+web/tsconfig.tsbuildinfo

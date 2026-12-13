@@ -18,7 +18,10 @@ func staticRouter(t *testing.T, webDir string) *env {
 	t.Setenv("API_KEY", bootstrapKey)
 	t.Setenv("OTA_WEB_DIR", webDir)
 	log := zap.NewNop()
-	api := controlplane.NewAPI(nil, nil, nil, nil, nil, controlplane.NewWSHub(log), log)
+	api, err := controlplane.NewAPI(nil, nil, nil, nil, nil, controlplane.NewWSHub(log), log)
+	if err != nil {
+		t.Fatal(err)
+	}
 	return &env{t: t, router: api.SetupRouter()}
 }
 
@@ -86,7 +89,7 @@ func TestStaticEmbedded(t *testing.T) {
 	get := func(path string, embedded bool) string {
 		req := httptest.NewRequest("GET", path, nil)
 		if embedded {
-			req.Header.Set("X-Embedded", "1")
+			req.Header.Set("X-Idnteq-Embed", "1")
 		}
 		r := e.serve(req)
 		if r.Status != 200 {
@@ -102,6 +105,42 @@ func TestStaticEmbedded(t *testing.T) {
 	}
 	if got := get("/ui/widgets.js", true); got != "js <html" {
 		t.Errorf("script: %s", got)
+	}
+	if got := get("/globe/?embed=1", false); got != `<!DOCTYPE html><html data-embedded="1" lang="en"><body>globe</body></html>` {
+		t.Errorf("?embed=1: %s", got)
+	}
+}
+
+// The console is built with the base path /__ota_base__; the engine sets it
+// to the prefix the request came through.
+func TestStaticPrefix(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "index.html", `<script src="/__ota_base__/_next/static/a.js"></script>`)
+	writeFile(t, dir, "_next/static/a.js", `fetch("/__ota_base__/api/v1/me")`)
+	writeFile(t, dir, "favicon.ico", `/__ota_base__`)
+	e := staticRouter(t, dir)
+	get := func(path, prefix string) string {
+		req := httptest.NewRequest("GET", path, nil)
+		if prefix != "" {
+			req.Header.Set("X-Forwarded-Prefix", prefix)
+		}
+		r := e.serve(req)
+		if r.Status != 200 {
+			t.Fatalf("GET %s: %d", path, r.Status)
+		}
+		return string(r.Raw)
+	}
+	for _, c := range []struct{ path, prefix, want string }{
+		{"/", "", `<script src="/_next/static/a.js"></script>`},
+		{"/", "/p/otaplat", `<script src="/p/otaplat/_next/static/a.js"></script>`},
+		{"/", "/p/otaplat/", `<script src="/p/otaplat/_next/static/a.js"></script>`},
+		{"/", `/p/"><script>`, `<script src="/_next/static/a.js"></script>`},
+		{"/_next/static/a.js", "/p/ota1", `fetch("/p/ota1/api/v1/me")`},
+		{"/favicon.ico", "/p/ota1", `/__ota_base__`},
+	} {
+		if got := get(c.path, c.prefix); got != c.want {
+			t.Errorf("GET %s under %q: %s, want %s", c.path, c.prefix, got, c.want)
+		}
 	}
 }
 

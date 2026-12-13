@@ -1,11 +1,13 @@
 // Client for the OTA Platform REST API v1. The console is served by the engine on the
-// same origin, so every call is a relative /api/v1/... path.
+// same origin; behind the IDNTEQ console's proxy under a path prefix (BASE). The browser
+// sends the session cookie, or the proxy adds the console user; no key is kept here.
 
 import type {
   ActivityEntry,
   ApiKey,
   Application,
   ApplicationFields,
+  AuditEvent,
   Campaign,
   CampaignCard,
   CAPFile,
@@ -22,40 +24,28 @@ import type {
   EFInfo,
   ErrorSummary,
   Health,
+  KeystoreStatus,
   Me,
   Message,
   Page,
   Preset,
   Profile,
   ProfileFields,
-  Scope,
+  Role,
   SCP81Session,
   SCP81Status,
   Script,
   Template,
   TemplateBuild,
   ThroughputPoint,
+  User,
 } from "./types"
-
-const KEY_STORAGE = "ota.console.apiKey"
-
-export function getStoredKey(): string | null {
-  if (typeof window === "undefined") return null
-  return window.localStorage.getItem(KEY_STORAGE)
-}
-
-export function storeKey(key: string) {
-  window.localStorage.setItem(KEY_STORAGE, key)
-}
-
-export function clearStoredKey() {
-  window.localStorage.removeItem(KEY_STORAGE)
-}
+import { BASE } from "./base"
 
 type UnauthorizedHandler = () => void
 let unauthorizedHandler: UnauthorizedHandler | null = null
 
-/** Called when the stored key is rejected (401); the auth provider returns to sign-in. */
+/** Called when the session ends (401); the auth provider returns to sign-in. */
 export function setUnauthorizedHandler(fn: UnauthorizedHandler | null) {
   unauthorizedHandler = fn
 }
@@ -70,10 +60,7 @@ export class ApiError extends Error {
 
 /** A message for a person, from any thrown value. */
 export function errorText(err: unknown): string {
-  if (err instanceof ApiError) {
-    if (err.status === 403) return `Your key does not allow this. ${err.message}`.trim()
-    return err.message
-  }
+  if (err instanceof ApiError) return err.message
   if (err instanceof Error) return err.message
   return String(err)
 }
@@ -84,11 +71,12 @@ interface RequestOptions {
   method?: string
   body?: unknown
   params?: Params
-  key?: string
+  /** a 401 is the answer, not an ended session (sign-in, setup) */
+  quiet401?: boolean
 }
 
-function buildURL(path: string, params?: Params): string {
-  const url = new URL(path, window.location.origin)
+export function buildURL(path: string, params?: Params): string {
+  const url = new URL(BASE + path, window.location.origin)
   if (params) {
     for (const [k, v] of Object.entries(params)) {
       if (v !== undefined && v !== null && v !== "") url.searchParams.set(k, String(v))
@@ -98,9 +86,8 @@ function buildURL(path: string, params?: Params): string {
 }
 
 async function send(path: string, opts: RequestOptions = {}): Promise<Response> {
-  const key = opts.key ?? getStoredKey()
-  const headers: Record<string, string> = { Accept: "application/json" }
-  if (key) headers["Authorization"] = `Bearer ${key}`
+  // X-Requested-With: the engine refuses cookie requests that change something without it.
+  const headers: Record<string, string> = { Accept: "application/json", "X-Requested-With": "ota-console" }
   let body: BodyInit | undefined
   if (opts.body instanceof FormData) {
     body = opts.body
@@ -110,7 +97,7 @@ async function send(path: string, opts: RequestOptions = {}): Promise<Response> 
   }
   let res: Response
   try {
-    res = await fetch(buildURL(path, opts.params), { method: opts.method ?? "GET", headers, body })
+    res = await fetch(buildURL(path, opts.params), { method: opts.method ?? "GET", headers, body, credentials: "same-origin" })
   } catch {
     throw new ApiError(0, "The engine could not be reached. Check the network connection.")
   }
@@ -122,7 +109,7 @@ async function send(path: string, opts: RequestOptions = {}): Promise<Response> 
     } catch {
       // body was not JSON
     }
-    if (res.status === 401 && opts.key === undefined) {
+    if (res.status === 401 && !opts.quiet401) {
       unauthorizedHandler?.()
     }
     throw new ApiError(res.status, message)
@@ -165,9 +152,9 @@ const post = <T>(path: string, body?: unknown) => one<T>(path, { method: "POST",
 const put = <T>(path: string, body: unknown) => one<T>(path, { method: "PUT", body })
 const del = <T = unknown>(path: string, body?: unknown) => one<T>(path, { method: "DELETE", body })
 
-/** Fetches a file with the key and saves it in the browser. */
-export async function download(path: string, filename: string) {
-  const res = await send(path)
+/** Fetches a file and saves it in the browser. */
+export async function download(path: string, filename: string, params?: Params) {
+  const res = await send(path, { params })
   const blob = await res.blob()
   const url = URL.createObjectURL(blob)
   const a = document.createElement("a")
@@ -182,13 +169,37 @@ export async function download(path: string, filename: string) {
 const V1 = "/api/v1"
 
 export const authAPI = {
-  me: (key?: string) => one<Me>(`${V1}/me`, { key }),
+  me: () => one<Me>(`${V1}/me`, { quiet401: true }),
+  status: () => one<{ users: boolean }>(`${V1}/auth/status`),
+  signIn: (username: string, password: string) =>
+    one<Me>(`${V1}/auth/sign-in`, { method: "POST", body: { username, password }, quiet401: true }),
+  setup: (body: { api_key: string; username: string; display_name: string; password: string }) =>
+    one<Me>(`${V1}/auth/setup`, { method: "POST", body, quiet401: true }),
+  signOut: () => one<null>(`${V1}/auth/sign-out`, { method: "POST", body: {} }),
+  changePassword: (current_password: string, new_password: string) =>
+    post<Me>(`${V1}/me/password`, { current_password, new_password }),
 }
 
 export const keysAPI = {
   list: () => list<ApiKey>(`${V1}/keys`, { page_size: 100 }),
-  create: (body: { name: string; scope: Scope }) => post<CreatedApiKey>(`${V1}/keys`, body),
+  create: (body: { name: string; role: Role }) => post<CreatedApiKey>(`${V1}/keys`, body),
   revoke: (id: string) => del<ApiKey>(`${V1}/keys/${id}`),
+}
+
+export const usersAPI = {
+  list: () => many<User>(`${V1}/users`),
+  create: (body: { username: string; display_name: string; role: Role; password: string }) => post<User>(`${V1}/users`, body),
+  update: (id: string, body: { display_name?: string; role?: Role; disabled?: boolean; password?: string }) =>
+    put<User>(`${V1}/users/${id}`, body),
+}
+
+export const auditAPI = {
+  list: (params?: Params) => list<AuditEvent>(`${V1}/audit`, params),
+  export: (params?: Params) => download(`${V1}/audit/export`, "audit.csv", params),
+}
+
+export const keystoreAPI = {
+  status: () => one<KeystoreStatus>(`${V1}/keystore`),
 }
 
 export const profilesAPI = {

@@ -9,7 +9,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Label } from "@/components/ui/label"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { BackLink, DefinitionList, ErrorBox, Notice, PageHeader } from "@/components/common"
-import { RequireScope } from "@/components/require-scope"
+import { RequirePermission } from "@/components/require-permission"
 import { cardsAPI } from "@/lib/api"
 import { hexProblem, iccidProblem, imsiProblem, msisdnProblem } from "@/lib/format"
 
@@ -183,8 +183,8 @@ function ImportCards() {
 
 export default function ImportPage() {
   return (
-    <RequireScope scope="operate">
+    <RequirePermission need="keys">
       <ImportCards />
-    </RequireScope>
+    </RequirePermission>
   )
 }

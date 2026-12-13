@@ -1,15 +1,21 @@
 # OTA Platform REST API v1
 
 Base path `/api/v1`. JSON only. The engine serves the web console from the same origin
-(`OTA_WEB_DIR`), so the console calls relative paths (`/api/v1/...`).
+(`OTA_WEB_DIR`); behind the IDNTEQ console's proxy the same paths sit under a prefix
+(`/p/<instance>/api/v1/...`, see `integration.md`).
 
 ## Conventions
 
-- **Auth:** `Authorization: Bearer <api key>`. WebSocket: `/ws?token=<api key>`.
+- **Auth:** machines send `Authorization: Bearer <api key>` (WebSocket: `/ws?token=<api key>`).
+  People sign in to the console with a user name and password and then send the session
+  cookie; behind the IDNTEQ console its signed identity header names the user. A request
+  with the cookie or the identity header that changes something (anything but GET) must
+  also carry `X-Requested-With` (any value), which a page on another site cannot send.
 - **Single resource:** `{"data": {...}}`. **List:** `{"data": [...], "total": N, "page": 1,
   "page_size": 20, "total_pages": 1}` (`page`, `page_size` ≤ 100 as query parameters).
 - **Errors:** `{"error": "text for a person"}` with
-  400 (malformed request), 401 (no or unknown key), 403 (key lacks the scope),
+  400 (malformed request), 401 (not signed in, unknown key, session ended), 403 (the role
+  does not allow it, or a password change is due),
   404 (unknown id), 409 (conflict: duplicate ICCID/MSISDN/name, campaign not in a state
   that allows the action), 422 (well-formed but invalid values, e.g. a bad PLMN),
   500 (engine fault).
@@ -19,23 +25,61 @@ Base path `/api/v1`. JSON only. The engine serves the web console from the same 
 - **IDs** are UUIDs.
 - **Deletes** answer `{"data": {"id": ...}}`.
 
-## Keys and scopes
+## Users, roles and the audit trail
 
-| Scope | Can |
-|---|---|
-| `read` | every GET |
-| `operate` | read + cards, card groups, scripts, CAP files, campaigns (create, start, pause, resume, abort, retry), template builds |
-| `admin` | operate + profiles/applications (keysets, TARs), card key imports, API keys, settings, debug |
+Every caller has one role. Users (people) and API keys (machines) use the same roles; the
+IDNTEQ console forwards `viewer`, `operator` or `admin`.
 
-The key in the engine's `API_KEY` environment variable is the bootstrap admin key
-(name `bootstrap`). Other keys live in the database (only a SHA-256 hash is stored).
-
-| Method and path | Scope | Body / result |
+| Role | Permissions | Can |
 |---|---|---|
-| `GET /me` | read | `{data: {id, name, scope}}` (`id` is `bootstrap` for the env key) |
-| `GET /keys` | admin | list of `{id, name, scope, prefix, created_at, last_used_at, revoked_at}` (`prefix` = first 8 characters of the key) |
-| `POST /keys` | admin | `{name, scope}` → 201 `{data: {id, name, scope, prefix, created_at, key}}`. `key` is shown only here |
+| `viewer` | read | every GET except keys, users and the audit trail |
+| `operator` | read, operate | viewer + cards and card groups without keys, scripts, CAP files, campaigns (create, start, pause, resume, abort, retry, throttle, schedule), template builds, simulations |
+| `key_custodian` | read, keys | viewer + card keys: cards with keys, `POST /cards/import`, `PUT /cards/:id/scp81`, key imports, key store status |
+| `admin` | read, operate, keys, admin | everything: also profiles and applications, location tables, users, API keys, the audit trail, debug |
+
+A card write that carries a key (`kic`, `kid`, `kek`) needs the keys permission; the same
+write without keys needs operate. Keys are never returned, only their check values.
+
+The key in the engine's `API_KEY` environment variable is the bootstrap admin key (name
+`bootstrap`). Other keys live in the database (only a SHA-256 hash is stored).
+
+| Method and path | Permission | Body / result |
+|---|---|---|
+| `GET /auth/status` | none | `{data: {users}}`; `users: false` on a new installation |
+| `POST /auth/setup` | none | `{api_key, username, display_name, password}`: the first user, an admin, only while there is none; `api_key` must be an admin key (the engine's `API_KEY`). 201 with the session cookie and Me; 403 for another key; 409 once a user exists |
+| `POST /auth/sign-in` | none | `{username, password}` → Me and the session cookie `ota_session` (HttpOnly, SameSite Strict, Secure over HTTPS; 12 hours, ends after 2 hours without a request). 401 for a wrong name or password; after 5 failures for one name sign-in pauses (1, 2, 4, 8, 16 minutes), after 20 from one address in 10 minutes for 10 minutes (429 with `Retry-After`) |
+| `POST /auth/sign-out` | read | 204; ends this session |
+| `GET /me` | read | Me: `{kind, id, name, display_name?, role, permissions, must_change_password?}`; `kind` is `user`, `key` (`id` `bootstrap` for the env key) or `console` |
+| `POST /me/password` | read | `{current_password, new_password}` (users only; at least 12 characters) → Me; ends the user's other sessions |
+| `GET /users` | admin | `[{id, username, display_name, role, must_change_password, created_by, created_at, last_sign_in_at, disabled_at}]` |
+| `POST /users` | admin | `{username, display_name, role, password}` → 201. User names are 2 to 64 of `a-z 0-9 . _ @ -`, stored in lower case. The user must change the password at the first sign-in |
+| `PUT /users/:id` | admin | `{display_name?, role?, disabled?, password?}`. A new role, disabling and a password reset end the user's sessions; a reset password must be changed at the next sign-in. 409 when no enabled admin would be left, or for disabling yourself. Users are never deleted |
+| `GET /keys` | admin | list of `{id, name, role, prefix, created_by, created_at, last_used_at, revoked_at}` (`prefix` = first 8 characters of the key) |
+| `POST /keys` | admin | `{name, role}` → 201 `{data: {id, name, role, prefix, created_at, key}}`. `key` is shown only here |
 | `DELETE /keys/:id` | admin | revokes → `{data: {...revoked_at}}` |
+| `GET /audit?actor=&action=&object_type=&object_id=&outcome=&from=&to=` | admin | paginated AuditEvent list, newest first. `action` matches a prefix (`campaign.`), `actor` a part of the name, `from`/`to` are RFC 3339 |
+| `GET /audit/export` (same filters) | admin | CSV, oldest first |
+
+Until a user whose password an admin set has changed it, only `GET /me`, `POST
+/me/password` and sign-out answer (403 otherwise).
+
+**Audit trail.** Every request that changes something is recorded once it is answered,
+also when it was refused (`denied`, a 403) or failed (`failed`); so are sign-ins (with the
+name that was tried), card and campaign result exports, audit exports and the engine's own
+scheduled starts (actor `engine`). Request bodies are never recorded: an event holds names,
+counts and IDs, never key values, passwords or API keys. The table is append-only in the
+database (a trigger refuses UPDATE, DELETE and TRUNCATE).
+
+AuditEvent: `{id, at, actor_kind (user|key|console|engine|anonymous), actor_id, actor_name,
+actor_role, action, object_type, object_id, outcome (ok|denied|failed), status, summary,
+details, remote_addr}`. Actions: `campaign.create|start|pause|resume|abort|retry_failed|throttle|schedule|export`,
+`card.create|update|delete|import|export|scp81_keys`, `key.import`, `card_group.*`,
+`profile.*`, `application.*`, `script.*`, `cap_file.*`, `simulation.*`, `locations.*`,
+`user.create|update|password_change`, `api_key.create|revoke`, `auth.setup|sign_in|sign_out`,
+`smsc_link.switch`, `audit.export`, `template.build`.
+
+`created_by` columns (campaigns, CAP files, key imports, users, API keys, simulations)
+hold the actor: the user name, `key:<name>` or `console:<name>`.
 
 ## Profiles and applications (keysets and TARs)
 
@@ -60,7 +104,7 @@ por_protocol, por_ciphered, por_cert_mode}`
 | `por_mode` | `NO_REPLY`, `REPLY_ALWAYS`, `REPLY_ON_ERROR` |
 | `por_protocol` | `SMS_DELIVER_REPORT` (PoR in the delivery report), `SMS_SUBMIT` (separate SMS from the card) |
 
-| Method and path | Scope |
+| Method and path | Permission |
 |---|---|
 | `GET /profiles?search=` | read (list, each with `applications`) |
 | `POST /profiles` `{name, pid, dcs, buffer_size, max_concat_sms, applications?: [...]}` | admin → 201 |
@@ -75,12 +119,12 @@ Card: `{id, iccid, imsi, msisdn, profile_id, profile_name, status, created_at, b
 Keys are write-only: they go to the key store (see Card keys), which lists them by key
 check value, never by value.
 
-| Method and path | Scope | Notes |
+| Method and path | Permission | Notes |
 |---|---|---|
 | `GET /cards?q=&profile_id=&status=` | read | `q` matches ICCID, IMSI or MSISDN |
-| `POST /cards` `{iccid, imsi, msisdn, profile_id, kic, kid, kek?, status?}` | operate | 201; 409 if the ICCID or MSISDN exists; 422 on bad digits/keys. `kic`/`kid` are the card's KIc/KID key values in hex (16, 24 or 32 bytes for AES, 8, 16 or 24 for DES, checked against the algorithms of the profile's applications). ICCID 18–20 digits (a trailing F is allowed), IMSI 6–15 digits (not unique), MSISDN 1–15 digits without +. The keys are stored in every SCP80 key set the profile's applications use (`kic`, `kek` in each `kic_keyset_id`, `kid` in each `kid_keyset_id`; key set 1 if the profile has none) |
+| `POST /cards` `{iccid, imsi, msisdn, profile_id, kic?, kid?, kek?, status?}` | operate, or keys with any key | 201; 409 if the ICCID or MSISDN exists; 422 on bad digits/keys. `kic`/`kid` are the card's KIc/KID key values in hex (16, 24 or 32 bytes for AES, 8, 16 or 24 for DES, checked against the algorithms of the profile's applications). ICCID 18–20 digits (a trailing F is allowed), IMSI 6–15 digits (not unique), MSISDN 1–15 digits without +. The keys are stored in every SCP80 key set the profile's applications use (`kic`, `kek` in each `kic_keyset_id`, `kid` in each `kid_keyset_id`; key set 1 if the profile has none) |
 | `GET /cards/:id` | read | |
-| `PUT /cards/:id` (same fields, all optional) | operate | a given key replaces that key in the profile's key sets; `kek: ""` removes the KIK |
+| `PUT /cards/:id` (same fields, all optional) | operate, or keys with any key | a given key replaces that key in the profile's key sets; `kek: ""` removes the KIK |
 | `DELETE /cards/:id` | operate | 409 while a campaign exchanges with the card or a running, paused or scheduled campaign targets it |
 | `GET /cards/:id/counters` | read | `[{application_id, application_name, tar, counter}]` |
 | `GET /cards/:id/messages` | read | paginated Message list for this card, newest first |
@@ -113,10 +157,10 @@ value (any method for the algorithm unless `kcv_method` names one; `kcv_source:
 received`); without one the store computes it (`aes_01`, `des_zero` or `sha1`; `kcv_source:
 computed`).
 
-| Method and path | Scope | Body / result |
+| Method and path | Permission | Body / result |
 |---|---|---|
-| `POST /key-imports` | admin | Loads the keys of up to 100 000 cards in one transaction: all or nothing. 201 `{data: ImportResult}`; with `dry_run` 200 and nothing stored; 422 `{error, error_count, details: [{line, iccid, kvn, kid, message}]}` (at most 1000 details) and nothing stored. No response carries key material |
-| `GET /key-imports` | admin | paginated `[{id, source, mode, verify_kcv, cards, keys, created_by, created_at}]` (committed batches) |
+| `POST /key-imports` | keys | Loads the keys of up to 100 000 cards in one transaction: all or nothing. 201 `{data: ImportResult}`; with `dry_run` 200 and nothing stored; 422 `{error, error_count, details: [{line, iccid, kvn, kid, message}]}` (at most 1000 details) and nothing stored. No response carries key material |
+| `GET /key-imports` | keys | paginated `[{id, source, mode, verify_kcv, cards, keys, created_by, created_at}]` (committed batches) |
 
 Request:
 
@@ -163,11 +207,11 @@ card_id, status: inserted|updated|rejected, inserted, updated}], error_count, er
 Present when the engine runs with SCP81 (`SCP81_SOCKET_DIR`); otherwise these return
 409 and the SCP81 templates are not listed. See [scp81.md](scp81.md).
 
-| Method | Path | Scope | |
+| Method | Path | Permission | |
 |---|---|---|---|
 | GET | `/scp81` | read | `{enabled, admin_path, connect_ip, connect_port, http_host, rfm_aid, psk_derivers}` |
 | GET | `/cards/:id/scp81` | read | the card's settings and the endpoint in force (404 if none) |
-| PUT | `/cards/:id/scp81` | admin | create or replace the settings |
+| PUT | `/cards/:id/scp81` | keys | create or replace the settings |
 | PUT | `/card-groups/:id/scp81-endpoint` | operate | `{connect_ip, connect_port, http_host}` for the group's cards |
 | DELETE | `/card-groups/:id/scp81-endpoint` | operate | remove it |
 | GET | `/scp81/sessions` | read | `?card_id=&campaign_id=&status=`, newest first |
@@ -237,7 +281,7 @@ script_hex, expect_response}]}`
 - `max_attempts`: sends per card and step (1 = no retry). Default 1. See
   [resends](#resends-and-unknown-outcomes).
 
-| Method and path | Scope | Body / notes |
+| Method and path | Permission | Body / notes |
 |---|---|---|
 | `GET /campaigns?status=&search=` | read | list (each with `stats`, without `commands`) |
 | `POST /campaigns` | operate | see below → 201 `{data: Campaign}` |
@@ -342,7 +386,7 @@ PoR: `{status_code, status_text, ok, authenticated, tar, counter, commands_execu
 last_sw, response_data_hex, transport}`; `counter` is 10 lowercase hex digits; `transport` is `deliver_report` (PoR carried in
 the network's delivery receipt) or `mo_sms` (a separate deliver_sm).
 
-| Method and path | Scope |
+| Method and path | Permission |
 |---|---|
 | `GET /monitoring/messages?campaign_id=&card_id=&msisdn=&direction=&status=&from=&to=` | read (newest first, paginated; `direction` `MT`/`MO`, `from`/`to` RFC 3339) |
 | `GET /monitoring/messages/:id` | read |
@@ -358,7 +402,7 @@ Outcomes, in the order of every count array: `not_started, waiting, done, not_de
 refused, no_reply, other_failed, skipped`. Map cells are S2 cells at levels 2, 4, 6, 8, 10
 and 12 (about 1,800 km to 2 km across), named by their S2 token.
 
-| Method and path | Scope | Result |
+| Method and path | Permission | Result |
 |---|---|---|
 | `GET /campaigns/:id/globe` | read | `{data: {simulated: false, outcomes, totals, unlocated, sims, settled, rate_per_sec, eta_seconds, cursor, levels, max_cells, campaign: {id, name, status}}}`. `totals` counts every card, `unlocated` those without a position yet. `rate_per_sec` is cards settled per second over the last minute, `eta_seconds` null when nothing settles |
 | `GET /campaigns/:id/globe/cells?level=&lat=&lon=&radius=&since=` | read | `{data: {simulated, level, since, cursor, cells: [[token, lat, lon, n0, ..., n7], ...], query_ms}}`. The cells within `radius` degrees (0.01 to 180, default 90: half the globe) of `lat`,`lon`. Without `since` at most 20,000 cells: a level with more drops to a coarser one (`level` says which). With `since` = an earlier `cursor`, only the cells changed since then, all-zero counts meaning the cell emptied. Gzip when the client accepts it |
@@ -370,7 +414,7 @@ and 12 (about 1,800 km to 2 km across), named by their S2 token.
 Made-up campaigns for trying the globe at scale. They live in their own tables, never touch
 cards, campaigns or messages, and every answer carries `simulated: true`.
 
-| Method and path | Scope | Body / result |
+| Method and path | Permission | Body / result |
 |---|---|---|
 | `GET /simulations` | read | list of simulations |
 | `POST /simulations` | operate | `{name, sims (1 to 10,000,000), rate_per_sec (1 to 100,000, default 400), start_percent (0 to 100), issues: [issue]}` → 201 simulation, status `generating` until its SIMs exist |
@@ -386,7 +430,7 @@ other_failed), rate (above 0, at most 1: the share of SIMs in the area that get 
 
 ### Location tables
 
-| Method and path | Scope | Body / result |
+| Method and path | Permission | Body / result |
 |---|---|---|
 | `GET /locations` | read | `{data: {switches, regions, switches_imported_at, cells, cells_imported_at}}` |
 | `GET /locations/switches` | read | list of `{gt_prefix, name, region, lat, lon}` |
@@ -428,10 +472,13 @@ The engine serves the static console export in `OTA_WEB_DIR` for paths no route 
 `/api/...`, `/ws` and `/debug/...` never fall back to the console. `ALLOWED_ORIGINS`
 (comma-separated) adds CORS origins for other front ends.
 
-**Embedded:** a request with `X-Embedded: 1` gets its HTML page marked (`<html
-data-embedded="1">`) and the page leaves out the console's sidebar and top bar, for an app
-that frames the console. `?embedded=1` on the URL does the same for the browser tab
-(`?embedded=0` ends it).
+**Embedded:** a request with `X-Idnteq-Embed: 1` or `?embed=1` gets its HTML page marked
+(`<html data-embedded="1">`) and the page leaves out the console's sidebar and top bar, for
+an app that frames the console. `?embed=1` is kept for the browser tab (`?embed=0` ends it).
+
+**Prefix:** behind a proxy that mounts the console under a path, the proxy sends
+`X-Forwarded-Prefix: /p/<instance>` and every page, script and API call of the console
+uses that prefix.
 
 **Widgets:** `/ui/widgets.js` is an ES module with the console's custom elements for other
 apps, at present `<idnteq-campaign-globe>` (see `campaign-globe.md`).

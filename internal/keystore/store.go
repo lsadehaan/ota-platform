@@ -35,6 +35,18 @@ func NewStore(db *gorm.DB, wrap KeyWrapper, transport TransportUnwrapper) *Store
 // Call it at wiring time, before the store is used.
 func (s *Store) OnPSKChanged(h PSKHook) { s.pskHooks = append(s.pskHooks, h) }
 
+// MasterKeyID names the master key new keys are wrapped with.
+func (s *Store) MasterKeyID() string { return s.wrap.KeyID() }
+
+// Backend says where the master key lives: "software" (OTA_KEYSTORE_MASTER_KEY
+// in the engine's memory) or the name of a hardware module.
+func (s *Store) Backend() string {
+	if b, ok := s.wrap.(interface{ Backend() string }); ok {
+		return b.Backend()
+	}
+	return "software"
+}
+
 // DB returns the store's database handle.
 func (s *Store) DB() *gorm.DB { return s.db }
 

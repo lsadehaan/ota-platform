@@ -2,6 +2,7 @@
 
 import React, { createContext, useContext, useEffect, useState } from "react"
 import type { RuntimeConfig } from "./types"
+import { BASE } from "./base"
 
 const DEFAULTS: RuntimeConfig = { product_name: "OTA Platform", sim_view_url: "", lab: false }
 
@@ -28,7 +29,7 @@ export function ConfigProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     let cancelled = false
-    fetch("/config.json", { cache: "no-store" })
+    fetch(`${BASE}/config.json`, { cache: "no-store" })
       .then((r) => (r.ok ? r.json() : {}))
       .catch(() => ({}))
       .then((raw: Partial<RuntimeConfig>) => {

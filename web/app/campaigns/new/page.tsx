@@ -23,7 +23,7 @@ import {
   Steps,
 } from "@/components/common"
 import { CardPicker } from "@/components/card-picker"
-import { RequireScope } from "@/components/require-scope"
+import { RequirePermission } from "@/components/require-permission"
 import {
   initialParamValues,
   paramPayload,
@@ -660,8 +660,8 @@ function NewCampaign() {
 
 export default function NewCampaignPage() {
   return (
-    <RequireScope scope="operate">
+    <RequirePermission need="operate">
       <NewCampaign />
-    </RequireScope>
+    </RequirePermission>
   )
 }

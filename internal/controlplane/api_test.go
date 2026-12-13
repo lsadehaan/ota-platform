@@ -13,7 +13,7 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-func TestAuthAndScopes(t *testing.T) {
+func TestAuthAndRoles(t *testing.T) {
 	e := newEnv(t)
 
 	if r := e.request("GET", "/api/v1/me", "", nil); r.Status != http.StatusUnauthorized {
@@ -23,27 +23,27 @@ func TestAuthAndScopes(t *testing.T) {
 		t.Fatalf("unknown key: %d", r.Status)
 	}
 	me := e.must(200, "GET", "/api/v1/me", nil).data()
-	if me["id"] != "bootstrap" || me["name"] != "bootstrap" || me["scope"] != "admin" {
+	if me["id"] != "bootstrap" || me["name"] != "bootstrap" || me["role"] != "admin" || me["kind"] != "key" {
 		t.Fatalf("bootstrap me: %v", me)
 	}
 
-	created := e.must(201, "POST", "/api/v1/keys", map[string]any{"name": "reader", "scope": "read"}).data()
+	created := e.must(201, "POST", "/api/v1/keys", map[string]any{"name": "reader", "role": "viewer"}).data()
 	readKey := created["key"].(string)
 	if !strings.HasPrefix(readKey, "otap_") || len(readKey) != 5+43 || created["prefix"] != readKey[:8] {
 		t.Fatalf("created key: %v", created)
 	}
-	if r := e.admin("POST", "/api/v1/keys", map[string]any{"name": "reader", "scope": "read"}); r.Status != http.StatusConflict {
+	if r := e.admin("POST", "/api/v1/keys", map[string]any{"name": "reader", "role": "viewer"}); r.Status != http.StatusConflict {
 		t.Fatalf("duplicate key name: %d", r.Status)
 	}
-	if r := e.admin("POST", "/api/v1/keys", map[string]any{"name": "x", "scope": "root"}); r.Status != http.StatusUnprocessableEntity {
-		t.Fatalf("bad scope: %d", r.Status)
+	if r := e.admin("POST", "/api/v1/keys", map[string]any{"name": "x", "role": "root"}); r.Status != http.StatusUnprocessableEntity {
+		t.Fatalf("bad role: %d", r.Status)
 	}
 	if n := e.count("SELECT count(*) FROM api_keys WHERE key_hash = sha256(?::bytea)", readKey); n != 1 {
 		t.Fatalf("stored hash: %d", n)
 	}
-	opKey := e.must(201, "POST", "/api/v1/keys", map[string]any{"name": "operator", "scope": "operate"}).data()["key"].(string)
+	opKey := e.must(201, "POST", "/api/v1/keys", map[string]any{"name": "operator", "role": "operator"}).data()["key"].(string)
 
-	if r := e.request("GET", "/api/v1/me", readKey, nil); r.Status != 200 || r.data()["scope"] != "read" || r.data()["name"] != "reader" {
+	if r := e.request("GET", "/api/v1/me", readKey, nil); r.Status != 200 || r.data()["role"] != "viewer" || r.data()["name"] != "reader" {
 		t.Fatalf("read key me: %d %s", r.Status, r.Raw)
 	}
 	if r := e.request("GET", "/api/v1/cards", readKey, nil); r.Status != 200 {
@@ -340,7 +340,7 @@ func TestTemplateCampaign(t *testing.T) {
 	params := camp["template_params"].(map[string]any)
 	if camp["status"] != "draft" || camp["campaign_type"] != "rfm" || camp["template_id"] != "rfm_update_fplmn" ||
 		len(cmds) != 1 || cmd["script_hex"] != fplmnScript || cmd["tar"] != "b00011" || cmd["expect_response"] != true ||
-		cmd["sequence"].(float64) != 1 || camp["created_by"] != "bootstrap" || camp["summary"] == "" ||
+		cmd["sequence"].(float64) != 1 || camp["created_by"] != "key:bootstrap" || camp["summary"] == "" ||
 		camp["max_attempts"].(float64) != 2 || params["plmns"].([]any)[0] != "00102" || camp["throttle_sms_per_sec"] != nil {
 		t.Fatalf("campaign: %v", camp)
 	}

@@ -113,7 +113,7 @@ func (a *API) uploadCAPFile(c *gin.Context) {
 		return
 	}
 	sum := sha256.Sum256(data)
-	uploader := currentPrincipal(c).Name
+	uploader := currentPrincipal(c).actor()
 	rec := db.CAPFile{
 		ID: uuid.New(), Filename: header.Filename, AID: hex.EncodeToString(parsed.AID), FileData: data,
 		FileSize: len(data), SHA256Hash: hex.EncodeToString(sum[:]), LoadFileHex: hex.EncodeToString(parsed.LoadFile),

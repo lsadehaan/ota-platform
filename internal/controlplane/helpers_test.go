@@ -38,7 +38,8 @@ func truncateAll(t *testing.T, db *gorm.DB) {
 	t.Helper()
 	err := db.Exec(`TRUNCATE profiles, applications, cards, card_counters, campaigns, campaign_commands,
 		campaign_targets, cap_files, scripts, card_groups, card_group_members, campaign_shards,
-		card_execution_states, sms_submission_ledger, message_history, card_leases, api_keys, key_import_batches CASCADE`).Error
+		card_execution_states, sms_submission_ledger, message_history, card_leases, api_keys, key_import_batches,
+		users, user_sessions CASCADE`).Error
 	if err != nil {
 		t.Fatalf("truncate: %v", err)
 	}
@@ -60,6 +61,9 @@ func newEnv(t *testing.T) *env {
 	t.Setenv("API_KEY", bootstrapKey)
 	t.Setenv("OTA_WEB_DIR", "")
 	log := zap.NewNop()
+	if os.Getenv("OTA_TEST_LOG") != "" {
+		log = zap.NewExample()
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	hub := controlplane.NewWSHub(log)
@@ -67,7 +71,10 @@ func newEnv(t *testing.T) *env {
 	qs := pgstore.NewQueryStore(db)
 	ks := keystore.NewStore(db, testWrapper(t), nil)
 	svc := controlplane.NewCampaignService(db, pgstore.NewCoordinationStore(db), qs, hub, log)
-	api := controlplane.NewAPI(db, svc, qs, ks, pgstore.NewCardCounterReader(db, log), hub, log)
+	api, err := controlplane.NewAPI(db, svc, qs, ks, pgstore.NewCardCounterReader(db, log), hub, log)
+	if err != nil {
+		t.Fatal(err)
+	}
 	return &env{t: t, db: db, svc: svc, api: api, router: api.SetupRouter()}
 }
 

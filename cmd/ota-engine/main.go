@@ -194,7 +194,10 @@ func run(ctx context.Context, logger *zap.Logger) error {
 
 	// 10. Campaign service + API.
 	campaignSvc := controlplane.NewCampaignService(database, coordination, queryStore, wsHub, logger.Named("campaign"))
-	api := controlplane.NewAPI(database, campaignSvc, queryStore, keyStore, counterReader, wsHub, logger.Named("api"))
+	api, err := controlplane.NewAPI(database, campaignSvc, queryStore, keyStore, counterReader, wsHub, logger.Named("api"))
+	if err != nil {
+		return err
+	}
 	api.SetChannelStats(bus)
 	if scpMgr != nil {
 		api.SetSCP81(scpMgr)

@@ -173,7 +173,7 @@ colour of its worst failure kind when that kind is clearly above the campaign ra
 cards are doing. The level follows the zoom (cells at least about 4.5 px wide). `window.__globe.stats` gives the frame
 count and draw time for measurements.
 
-Embedded mode (`?embedded=1`, or `X-Embedded: 1` on the request) leaves out the console's
+Embedded mode (`?embed=1`, or `X-Idnteq-Embed: 1` on the request) leaves out the console's
 sidebar and top bar, for an app that frames the console page.
 
 ## Simulator
