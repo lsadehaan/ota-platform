@@ -68,16 +68,15 @@ function Sidebar() {
   }
 
   return (
-    <aside className="fixed left-0 top-0 z-40 h-screen w-60 border-r bg-card">
-      <div className="flex h-14 items-center border-b px-5">
-        <Link href="/" className="flex items-center gap-2 font-semibold">
-          <span className="flex h-8 w-8 items-center justify-center rounded-md bg-primary text-xs font-bold text-primary-foreground">
-            OTA
-          </span>
-          <span className="truncate">{config.product_name}</span>
+    <aside className="fixed left-0 top-0 z-40 flex h-screen w-60 flex-col gap-4 overflow-y-auto border-r bg-background/90 px-3.5 py-5 backdrop-blur">
+      <div className="flex flex-col gap-2 px-2">
+        <Link href="/" className="font-display text-[15px] font-semibold text-foreground">
+          {config.product_name}
         </Link>
+        <span className="text-xs tracking-[var(--ls-label)] text-muted-foreground">IDNTEQ</span>
+        {config.lab && <LabBadge />}
       </div>
-      <nav aria-label="Main" className="flex flex-col gap-1 p-3">
+      <nav aria-label="Main" className="flex flex-col gap-0.5">
         {items.map((item) => {
           const Icon = item.icon
           const active = isActive(item.href)
@@ -87,8 +86,8 @@ function Sidebar() {
               href={item.href}
               aria-current={active ? "page" : undefined}
               className={cn(
-                "flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium transition-colors",
-                active ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-muted hover:text-foreground"
+                "flex items-center gap-3 rounded-md border px-2.5 py-[7px] text-sm transition-colors",
+                active ? "border-line2 bg-accent text-info" : "border-transparent text-muted-foreground hover:bg-well hover:text-foreground"
               )}
             >
               <Icon className="h-4 w-4" />
@@ -101,16 +100,19 @@ function Sidebar() {
   )
 }
 
+/** LAB in the rail of a lab system, as in every IDNTEQ product. */
+function LabBadge() {
+  return (
+    <span className="w-fit rounded border border-warn bg-warn-bg px-2 py-px font-mono text-[10px] font-semibold tracking-[var(--ls-label)] text-warn" title="Lab system">
+      LAB
+    </span>
+  )
+}
+
 function TopBar() {
   const { me, signOut } = useAuth()
-  const config = useConfig()
   return (
-    <header className="sticky top-0 z-30 flex h-14 items-center justify-end gap-3 border-b bg-background/95 px-8 backdrop-blur">
-      {config.lab && (
-        <span className="mr-auto rounded border border-amber-300 bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-800">
-          Lab system
-        </span>
-      )}
+    <header className="sticky top-0 z-30 flex h-14 items-center justify-end gap-3 border-b bg-background/90 px-8 backdrop-blur">
       {me && (
         <>
           <span className="text-sm">
@@ -118,7 +120,7 @@ function TopBar() {
             {me.kind === "key" && <span className="text-muted-foreground"> (API key)</span>}
             {me.kind === "console" && <span className="text-muted-foreground"> (IDNTEQ console)</span>}
           </span>
-          <span className="rounded-full border px-2 py-0.5 text-xs font-medium" title="What you may do">
+          <span className="rounded-full border border-line2 px-2 py-0.5 font-mono text-[length:var(--fs-tiny)] text-muted-foreground" title="What you may do">
             {ROLE_LABEL[me.role]}
           </span>
           {me.kind === "user" && (
@@ -140,6 +142,7 @@ function TopBar() {
 
 function Gate({ children }: { children: React.ReactNode }) {
   const { state } = useAuth()
+  const config = useConfig()
   const [embedded, setEmbedded] = useState(false)
   useEffect(() => setEmbedded(isEmbedded()), [])
   if (state.status === "loading") {
@@ -152,7 +155,16 @@ function Gate({ children }: { children: React.ReactNode }) {
     return <ChangePassword forced />
   }
   if (embedded) {
-    return <main className="p-8">{children}</main>
+    return (
+      <main className="relative p-8">
+        {config.lab && (
+          <div className="absolute right-8 top-3">
+            <LabBadge />
+          </div>
+        )}
+        {children}
+      </main>
+    )
   }
   return (
     <>

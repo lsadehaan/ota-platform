@@ -41,6 +41,7 @@ function ScriptView({ id }: { id: string }) {
   return (
     <div className="max-w-3xl space-y-4">
       <PageHeader
+        kicker="Script"
         back={<BackLink href="/scripts/">Scripts</BackLink>}
         title={s.name}
         description={`${s.command_count} command${s.command_count === 1 ? "" : "s"} · version ${s.version} · changed ${formatDateTime(s.updated_at)}${

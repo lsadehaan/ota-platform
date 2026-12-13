@@ -1,5 +1,5 @@
-/* Campaign globe page. Uses the shared lab tokens (styles/lab-tokens.css);
-   everything is scoped under .gp so the rest of the console keeps its look. */
+/* Campaign globe page, on the shared lab tokens (styles/lab-tokens.css).
+   Scoped under .gp. */
 
 .gp {
   color-scheme: dark;

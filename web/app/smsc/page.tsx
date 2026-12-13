@@ -33,7 +33,7 @@ function Sending({ link }: { link: SMSCLink }) {
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="text-base">Sending</CardTitle>
+        <CardTitle>Sending</CardTitle>
         <CardDescription>
           Off holds the new SMS of every campaign: cards wait, none fails for it. The bind stays up, so receipts and answers of SMS already sent
           still come in.
@@ -88,7 +88,7 @@ export default function SMSCLinkPage() {
       <div className="grid gap-6 lg:grid-cols-2">
         <Card>
           <CardHeader>
-            <CardTitle className="flex items-center gap-3 text-base">
+            <CardTitle className="flex items-center gap-3">
               Bind <StatusPill tone={st.tone}>{st.label}</StatusPill>
             </CardTitle>
           </CardHeader>

@@ -175,6 +175,7 @@ function ProfileView({ id }: { id: string }) {
   return (
     <div className="max-w-5xl space-y-6">
       <PageHeader
+        kicker="Profile"
         back={<BackLink href="/profiles/">Profiles</BackLink>}
         title={p.name}
         description={
@@ -202,7 +203,7 @@ function ProfileView({ id }: { id: string }) {
       <ErrorBox error={delProfile.error} />
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">SMS settings</CardTitle>
+          <CardTitle>SMS settings</CardTitle>
         </CardHeader>
         <CardContent>
           <ProfileEditor key={p.id} profile={p} />
@@ -211,7 +212,7 @@ function ProfileView({ id }: { id: string }) {
       <Card>
         <CardHeader className="flex flex-row items-start justify-between space-y-0">
           <div>
-            <CardTitle className="text-base">Applications</CardTitle>
+            <CardTitle>Applications</CardTitle>
             <CardDescription>TAR: which application on the SIM receives the command. Each has its own keys and checks.</CardDescription>
           </div>
           {can("admin") && (

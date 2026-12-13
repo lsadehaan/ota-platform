@@ -154,7 +154,7 @@ script; no map tiles and no outside requests).
 
 | Attribute or member | Meaning |
 |---|---|
-| `campaign` / `simulation` | what to show; without either, the newest running campaign (else the newest one), moving on to a newer one when it starts |
+| `campaign` / `simulation` | what to show; without either, the newest running campaign (else the newest one that has started), moving on to a newer one when it starts |
 | `base` | the engine's base URL, absolute or relative to the page (`/p/<instance>/` behind the IDNTEQ console). Default: the folder above `widgets.js`, so it works behind a proxy under any base path |
 | `instance` | the engine's instance id |
 | `no-summary` | leaves out the ring and outcomes, for a host that shows `<idnteq-ota-campaign-overview>` beside it (`integration.md`) |

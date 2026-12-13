@@ -21,7 +21,7 @@ function KeyStoreStatus() {
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="text-base">Key store</CardTitle>
+        <CardTitle>Key store</CardTitle>
         <CardDescription>Card keys are kept wrapped under the master key. Values are never shown; keys are listed by check value (KCV).</CardDescription>
       </CardHeader>
       <CardContent>
@@ -129,7 +129,7 @@ function LoadFile() {
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="text-base">Load a key file</CardTitle>
+        <CardTitle>Load a key file</CardTitle>
         <CardDescription>
           The card vendor&apos;s perso or key file as it is (.out, CSV, or a key file with a KVN column). The OTA keys go to the key store: KIc, KID
           and KIK of each key set, and the SCP81 PSK and DEK. Ki, OPc and PIN codes in the file are not kept. The cards must exist already.
@@ -250,7 +250,7 @@ function History() {
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="text-base">Loaded files</CardTitle>
+        <CardTitle>Loaded files</CardTitle>
       </CardHeader>
       <CardContent className="space-y-3">
         <ErrorBox error={list.error} />

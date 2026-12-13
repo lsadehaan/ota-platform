@@ -14,7 +14,7 @@ function CountList({ title, help, items }: { title: string; help: string; items:
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="text-base">{title}</CardTitle>
+        <CardTitle>{title}</CardTitle>
         <CardDescription>{help}</CardDescription>
       </CardHeader>
       <CardContent>
@@ -44,7 +44,7 @@ export default function SystemPage() {
       <PageHeader title="System" description="Engine health and the errors of the last 24 hours." />
       <Card>
         <CardHeader>
-          <CardTitle className="flex items-center gap-3 text-base">
+          <CardTitle className="flex items-center gap-3">
             Health
             {health.data && <StatusPill tone={health.data.status === "healthy" ? "success" : "danger"}>{health.data.status}</StatusPill>}
           </CardTitle>
@@ -97,7 +97,7 @@ export default function SystemPage() {
           </div>
           <Card>
             <CardHeader>
-              <CardTitle className="text-base">Campaigns with failed cards</CardTitle>
+              <CardTitle>Campaigns with failed cards</CardTitle>
             </CardHeader>
             <CardContent>
               {(errors.data.campaign_errors ?? []).length === 0 ? (

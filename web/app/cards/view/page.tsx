@@ -150,6 +150,7 @@ function CardView({ id }: { id: string }) {
   return (
     <div className="max-w-5xl space-y-6">
       <PageHeader
+        kicker="Card"
         back={<BackLink href="/cards/">Cards</BackLink>}
         title={<span className="font-mono">{c.iccid}</span>}
         description={`MSISDN ${c.msisdn} · profile ${c.profile_name}`}
@@ -209,7 +210,7 @@ function CardView({ id }: { id: string }) {
 
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">Counters</CardTitle>
+          <CardTitle>Counters</CardTitle>
           <CardDescription>
             Each application keeps a counter the card checks so old commands cannot be replayed. The engine sends the next value.
           </CardDescription>
@@ -248,7 +249,7 @@ function CardView({ id }: { id: string }) {
 
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">Messages</CardTitle>
+          <CardTitle>Messages</CardTitle>
           <CardDescription>Newest first. Select one for the packet and the decoded PoR.</CardDescription>
         </CardHeader>
         <CardContent className="space-y-3">
@@ -263,7 +264,7 @@ function CardView({ id }: { id: string }) {
       {can("operate") && (
         <Card>
           <CardHeader>
-            <CardTitle className="text-base">Change</CardTitle>
+            <CardTitle>Change</CardTitle>
           </CardHeader>
           <CardContent>
             <EditCard key={c.id} card={c} />

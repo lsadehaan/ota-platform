@@ -2,28 +2,28 @@
 @tailwind components;
 @tailwind utilities;
 
+/* Channel copies of the lab tokens (styles/lab-tokens.css) for Tailwind colours
+   with an opacity modifier. Keep them equal to the tokens. */
 @layer base {
   :root {
-    --background: 0 0% 100%;
-    --foreground: 222.2 84% 4.9%;
-    --card: 0 0% 100%;
-    --card-foreground: 222.2 84% 4.9%;
-    --popover: 0 0% 100%;
-    --popover-foreground: 222.2 84% 4.9%;
-    --primary: 221.2 83.2% 53.3%;
-    --primary-foreground: 210 40% 98%;
-    --secondary: 210 40% 96.1%;
-    --secondary-foreground: 222.2 47.4% 11.2%;
-    --muted: 210 40% 96.1%;
-    --muted-foreground: 215.4 16.3% 46.9%;
-    --accent: 210 40% 96.1%;
-    --accent-foreground: 222.2 47.4% 11.2%;
-    --destructive: 0 84.2% 60.2%;
-    --destructive-foreground: 210 40% 98%;
-    --border: 214.3 31.8% 91.4%;
-    --input: 214.3 31.8% 91.4%;
-    --ring: 221.2 83.2% 53.3%;
-    --radius: 0.5rem;
+    --ui-bg: 6 10 18;          /* --c-bg */
+    --ui-panel: 11 18 32;      /* --c-panel-solid */
+    --ui-well: 8 16 28;        /* --c-well */
+    --ui-track: 20 32 58;      /* --c-track */
+    --ui-line: 26 39 64;       /* --c-line */
+    --ui-line-2: 42 60 92;     /* --c-line-2 */
+    --ui-select: 14 34 51;     /* --c-select */
+    --ui-text: 232 240 250;    /* --c-text */
+    --ui-text-2: 147 167 194;  /* --c-text-2 */
+    --ui-text-3: 95 119 153;   /* --c-text-3 */
+    --ui-accent: 70 217 255;   /* --c-accent */
+    --ui-ok: 52 224 161;       /* --c-ok */
+    --ui-ok-line: 31 107 90;   /* --c-ok-line */
+    --ui-warn: 255 181 71;     /* --c-warn */
+    --ui-warn-bg: 42 30 8;     /* --c-warn-bg */
+    --ui-crit: 255 92 112;     /* --c-crit */
+    --ui-crit-2: 255 138 153;  /* --c-crit-2 */
+    --ui-crit-bg: 42 15 22;    /* --c-crit-bg */
   }
 }
 
@@ -33,16 +33,46 @@
   }
   body {
     @apply bg-background text-foreground;
-    /* lab-tokens.css (globe page) makes the root dark; the rest of the console stays light */
-    color-scheme: light;
+    font-family: var(--f-body);
+    font-size: var(--fs-body);
+    background-image: linear-gradient(var(--c-grid) 1px, transparent 1px),
+      linear-gradient(90deg, var(--c-grid) 1px, transparent 1px);
+    background-size: var(--grid-size) var(--grid-size);
+    background-attachment: fixed;
+  }
+  a {
+    @apply transition-colors;
+  }
+  :focus-visible {
+    outline: none;
+    box-shadow: var(--focus-ring);
+  }
+  input[type="checkbox"],
+  input[type="radio"] {
+    accent-color: var(--c-accent);
+  }
+  select {
+    color-scheme: dark;
   }
 }
 
 @layer components {
   .kicker {
-    @apply font-mono text-xs uppercase tracking-widest text-muted-foreground;
+    font: 500 var(--fs-kicker) var(--f-mono);
+    letter-spacing: var(--ls-kicker);
+    text-transform: uppercase;
+    color: var(--c-accent);
   }
   .notice-warn {
-    @apply rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900;
+    @apply rounded-md border border-warn bg-warn-bg p-3 text-sm text-warn;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition: none !important;
+    animation: none !important;
   }
 }

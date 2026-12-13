@@ -146,7 +146,7 @@ function Members({ groupId }: { groupId: string }) {
     <Card>
       <CardHeader className="flex flex-row items-start justify-between space-y-0">
         <div>
-          <CardTitle className="text-base">{g.data?.name}</CardTitle>
+          <CardTitle>{g.data?.name}</CardTitle>
           {g.data?.description && <CardDescription>{g.data.description}</CardDescription>}
           {g.data?.rule && (
             <CardDescription>

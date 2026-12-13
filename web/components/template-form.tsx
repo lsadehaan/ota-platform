@@ -136,7 +136,7 @@ function PlmnChips({
               {formatPlmn(p)}
               <button
                 type="button"
-                className="rounded-full p-0.5 hover:bg-background"
+                className="rounded-full p-0.5 hover:bg-well"
                 onClick={() => onChange(value.filter((x) => x !== p))}
                 aria-label={`Remove ${formatPlmn(p)}`}
               >
@@ -272,7 +272,7 @@ export function TemplateParamsForm({
                 id={id}
                 rows={3}
                 spellCheck={false}
-                className="flex w-full rounded-md border border-input bg-background px-3 py-2 font-mono text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className="flex w-full rounded-md border border-input bg-well px-3 py-2 font-mono text-sm focus-visible:border-info focus-visible:shadow-none"
                 value={String(values[p.name] ?? "")}
                 onChange={(e) => set(p.name, e.target.value)}
                 aria-describedby={helpId}

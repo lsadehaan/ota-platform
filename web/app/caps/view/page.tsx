@@ -49,6 +49,7 @@ function CapView({ id }: { id: string }) {
   return (
     <div className="max-w-4xl space-y-6">
       <PageHeader
+        kicker="CAP file"
         back={<BackLink href="/caps/">CAP files</BackLink>}
         title={c.filename}
         actions={
@@ -81,7 +82,7 @@ function CapView({ id }: { id: string }) {
       {sections.length > 0 && (
         <Card>
           <CardHeader>
-            <CardTitle className="text-base">Components</CardTitle>
+            <CardTitle>Components</CardTitle>
           </CardHeader>
           <CardContent>
             <ul className="grid gap-1 text-sm sm:grid-cols-2">
@@ -97,7 +98,7 @@ function CapView({ id }: { id: string }) {
       )}
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">Load commands</CardTitle>
+          <CardTitle>Load commands</CardTitle>
           <CardDescription>The GlobalPlatform APDUs that would load this package. For inspection; not sent anywhere.</CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">

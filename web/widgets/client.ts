@@ -67,15 +67,14 @@ export class GlobeClient {
     return this.get<{ data: CellsResult }>(this.path(s, "/cells"), p).then((r) => r.data)
   }
 
-  /** The newest running campaign, else the newest campaign; null when there is none. */
+  /** The newest running campaign, else the newest one that has started, else the newest; null when there is none. */
   async latestCampaign(): Promise<{ id: string; name: string; status: string } | null> {
-    for (const status of ["running", ""]) {
-      const p: Record<string, string> = { page_size: "1" }
-      if (status) p.status = status
-      const r = await this.get<{ data: { id: string; name: string; status: string }[] }>("campaigns", p)
-      if (r.data?.length) return r.data[0]
-    }
-    return null
+    type C = { id: string; name: string; status: string }
+    const running = await this.get<{ data: C[] }>("campaigns", { status: "running", page_size: "1" })
+    if (running.data?.length) return running.data[0]
+    const recent = await this.get<{ data: C[] }>("campaigns", { page_size: "20" })
+    const list = recent.data ?? []
+    return list.find((c) => c.status !== "draft" && c.status !== "scheduled") ?? list[0] ?? null
   }
 
   issues(s: GlobeSource) {

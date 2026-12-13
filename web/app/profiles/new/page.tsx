@@ -50,7 +50,7 @@ function NewProfile() {
       {(presets.data?.length ?? 0) > 0 && (
         <Card>
           <CardHeader>
-            <CardTitle className="text-base">Start from a preset</CardTitle>
+            <CardTitle>Start from a preset</CardTitle>
             <CardDescription>Fills in the settings below. You can still change them.</CardDescription>
           </CardHeader>
           <CardContent>
@@ -79,7 +79,7 @@ function NewProfile() {
       )}
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">Profile</CardTitle>
+          <CardTitle>Profile</CardTitle>
         </CardHeader>
         <CardContent>
           <ProfileFieldsForm value={profile} onChange={setProfile} errors={tried ? pErr : {}} />
@@ -87,7 +87,7 @@ function NewProfile() {
       </Card>
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">First application</CardTitle>
+          <CardTitle>First application</CardTitle>
           <CardDescription>An application is one TAR on the card with its security settings. You can add more later.</CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">

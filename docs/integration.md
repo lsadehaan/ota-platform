@@ -73,7 +73,7 @@ take the host's theme. The web app's own pages use the same elements.
 |---|---|
 | `base` | the engine's base URL: `/` standalone, `/p/<instance>/` behind the console. Default: the folder above `widgets.js`. Every request is built from it |
 | `instance` | the instance id, passed on in events |
-| `campaign`, `simulation` | what to show. Without either: the newest running campaign, else the newest campaign, moving on to a newer one when it starts |
+| `campaign`, `simulation` | what to show. Without either: the newest running campaign, else the newest one that has started, moving on to a newer one when it starts |
 
 `<idnteq-ota-campaign-overview>` shows the campaign's name and status, a progress ring with
 one arc per outcome, the outcomes with their counts, the rate, the time left and the local
