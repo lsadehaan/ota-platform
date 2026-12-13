@@ -3,6 +3,7 @@ package controlplane
 import (
 	"net/http"
 	"runtime/debug"
+	"slices"
 	"sync"
 
 	"github.com/gin-gonic/gin"
@@ -30,6 +31,14 @@ var manifestPages = []integration.Page{
 	{Function: "settings", Label: "Settings", Path: "/settings/", Role: "admin"},
 	{Function: "users", Label: "Users and API keys", Path: "/access/", Role: "admin"},
 	{Function: "audit", Label: "Audit trail", Path: "/audit/", Role: "admin"},
+}
+
+// offeredPages lists the pages this engine offers: the SCP81 sessions only when SCP81 is on.
+func (a *API) offeredPages() []integration.Page {
+	if a.scp81 != nil {
+		return manifestPages
+	}
+	return slices.DeleteFunc(slices.Clone(manifestPages), func(p integration.Page) bool { return p.Function == "sessions" })
 }
 
 // manifestWidgets are the custom elements in /ui/widgets.js.
@@ -63,7 +72,7 @@ func (a *API) getManifest(c *gin.Context) {
 	pages, widgets := []integration.Page{}, []integration.Widget{}
 	if a.webDir != "" {
 		caps = append(caps, "widgets", "embed")
-		pages, widgets = manifestPages, manifestWidgets
+		pages, widgets = a.offeredPages(), manifestWidgets
 	}
 	if a.identity.Enabled() {
 		caps = append(caps, "identity")
