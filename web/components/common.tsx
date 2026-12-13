@@ -33,8 +33,8 @@ export function PageHeader({
             {config.product_name}
             {kicker ? ` · ${kicker}` : ""}
           </span>
-          <h1 className="font-display text-[32px] font-semibold leading-tight tracking-[-0.01em] [overflow-wrap:anywhere]">{title}</h1>
-          {description && <p className="max-w-[820px] text-[length:var(--fs-lede)] text-muted-foreground">{description}</p>}
+          <h1 className="font-display text-[32px] font-semibold leading-tight tracking-[-0.01em] wrap-anywhere">{title}</h1>
+          {description && <p className="max-w-[820px] text-(length:--fs-lede) text-muted-foreground">{description}</p>}
         </div>
         {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
       </div>
@@ -44,7 +44,7 @@ export function PageHeader({
 
 export function StatusPill({ tone, children, className }: { tone: Tone; children: React.ReactNode; className?: string }) {
   return (
-    <span className={cn("inline-flex items-center whitespace-nowrap rounded-full border px-2.5 py-0.5 font-mono text-[length:var(--fs-tiny)] font-medium", TONE_CLASS[tone], className)}>
+    <span className={cn("inline-flex items-center whitespace-nowrap rounded-full border px-2.5 py-0.5 font-mono text-(length:--fs-tiny) font-medium", TONE_CLASS[tone], className)}>
       {children}
     </span>
   )

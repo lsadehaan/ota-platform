@@ -68,12 +68,12 @@ function Sidebar() {
   }
 
   return (
-    <aside className="fixed left-0 top-0 z-40 flex h-screen w-60 flex-col gap-4 overflow-y-auto border-r bg-background/90 px-3.5 py-5 backdrop-blur">
+    <aside className="fixed left-0 top-0 z-40 flex h-screen w-60 flex-col gap-4 overflow-y-auto border-r bg-background/90 px-3.5 py-5 backdrop-blur-sm">
       <div className="flex flex-col gap-2 px-2">
         <Link href="/" className="font-display text-[15px] font-semibold text-foreground">
           {config.product_name}
         </Link>
-        <span className="text-xs tracking-[var(--ls-label)] text-muted-foreground">IDNTEQ</span>
+        <span className="text-xs tracking-(--ls-label) text-muted-foreground">IDNTEQ</span>
         {config.lab && <LabBadge />}
       </div>
       <nav aria-label="Main" className="flex flex-col gap-0.5">
@@ -103,7 +103,7 @@ function Sidebar() {
 /** LAB in the rail of a lab system, as in every IDNTEQ product. */
 function LabBadge() {
   return (
-    <span className="w-fit rounded border border-warn bg-warn-bg px-2 py-px font-mono text-[10px] font-semibold tracking-[var(--ls-label)] text-warn" title="Lab system">
+    <span className="w-fit rounded border border-warn bg-warn-bg px-2 py-px font-mono text-[10px] font-semibold tracking-(--ls-label) text-warn" title="Lab system">
       LAB
     </span>
   )
@@ -112,7 +112,7 @@ function LabBadge() {
 function TopBar() {
   const { me, signOut } = useAuth()
   return (
-    <header className="sticky top-0 z-30 flex h-14 items-center justify-end gap-3 border-b bg-background/90 px-8 backdrop-blur">
+    <header className="sticky top-0 z-30 flex h-14 items-center justify-end gap-3 border-b bg-background/90 px-8 backdrop-blur-sm">
       {me && (
         <>
           <span className="text-sm">
@@ -120,7 +120,7 @@ function TopBar() {
             {me.kind === "key" && <span className="text-muted-foreground"> (API key)</span>}
             {me.kind === "console" && <span className="text-muted-foreground"> (IDNTEQ console)</span>}
           </span>
-          <span className="rounded-full border border-line2 px-2 py-0.5 font-mono text-[length:var(--fs-tiny)] text-muted-foreground" title="What you may do">
+          <span className="rounded-full border border-line2 px-2 py-0.5 font-mono text-(length:--fs-tiny) text-muted-foreground" title="What you may do">
             {ROLE_LABEL[me.role]}
           </span>
           {me.kind === "user" && (

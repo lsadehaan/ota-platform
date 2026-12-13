@@ -1,5 +1,5 @@
 # The console (web/) is a static export; the engine serves it at / from OTA_WEB_DIR.
-FROM node:20-alpine AS web
+FROM node:24-alpine AS web
 WORKDIR /web
 COPY web/package.json web/package-lock.json ./
 RUN npm ci --no-audit --no-fund

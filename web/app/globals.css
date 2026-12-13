@@ -1,30 +1,57 @@
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
+@import "tailwindcss";
 
-/* Channel copies of the lab tokens (styles/lab-tokens.css) for Tailwind colours
-   with an opacity modifier. Keep them equal to the tokens. */
-@layer base {
-  :root {
-    --ui-bg: 6 10 18;          /* --c-bg */
-    --ui-panel: 11 18 32;      /* --c-panel-solid */
-    --ui-well: 8 16 28;        /* --c-well */
-    --ui-track: 20 32 58;      /* --c-track */
-    --ui-line: 26 39 64;       /* --c-line */
-    --ui-line-2: 42 60 92;     /* --c-line-2 */
-    --ui-select: 14 34 51;     /* --c-select */
-    --ui-text: 232 240 250;    /* --c-text */
-    --ui-text-2: 147 167 194;  /* --c-text-2 */
-    --ui-text-3: 95 119 153;   /* --c-text-3 */
-    --ui-accent: 70 217 255;   /* --c-accent */
-    --ui-ok: 52 224 161;       /* --c-ok */
-    --ui-ok-line: 31 107 90;   /* --c-ok-line */
-    --ui-warn: 255 181 71;     /* --c-warn */
-    --ui-warn-bg: 42 30 8;     /* --c-warn-bg */
-    --ui-crit: 255 92 112;     /* --c-crit */
-    --ui-crit-2: 255 138 153;  /* --c-crit-2 */
-    --ui-crit-bg: 42 15 22;    /* --c-crit-bg */
-  }
+/* Every colour, font and radius comes from the shared lab tokens (styles/lab-tokens.css).
+   inline: utilities read the token itself, and opacity modifiers mix it with color-mix(). */
+@theme inline {
+  --color-border: var(--c-line);
+  --color-input: var(--c-line-2);
+  --color-ring: var(--c-accent);
+  --color-background: var(--c-bg);
+  --color-foreground: var(--c-text);
+  --color-primary: var(--c-accent);
+  --color-primary-foreground: var(--c-bg);
+  --color-secondary: var(--c-well);
+  --color-secondary-foreground: var(--c-text);
+  --color-destructive: var(--c-crit);
+  --color-destructive-foreground: var(--c-text);
+  --color-muted: var(--c-well);
+  --color-muted-foreground: var(--c-text-2);
+  --color-faint: var(--c-text-3);
+  --color-accent: var(--c-select);
+  --color-accent-foreground: var(--c-accent);
+  --color-card: var(--c-panel-solid);
+  --color-card-foreground: var(--c-text);
+  --color-well: var(--c-well);
+  --color-track: var(--c-track);
+  --color-line2: var(--c-line-2);
+  --color-info: var(--c-accent);
+  --color-ok: var(--c-ok);
+  --color-ok-line: var(--c-ok-line);
+  --color-warn: var(--c-warn);
+  --color-warn-bg: var(--c-warn-bg);
+  --color-crit: var(--c-crit);
+  --color-crit-text: var(--c-crit-2);
+  --color-crit-bg: var(--c-crit-bg);
+
+  --font-sans: var(--f-body);
+  --font-display: var(--f-display);
+  --font-mono: var(--f-mono);
+
+  --radius-lg: var(--r-card);
+  --radius-md: var(--r-tile);
+  --radius-sm: 6px;
+  --radius-panel: var(--r-panel);
+}
+
+@utility kicker {
+  font: 500 var(--fs-kicker) var(--f-mono);
+  letter-spacing: var(--ls-kicker);
+  text-transform: uppercase;
+  color: var(--c-accent);
+}
+
+@utility notice-warn {
+  @apply rounded-md border border-warn bg-warn-bg p-3 text-sm text-warn;
 }
 
 @layer base {
@@ -43,6 +70,10 @@
   a {
     @apply transition-colors;
   }
+  button:not(:disabled),
+  [role="button"]:not(:disabled) {
+    cursor: pointer;
+  }
   :focus-visible {
     outline: none;
     box-shadow: var(--focus-ring);
@@ -53,18 +84,6 @@
   }
   select {
     color-scheme: dark;
-  }
-}
-
-@layer components {
-  .kicker {
-    font: 500 var(--fs-kicker) var(--f-mono);
-    letter-spacing: var(--ls-kicker);
-    text-transform: uppercase;
-    color: var(--c-accent);
-  }
-  .notice-warn {
-    @apply rounded-md border border-warn bg-warn-bg p-3 text-sm text-warn;
   }
 }
 

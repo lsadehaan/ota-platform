@@ -39,7 +39,7 @@ function ProfileChoice({ profile, active, onChoose }: { profile: Profile; active
       aria-checked={active}
       onClick={onChoose}
       className={cn(
-        "w-full rounded-lg border p-4 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        "w-full rounded-lg border p-4 text-left transition-colors focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring",
         active ? "border-primary ring-1 ring-primary" : "hover:bg-muted/50"
       )}
     >
