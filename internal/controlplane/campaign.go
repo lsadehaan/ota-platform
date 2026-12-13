@@ -157,6 +157,13 @@ func (cs *CampaignService) StartCampaign(ctx context.Context, id uuid.UUID) erro
 		if !slices.Contains(startableStatuses, camp.Status) {
 			return errConflict("The campaign is %s; only a draft or scheduled campaign can start.", camp.Status)
 		}
+		settings, err := loadSettings(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if camp.ApprovedAt == nil && approvalRequired(settings.StartApproval, camp.CampaignType, camp.TemplateID) {
+			return errConflict("The campaign needs the approval of a second person before it starts.")
+		}
 		if cmds, err = loadCommands(ctx, tx, id); err != nil {
 			return err
 		}
@@ -356,10 +363,20 @@ func (cs *CampaignService) RunScheduler(ctx context.Context) {
 	}
 }
 
+// A campaign that still needs its approval waits past its time and starts
+// once approved.
 func (cs *CampaignService) startDue(ctx context.Context) {
+	settings, err := loadSettings(ctx, cs.db)
+	if err != nil {
+		if ctx.Err() == nil {
+			cs.logger.Warn("load scheduled campaigns", zap.Error(err))
+		}
+		return
+	}
 	var ids []uuid.UUID
 	if err := cs.db.WithContext(ctx).Model(&db.Campaign{}).
 		Where("status = ? AND scheduled_at <= ?", "scheduled", time.Now()).
+		Where("NOT ("+approvalPendingSQL(settings.StartApproval)+")").
 		Order("scheduled_at").Pluck("id", &ids).Error; err != nil {
 		if ctx.Err() == nil {
 			cs.logger.Warn("load scheduled campaigns", zap.Error(err))

@@ -69,7 +69,7 @@ type Campaign struct {
 	ID                uuid.UUID         `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
 	Name              string            `gorm:"not null" json:"name"`
 	Status            string            `gorm:"not null;default:'draft'" json:"status"`
-	CampaignType      string            `gorm:"column:campaign_type;not null;default:'script'" json:"campaign_type"` // rfm | script | ram
+	CampaignType      string            `gorm:"column:campaign_type;not null;default:'script'" json:"campaign_type"` // rfm | script | ram | scp81 | key_rotation
 	TemplateID        *string           `gorm:"column:template_id" json:"template_id"`
 	TemplateParams    json.RawMessage   `gorm:"column:template_params;type:jsonb" json:"template_params"`
 	Summary           string            `gorm:"not null;default:''" json:"summary"`
@@ -79,6 +79,9 @@ type Campaign struct {
 	MaxAttempts       int               `gorm:"column:max_attempts;not null;default:1" json:"max_attempts"` // sends per card and step
 	ThrottleSMSPerSec *int              `gorm:"column:throttle_sms_per_sec" json:"throttle_sms_per_sec,omitempty"`
 	MaxConcatOverride *int              `json:"max_concat_override,omitempty"`
+	SendWindow        json.RawMessage   `gorm:"column:send_window;type:jsonb" json:"send_window,omitempty"`
+	ApprovedBy        *string           `json:"approved_by,omitempty"`
+	ApprovedAt        *time.Time        `json:"approved_at,omitempty"`
 	StartedAt         *time.Time        `json:"started_at,omitempty"`
 	CompletedAt       *time.Time        `json:"completed_at,omitempty"`
 	CreatedBy         *string           `json:"created_by,omitempty"`

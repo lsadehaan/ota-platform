@@ -7,7 +7,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Progress } from "@/components/ui/progress"
-import { DefinitionList, ErrorBox, Help, Loading, PageHeader, StatusPill } from "@/components/common"
+import { DefinitionList, ErrorBox, FieldError, Help, Loading, PageHeader, StatusPill } from "@/components/common"
 import { smscAPI } from "@/lib/api"
 import { useAuth } from "@/lib/auth"
 import { formatDateTime } from "@/lib/format"
@@ -75,6 +75,72 @@ function Sending({ link }: { link: SMSCLink }) {
   )
 }
 
+function RateCap({ link }: { link: SMSCLink }) {
+  const { can } = useAuth()
+  const qc = useQueryClient()
+  const [edit, setEdit] = useState(false)
+  const [value, setValue] = useState("")
+  const save = useMutation({
+    mutationFn: () => smscAPI.setRateCap(value.trim() ? parseInt(value, 10) : null),
+    onSuccess: (v) => {
+      qc.setQueryData(["smsc-link"], v)
+      setEdit(false)
+    },
+  })
+  const problem = !value.trim() || (/^\d+$/.test(value.trim()) && +value >= 1 && +value <= 100000) ? null : "Enter 1 to 100000, or leave it empty."
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Rate cap</CardTitle>
+        <CardDescription>
+          The most SMS per second all campaigns together send on this link. A campaign&apos;s own throttle still applies under it. Cards over the
+          rate wait; none fails for it.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        <div className="flex items-center justify-between gap-3">
+          <p className="text-sm font-medium">{link.rate_cap_sms_per_sec ? `${link.rate_cap_sms_per_sec} SMS per second` : "No cap"}</p>
+          {can("admin") && !edit && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                setValue(link.rate_cap_sms_per_sec ? String(link.rate_cap_sms_per_sec) : "")
+                setEdit(true)
+              }}
+            >
+              Change
+            </Button>
+          )}
+        </div>
+        {edit && (
+          <form
+            className="flex flex-wrap items-end gap-3"
+            onSubmit={(e) => {
+              e.preventDefault()
+              if (!problem) save.mutate()
+            }}
+          >
+            <div className="space-y-1.5">
+              <Label htmlFor="rate-cap">SMS per second</Label>
+              <Input id="rate-cap" inputMode="numeric" className="w-32" placeholder="none" value={value} onChange={(e) => setValue(e.target.value)} />
+            </div>
+            <Button type="submit" size="sm" disabled={!!problem || save.isPending}>
+              Save
+            </Button>
+            <Button type="button" variant="ghost" size="sm" onClick={() => setEdit(false)}>
+              Cancel
+            </Button>
+          </form>
+        )}
+        <FieldError message={edit ? problem : null} />
+        <Help>Each engine applies the cap to its own sending. Only admins change it; the change is in the audit trail.</Help>
+        <ErrorBox error={save.error} />
+      </CardContent>
+    </Card>
+  )
+}
+
 export default function SMSCLinkPage() {
   const link = useQuery({ queryKey: ["smsc-link"], queryFn: smscAPI.link, refetchInterval: 3000 })
   if (link.isLoading) return <Loading />
@@ -117,6 +183,7 @@ export default function SMSCLinkPage() {
           </CardContent>
         </Card>
         <Sending link={l} />
+        <RateCap link={l} />
       </div>
     </div>
   )

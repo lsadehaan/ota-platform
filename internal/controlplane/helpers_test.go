@@ -43,8 +43,12 @@ func truncateAll(t *testing.T, db *gorm.DB) {
 	if err != nil {
 		t.Fatalf("truncate: %v", err)
 	}
-	if err := db.Exec(`UPDATE smsc_link SET sending = true, reason = '', changed_by = NULL, changed_at = NULL`).Error; err != nil {
+	if err := db.Exec(`UPDATE smsc_link SET sending = true, reason = '', changed_by = NULL, changed_at = NULL, rate_cap_sms_per_sec = NULL`).Error; err != nil {
 		t.Fatalf("reset smsc_link: %v", err)
+	}
+	if err := db.Exec(`UPDATE engine_settings SET start_approval = 'off', default_send_window = NULL, message_retention_days = 0,
+		updated_by = NULL, updated_at = NULL`).Error; err != nil {
+		t.Fatalf("reset engine_settings: %v", err)
 	}
 }
 
@@ -54,6 +58,7 @@ type env struct {
 	svc    *controlplane.CampaignService
 	api    *controlplane.API
 	router *gin.Engine
+	ks     *keystore.Store
 }
 
 // newEnv gives a test a clean database and the engine's router.
@@ -78,7 +83,7 @@ func newEnv(t *testing.T) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &env{t: t, db: db, svc: svc, api: api, router: api.SetupRouter()}
+	return &env{t: t, db: db, svc: svc, api: api, router: api.SetupRouter(), ks: ks}
 }
 
 // resp is a decoded JSON response.

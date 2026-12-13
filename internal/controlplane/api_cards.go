@@ -504,47 +504,6 @@ func (a *API) deleteCard(c *gin.Context) {
 	single(c, http.StatusOK, gin.H{"id": id})
 }
 
-func (a *API) getCardCounters(c *gin.Context) {
-	id, err := pathUUID(c, "id")
-	if err != nil {
-		a.fail(c, err)
-		return
-	}
-	ctx := c.Request.Context()
-	card, err := a.loadCard(ctx, id)
-	if err != nil {
-		a.fail(c, err)
-		return
-	}
-	var apps []db.Application
-	if err := a.db.WithContext(ctx).Where("profile_id = ?", card.ProfileID).Order("tar").Find(&apps).Error; err != nil {
-		a.fail(c, err)
-		return
-	}
-	values := map[string]int64{}
-	if a.counterRead != nil {
-		recs, err := a.counterRead.GetCountersByCard(ctx, id.String())
-		if err != nil {
-			a.fail(c, err)
-			return
-		}
-		for _, r := range recs {
-			values[r.ApplicationID] = r.CounterValue
-		}
-	}
-	type counterView struct {
-		ApplicationID   uuid.UUID `json:"application_id"`
-		ApplicationName string    `json:"application_name"`
-		TAR             string    `json:"tar"`
-		Counter         int64     `json:"counter"`
-	}
-	out := make([]counterView, 0, len(apps))
-	for _, app := range apps {
-		out = append(out, counterView{app.ID, app.Name, lowerHex(app.TAR), values[app.ID.String()]})
-	}
-	single(c, http.StatusOK, out)
-}
-
 func (a *API) listCardMessages(c *gin.Context) {
 	id, err := pathUUID(c, "id")
 	if err != nil {

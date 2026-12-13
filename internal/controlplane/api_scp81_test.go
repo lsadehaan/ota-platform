@@ -96,6 +96,15 @@ func TestSCP81API(t *testing.T) {
 	if s := e.must(200, "GET", "/api/v1/scp81/sessions?card_id="+id, nil).list(); len(s) != 0 {
 		t.Fatalf("sessions %v", s)
 	}
+	// A session shows its card's ICCID and its campaign's name.
+	e.exec(`INSERT INTO scp81_sessions (campaign_id, card_id, status, cipher) VALUES (?, ?, 'completed', 'TLS_PSK_WITH_AES_128_CBC_SHA256')`, c["id"], id)
+	s := e.must(200, "GET", "/api/v1/scp81/sessions?status=completed&limit=10", nil).list()
+	if len(s) != 1 || s[0].(map[string]any)["campaign_name"] != "scp81 read" || s[0].(map[string]any)["iccid"] == "" {
+		t.Fatalf("session view %v", s)
+	}
+	if r := e.admin("GET", "/api/v1/scp81/sessions?limit=0", nil); r.Status != http.StatusBadRequest {
+		t.Fatalf("limit 0: %d", r.Status)
+	}
 }
 
 // A deployment without SCP81 answers 409 on its endpoints and hides its templates.

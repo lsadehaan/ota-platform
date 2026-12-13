@@ -3,6 +3,7 @@ package globalplatform
 import (
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/des" //nolint:gosec // GP key type '80' is (triple) DES by definition
 	"crypto/rand"
 	"crypto/sha1" //nolint:gosec // GP Amendment B 3.8 defines the PSK KCV on SHA-1.
 	"errors"
@@ -15,13 +16,14 @@ const INSPutKey = 0xD8
 
 // Key types (GPCS table 11-16 and Amendment B 3.8.1).
 const (
+	KeyTypeDES    = 0x80
 	KeyTypeAES    = 0x88
 	KeyTypePSKTLS = 0x85
 )
 
 // PutKeyComponent is one key of a PUT KEY data field, in clear.
 type PutKeyComponent struct {
-	Type  byte   // KeyTypePSKTLS or KeyTypeAES
+	Type  byte   // KeyTypeDES, KeyTypeAES or KeyTypePSKTLS
 	Value []byte // clear key value (never logged)
 }
 
@@ -41,7 +43,8 @@ type PutKeyRequest struct {
 	// (same KVN, KID + 1); an AES key.
 	DEK []byte
 	// Cipher, when set, ciphers a clear key value (whole blocks) instead of
-	// DEK: the hook for HSM backends that do not release the DEK.
+	// DEK: the hook for HSM backends that do not release the DEK, and for a
+	// DES DEK (CipherDES3ECB).
 	Cipher func(clearKey []byte) ([]byte, error)
 	// Rand supplies the padding bytes of PSK keys (Amendment B 3.8: "random
 	// bytes"); nil uses crypto/rand.
@@ -80,6 +83,27 @@ func BuildPutKey(req *PutKeyRequest) ([]byte, error) {
 	data := []byte{req.NewKVN}
 	for i, k := range req.Keys {
 		switch k.Type {
+		case KeyTypeDES:
+			// GPCS 11.8.2.3: '80' L(key data) E(DEK, key) '03' KCV.
+			if len(k.Value) != 16 && len(k.Value) != 24 {
+				return nil, fmt.Errorf("globalplatform: key %d: DES key of %d bytes", i+1, len(k.Value))
+			}
+			if req.Cipher == nil && len(k.Value)%aes.BlockSize != 0 {
+				return nil, fmt.Errorf("globalplatform: key %d: a %d-byte DES key cannot be ciphered with an AES DEK", i+1, len(k.Value))
+			}
+			ct, err := encrypt(k.Value)
+			if err != nil {
+				return nil, fmt.Errorf("globalplatform: key %d: %w", i+1, err)
+			}
+			kcv, err := KCVDES(k.Value)
+			if err != nil {
+				return nil, err
+			}
+			data = append(data, KeyTypeDES)
+			data = appendGPLength(data, len(ct))
+			data = append(data, ct...)
+			data = append(data, 0x03)
+			data = append(data, kcv...)
 		case KeyTypeAES:
 			// AES-192 would need padding the specifications do not define
 			// for PUT KEY; 16 and 32 byte keys only.
@@ -143,6 +167,50 @@ func BuildPutKey(req *PutKeyRequest) ([]byte, error) {
 func KCVPSK(psk []byte) []byte {
 	d := sha1.Sum(psk) //nolint:gosec // specified by Amendment B 3.8
 	return d[:3]
+}
+
+// KCVDES is the key check value of a (triple) DES key: the first three
+// bytes of the key ciphering 8 zero bytes (GPCS 11.1.11).
+func KCVDES(key []byte) ([]byte, error) {
+	b, err := des3(key)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]byte, des.BlockSize)
+	b.Encrypt(out, make([]byte, des.BlockSize))
+	return out[:3], nil
+}
+
+// des3 is triple DES with a 16-byte (K1 K2 K1) or 24-byte key.
+func des3(key []byte) (cipher.Block, error) {
+	switch len(key) {
+	case 16:
+		k := append(append([]byte{}, key...), key[:8]...)
+		defer clear(k)
+		return des.NewTripleDESCipher(k)
+	case 24:
+		return des.NewTripleDESCipher(key)
+	}
+	return nil, fmt.Errorf("globalplatform: DES key of %d bytes", len(key))
+}
+
+// CipherDES3ECB returns a Cipher for PUT KEY under a triple DES DEK (16 or
+// 24 bytes): ECB over whole 8-byte blocks, as SCP02 and the SCP80 KIK use it.
+func CipherDES3ECB(dek []byte) (func([]byte) ([]byte, error), error) {
+	b, err := des3(dek)
+	if err != nil {
+		return nil, err
+	}
+	return func(in []byte) ([]byte, error) {
+		if len(in)%des.BlockSize != 0 {
+			return nil, fmt.Errorf("globalplatform: %d bytes are not whole DES blocks", len(in))
+		}
+		out := make([]byte, len(in))
+		for i := 0; i < len(in); i += des.BlockSize {
+			b.Encrypt(out[i:], in[i:i+des.BlockSize])
+		}
+		return out, nil
+	}, nil
 }
 
 // KCVAES is the key check value of an AES key: the first three bytes of the
@@ -236,15 +304,20 @@ func ParsePutKey(apdu []byte) (*ParsedPutKey, error) {
 		kd := d[off : off+l]
 		off += l
 		e := PutKeyEntry{Type: t}
-		// Both '85' and '88' carry the clear key length before the
-		// ciphered value.
-		kl, kn, err := readGPLength(kd)
-		if err != nil {
-			return nil, err
-		}
-		e.KeyLength, e.Ciphered = kl, kd[kn:]
-		if kl > len(e.Ciphered) {
-			return nil, errors.New("globalplatform: key length exceeds the ciphered data")
+		if t == KeyTypeDES {
+			// '80' has the ciphered key alone: it is as long as the key.
+			e.KeyLength, e.Ciphered = len(kd), kd
+		} else {
+			// '85' and '88' carry the clear key length before the ciphered
+			// value.
+			kl, kn, err := readGPLength(kd)
+			if err != nil {
+				return nil, err
+			}
+			e.KeyLength, e.Ciphered = kl, kd[kn:]
+			if kl > len(e.Ciphered) {
+				return nil, errors.New("globalplatform: key length exceeds the ciphered data")
+			}
 		}
 		if d[off] != 0x03 {
 			return nil, fmt.Errorf("globalplatform: KCV length %02X", d[off])

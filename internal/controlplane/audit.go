@@ -46,6 +46,7 @@ var auditActions = map[string]auditAction{
 	"PUT /api/v1/cards/:id":                         {"card.update", "card"},
 	"DELETE /api/v1/cards/:id":                      {"card.delete", "card"},
 	"PUT /api/v1/cards/:id/scp81":                   {"card.scp81_keys", "card"},
+	"PUT /api/v1/cards/:id/counters/:appId":         {"card.counter_resync", "card"},
 	"PUT /api/v1/card-groups/:id/scp81-endpoint":    {"card_group.scp81_endpoint", "card_group"},
 	"DELETE /api/v1/card-groups/:id/scp81-endpoint": {"card_group.scp81_endpoint_delete", "card_group"},
 	"POST /api/v1/key-imports":                      {"key.import", "key_import"},
@@ -67,6 +68,9 @@ var auditActions = map[string]auditAction{
 	"POST /api/v1/campaigns/:id/retry-failed": {"campaign.retry_failed", "campaign"},
 	"PUT /api/v1/campaigns/:id/throttle":      {"campaign.throttle", "campaign"},
 	"PUT /api/v1/campaigns/:id/schedule":      {"campaign.schedule", "campaign"},
+	"PUT /api/v1/campaigns/:id/send-window":   {"campaign.send_window", "campaign"},
+	"POST /api/v1/campaigns/:id/approve":      {"campaign.approve", "campaign"},
+	"POST /api/v1/key-rotations":              {"key_rotation.create", "campaign"},
 	"GET /api/v1/campaigns/:id/results.csv":   {"campaign.export", "campaign"},
 
 	"POST /api/v1/caps/upload":   {"cap_file.upload", "cap_file"},
@@ -83,6 +87,8 @@ var auditActions = map[string]auditAction{
 	"POST /api/v1/locations/switches":     {"locations.import_switches", "location_table"},
 	"POST /api/v1/locations/cells":        {"locations.import_cells", "location_table"},
 	"PUT /api/v1/smsc/link":               {"smsc_link.switch", "smsc_link"},
+	"PUT /api/v1/smsc/rate-cap":           {"smsc_link.rate_cap", "smsc_link"},
+	"PUT /api/v1/settings":                {"settings.update", "settings"},
 	"GET /api/v1/audit/export":            {"audit.export", "audit"},
 }
 

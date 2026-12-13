@@ -64,7 +64,11 @@ function Actions({ campaign }: { campaign: Campaign }) {
     <div className="flex flex-col items-end gap-2">
       <div className="flex flex-wrap gap-2">
         {(s === "draft" || s === "scheduled") && (
-          <Button onClick={() => act.mutate(() => campaignsAPI.start(id))} disabled={act.isPending}>
+          <Button
+            onClick={() => act.mutate(() => campaignsAPI.start(id))}
+            disabled={act.isPending || (campaign.approval_required && !campaign.approved_by)}
+            title={campaign.approval_required && !campaign.approved_by ? "Needs a second person's approval first" : undefined}
+          >
             <Play className="mr-2 h-4 w-4" /> Start
           </Button>
         )}
@@ -270,7 +274,16 @@ function CampaignView({ id }: { id: string }) {
           <CampaignSettings campaign={c} />
           <DefinitionList
             items={[
-              ["Type", c.campaign_type === "rfm" ? `Template ${c.template_id ?? ""}` : "Raw commands"],
+              [
+                "Type",
+                c.campaign_type === "rfm"
+                  ? `Template ${c.template_id ?? ""}`
+                  : c.campaign_type === "key_rotation"
+                    ? "Key rotation"
+                    : c.campaign_type === "scp81"
+                      ? `SCP81 ${c.template_id ?? ""}`
+                      : "Raw commands",
+              ],
               ["Attempts per card", `${c.max_attempts}`],
               ["Created", `${formatDateTime(c.created_at)}${c.created_by ? ` by ${c.created_by}` : ""}`],
               ["Started", formatDateTime(c.started_at)],

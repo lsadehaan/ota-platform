@@ -37,9 +37,25 @@ func TestManifest(t *testing.T) {
 			t.Errorf("widget tag %s", tag)
 		}
 	}
+	roles := map[string]string{}
 	for _, p := range r.Body["pages"].([]any) {
-		if path := p.(map[string]any)["path"].(string); !strings.HasPrefix(path, "/") {
+		pg := p.(map[string]any)
+		if path := pg["path"].(string); !strings.HasPrefix(path, "/") {
 			t.Errorf("page path %s", path)
+		}
+		role, _ := pg["role"].(string)
+		if extra, ok := pg["roles"].([]any); ok {
+			for _, x := range extra {
+				role += "+" + x.(string)
+			}
+		}
+		roles[pg["path"].(string)] = role
+	}
+	// The management pages carry the role their API needs.
+	for path, want := range map[string]string{"/settings/": "admin", "/key-rotations/": "admin+key_custodian", "/scp81/": "",
+		"/key-imports/": "admin+key_custodian", "/smsc/": ""} {
+		if got, ok := roles[path]; !ok || got != want {
+			t.Errorf("page %s: role %q (listed %v), want %q", path, got, ok, want)
 		}
 	}
 	if s := r.Raw; strings.Contains(string(s), strings.Repeat("s", 32)) {

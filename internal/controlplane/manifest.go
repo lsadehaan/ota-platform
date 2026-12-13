@@ -22,9 +22,12 @@ var manifestPages = []integration.Page{
 	{Function: "scripts", Label: "Scripts", Path: "/scripts/"},
 	{Function: "caps", Label: "CAP files", Path: "/caps/"},
 	{Function: "keys", Label: "Key imports", Path: "/key-imports/", Role: "admin", Roles: []string{RoleKeyCustodian}},
+	{Function: "key_rotation", Label: "Key rotation", Path: "/key-rotations/", Role: "admin", Roles: []string{RoleKeyCustodian}},
 	{Function: "logs", Label: "Messages", Path: "/monitoring/messages/"},
+	{Function: "sessions", Label: "SCP81 sessions", Path: "/scp81/"},
 	{Function: "links", Label: "SMSC link", Path: "/smsc/"},
-	{Function: "settings", Label: "System", Path: "/monitoring/health/"},
+	{Function: "health", Label: "System", Path: "/monitoring/health/"},
+	{Function: "settings", Label: "Settings", Path: "/settings/", Role: "admin"},
 	{Function: "users", Label: "Users and API keys", Path: "/access/", Role: "admin"},
 	{Function: "audit", Label: "Audit trail", Path: "/audit/", Role: "admin"},
 }

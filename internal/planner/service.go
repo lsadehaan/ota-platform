@@ -42,7 +42,8 @@ type Service struct {
 	publisher    Publisher
 	preloader    ShardPreloader
 	throttle     *pipeline.Throttle
-	link         *pipeline.LinkGate // nil: sending is always on
+	link         *pipeline.LinkGate    // nil: sending is always on
+	windows      *pipeline.SendWindows // nil: campaigns send at any time
 	logger       *zap.Logger
 	pollInterval time.Duration
 
@@ -81,6 +82,10 @@ func NewService(database *gorm.DB, publisher Publisher, preloader ShardPreloader
 // link is off.
 func (s *Service) SetLinkGate(g *pipeline.LinkGate) { s.link = g }
 
+// SetSendWindows makes the planner hold a campaign's cards outside its send
+// window. The planner names a campaign's window when it starts dispatching it.
+func (s *Service) SetSendWindows(w *pipeline.SendWindows) { s.windows = w }
+
 func plannerPollInterval() time.Duration {
 	if v := os.Getenv("PLANNER_POLL_INTERVAL_MS"); v != "" {
 		if ms, err := strconv.Atoi(v); err == nil && ms > 0 {
@@ -107,14 +112,15 @@ func (s *Service) Run(ctx context.Context) {
 }
 
 type runnableCampaign struct {
-	ID       uuid.UUID `gorm:"column:id"`
-	Throttle *int      `gorm:"column:throttle_sms_per_sec"`
+	ID         uuid.UUID       `gorm:"column:id"`
+	Throttle   *int            `gorm:"column:throttle_sms_per_sec"`
+	SendWindow json.RawMessage `gorm:"column:send_window"`
 }
 
 func (s *Service) startDispatchers(ctx context.Context) {
 	var campaigns []runnableCampaign
 	if err := s.db.WithContext(ctx).Raw(`
-		SELECT c.id, c.throttle_sms_per_sec FROM campaigns c
+		SELECT c.id, c.throttle_sms_per_sec, c.send_window FROM campaigns c
 		WHERE c.status = 'running'
 		  AND EXISTS (SELECT 1 FROM campaign_shards s WHERE s.campaign_id = c.id AND s.status = 'pending')`).
 		Scan(&campaigns).Error; err != nil {
@@ -133,6 +139,11 @@ func (s *Service) startDispatchers(ctx context.Context) {
 		if c.Throttle != nil {
 			perSec = *c.Throttle
 		}
+		win, err := pipeline.ParseSendWindow(c.SendWindow)
+		if err != nil {
+			s.logger.Warn("campaign send window unreadable, sending at any time", zap.String("campaign_id", c.ID.String()), zap.Error(err))
+		}
+		s.windows.Set(c.ID.String(), win)
 		s.active[c.ID] = true
 		s.wg.Add(1)
 		go s.dispatch(ctx, c.ID, perSec)
@@ -221,6 +232,9 @@ func (s *Service) publishShard(ctx context.Context, shard *db.CampaignShard, per
 	campaignID := shard.CampaignID.String()
 	for i, event := range events {
 		err := s.link.Wait(ctx)
+		if err == nil {
+			err = s.windows.Wait(ctx, campaignID)
+		}
 		if err == nil {
 			err = s.throttle.Wait(ctx, campaignID, perSec)
 		}

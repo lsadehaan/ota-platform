@@ -150,3 +150,14 @@ func CombinedRate(throttles []*int) int64 {
 	}
 	return sum
 }
+
+// CappedRate is the combined rate under the SMSC link's cap (0: none).
+func CappedRate(combined int64, linkCap int) int64 {
+	if linkCap <= 0 {
+		return combined
+	}
+	if combined == 0 || combined > int64(linkCap) {
+		return int64(linkCap)
+	}
+	return combined
+}

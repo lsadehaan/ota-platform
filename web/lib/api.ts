@@ -18,7 +18,10 @@ import type {
   CAPFile,
   CAPPreview,
   Card,
-  CardCounter,
+  CardCounters,
+  CreateKeyRotationBody,
+  EngineSettings,
+  SendWindow,
   CardKeyInfo,
   CardSCP81,
   CardGroup,
@@ -228,6 +231,18 @@ export const keyImportsAPI = {
 export const smscAPI = {
   link: () => one<SMSCLink>(`${V1}/smsc/link`),
   setSending: (sending: boolean, reason: string) => put<SMSCLink>(`${V1}/smsc/link`, { sending, reason }),
+  setRateCap: (perSec: number | null) => put<SMSCLink>(`${V1}/smsc/rate-cap`, { rate_cap_sms_per_sec: perSec }),
+}
+
+export const settingsAPI = {
+  get: () => one<EngineSettings>(`${V1}/settings`),
+  update: (body: Partial<Pick<EngineSettings, "start_approval" | "default_send_window" | "message_retention_days">>) =>
+    put<EngineSettings>(`${V1}/settings`, body),
+}
+
+export const keyRotationsAPI = {
+  list: () => list<Campaign>(`${V1}/campaigns`, { type: "key_rotation", page_size: 50 }),
+  create: (body: CreateKeyRotationBody) => post<Campaign>(`${V1}/key-rotations`, body),
 }
 
 export const profilesAPI = {
@@ -261,7 +276,12 @@ export const cardsAPI = {
   create: (body: CardWrite) => post<Card>(`${V1}/cards`, body),
   update: (id: string, body: CardWrite) => put<Card>(`${V1}/cards/${id}`, body),
   delete: (id: string) => del(`${V1}/cards/${id}`),
-  counters: (id: string) => many<CardCounter>(`${V1}/cards/${id}/counters`),
+  counters: async (id: string): Promise<CardCounters> => {
+    const json = await readJSON(await send(`${V1}/cards/${id}/counters`))
+    return { data: json?.data ?? [], time_floor: json?.time_floor === true, busy: json?.busy ?? "" }
+  },
+  resyncCounter: (id: string, appId: string, counter: string) =>
+    one<unknown>(`${V1}/cards/${id}/counters/${appId}`, { method: "PUT", body: { counter } }),
   keys: (id: string) => many<CardKeyInfo>(`${V1}/cards/${id}/keys`),
   scp81: (id: string) => one<CardSCP81>(`${V1}/cards/${id}/scp81`),
   messages: (id: string, params?: Params) => list<Message>(`${V1}/cards/${id}/messages`, params),
@@ -306,6 +326,8 @@ export const campaignsAPI = {
   retryFailed: (id: string) => post<Campaign>(`${V1}/campaigns/${id}/retry-failed`),
   setThrottle: (id: string, perSec: number | null) => put<Campaign>(`${V1}/campaigns/${id}/throttle`, { throttle_sms_per_sec: perSec }),
   setSchedule: (id: string, at: string | null) => put<Campaign>(`${V1}/campaigns/${id}/schedule`, { scheduled_at: at }),
+  setSendWindow: (id: string, w: SendWindow | null) => put<Campaign>(`${V1}/campaigns/${id}/send-window`, { send_window: w }),
+  approve: (id: string) => post<Campaign>(`${V1}/campaigns/${id}/approve`),
 }
 
 export const messagesAPI = {

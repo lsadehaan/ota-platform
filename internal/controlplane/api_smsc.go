@@ -43,6 +43,7 @@ type smscLinkRow struct {
 	Reason    string
 	ChangedBy *string
 	ChangedAt *time.Time
+	RateCap   *int `gorm:"column:rate_cap_sms_per_sec"`
 }
 
 func (smscLinkRow) TableName() string { return "smsc_link" }
@@ -56,6 +57,7 @@ type smscLinkView struct {
 	QueueDepth        int64      `json:"queue_depth"`
 	Sending           bool       `json:"sending"`
 	Reason            string     `json:"reason"`
+	RateCapSMSPerSec  *int       `json:"rate_cap_sms_per_sec"`
 	ChangedBy         *string    `json:"changed_by"`
 	ChangedAt         *time.Time `json:"changed_at"`
 }
@@ -65,7 +67,8 @@ func (a *API) smscLinkView(ctx context.Context) (smscLinkView, error) {
 	if err := a.db.WithContext(ctx).Take(&row).Error; err != nil {
 		return smscLinkView{}, err
 	}
-	v := smscLinkView{Sending: row.Sending, Reason: row.Reason, ChangedBy: row.ChangedBy, ChangedAt: utcPtr(row.ChangedAt), State: "not_bound"}
+	v := smscLinkView{Sending: row.Sending, Reason: row.Reason, ChangedBy: row.ChangedBy, ChangedAt: utcPtr(row.ChangedAt),
+		RateCapSMSPerSec: row.RateCap, State: "not_bound"}
 	if a.smsc != nil {
 		v.SMSCLinkInfo = a.smsc.Info()
 		v.ActiveConnections = a.smsc.ActiveConnections()
@@ -135,9 +138,59 @@ func (a *API) setSMSCLink(c *gin.Context) {
 	single(c, http.StatusOK, v)
 }
 
-// WatchSMSCLink keeps gate in step with the stored switch (set by this or
-// another engine), every 2 s until ctx ends.
-func WatchSMSCLink(ctx context.Context, database *gorm.DB, gate *pipeline.LinkGate, logger *zap.Logger) {
+// maxRateCap is the highest rate cap of the link, in SMS per second.
+const maxRateCap = 100000
+
+// setSMSCRateCap: PUT /smsc/rate-cap {rate_cap_sms_per_sec: n | null} (admin).
+// The cap paces the SMS of all campaigns together on the link, on top of each
+// campaign's own throttle; null removes it. It applies within 2 seconds on
+// every engine, at once on this one.
+func (a *API) setSMSCRateCap(c *gin.Context) {
+	var req struct {
+		RateCap *int `json:"rate_cap_sms_per_sec"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		a.fail(c, errBadRequest("The body must be JSON with rate_cap_sms_per_sec (a number, or null for no cap)."))
+		return
+	}
+	if r := req.RateCap; r != nil && (*r < 1 || *r > maxRateCap) {
+		a.fail(c, errInvalid("rate_cap_sms_per_sec must be 1–%d, or null for no cap.", maxRateCap))
+		return
+	}
+	ctx := c.Request.Context()
+	var before smscLinkRow
+	if err := a.db.WithContext(ctx).Take(&before).Error; err != nil {
+		a.fail(c, err)
+		return
+	}
+	if err := a.db.WithContext(ctx).Model(&smscLinkRow{}).Where("id = 1").
+		Update("rate_cap_sms_per_sec", req.RateCap).Error; err != nil {
+		a.fail(c, err)
+		return
+	}
+	if a.throttle != nil {
+		a.throttle.SetCap(capValue(req.RateCap))
+	}
+	auditObject(c, "smsc_link", "smsc", "Rate cap "+throttleText(before.RateCap)+" → "+throttleText(req.RateCap))
+	v, err := a.smscLinkView(ctx)
+	if err != nil {
+		a.fail(c, err)
+		return
+	}
+	single(c, http.StatusOK, v)
+}
+
+func capValue(p *int) int {
+	if p == nil {
+		return 0
+	}
+	return *p
+}
+
+// WatchSMSCLink keeps gate and the throttle's link cap in step with the
+// stored switch and cap (set by this or another engine), every 2 s until ctx
+// ends.
+func WatchSMSCLink(ctx context.Context, database *gorm.DB, gate *pipeline.LinkGate, throttle *pipeline.Throttle, logger *zap.Logger) {
 	t := time.NewTicker(2 * time.Second)
 	defer t.Stop()
 	for {
@@ -151,6 +204,10 @@ func WatchSMSCLink(ctx context.Context, database *gorm.DB, gate *pipeline.LinkGa
 				logger.Info("SMSC link sending", zap.Bool("on", row.Sending))
 			}
 			gate.Set(!row.Sending)
+			if c := capValue(row.RateCap); c != throttle.Cap() {
+				logger.Info("SMSC link rate cap", zap.Int("sms_per_sec", c))
+				throttle.SetCap(c)
+			}
 		}
 		select {
 		case <-ctx.Done():

@@ -3,26 +3,9 @@ package controlplane
 import (
 	"context"
 	"fmt"
-	"os"
-	"strconv"
-	"strings"
 
 	"gorm.io/gorm"
 )
-
-// MessageRetentionDays reads OTA_MESSAGE_RETENTION_DAYS: how long the message
-// log (message_history) keeps SMS, 0 (the default) for ever.
-func MessageRetentionDays() (int, error) {
-	v := strings.TrimSpace(os.Getenv("OTA_MESSAGE_RETENTION_DAYS"))
-	if v == "" {
-		return 0, nil
-	}
-	n, err := strconv.Atoi(v)
-	if err != nil || n < 0 || n > 3650 {
-		return 0, fmt.Errorf("OTA_MESSAGE_RETENTION_DAYS must be 0 (keep) to 3650 days, not %q", v)
-	}
-	return n, nil
-}
 
 // ApplyMessageRetention sets the TimescaleDB retention policy of the message
 // log: chunks older than days are dropped by TimescaleDB's job; 0 removes the

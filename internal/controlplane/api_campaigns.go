@@ -16,6 +16,7 @@ import (
 	"gorm.io/gorm"
 
 	"ota-platform/internal/db"
+	"ota-platform/internal/keyrotation"
 	"ota-platform/internal/pipeline"
 	"ota-platform/internal/store"
 	"ota-platform/pkg/rfm"
@@ -54,38 +55,63 @@ type commandView struct {
 }
 
 type campaignView struct {
-	ID                uuid.UUID         `json:"id"`
-	Name              string            `json:"name"`
-	Status            string            `json:"status"`
-	CampaignType      string            `json:"campaign_type"`
-	TemplateID        *string           `json:"template_id"`
-	TemplateParams    json.RawMessage   `json:"template_params"`
-	Summary           string            `json:"summary"`
-	MaxAttempts       int               `json:"max_attempts"`
-	ThrottleSMSPerSec *int              `json:"throttle_sms_per_sec"`
-	ScheduledAt       *time.Time        `json:"scheduled_at"`
-	StartedAt         *time.Time        `json:"started_at"`
-	CompletedAt       *time.Time        `json:"completed_at"`
-	CreatedAt         time.Time         `json:"created_at"`
-	UpdatedAt         time.Time         `json:"updated_at"`
-	CreatedBy         *string           `json:"created_by"`
-	Stats             campaignStatsView `json:"stats"`
-	Commands          []commandView     `json:"commands,omitempty"`
+	ID                uuid.UUID       `json:"id"`
+	Name              string          `json:"name"`
+	Status            string          `json:"status"`
+	CampaignType      string          `json:"campaign_type"`
+	TemplateID        *string         `json:"template_id"`
+	TemplateParams    json.RawMessage `json:"template_params"`
+	Summary           string          `json:"summary"`
+	MaxAttempts       int             `json:"max_attempts"`
+	ThrottleSMSPerSec *int            `json:"throttle_sms_per_sec"`
+	ScheduledAt       *time.Time      `json:"scheduled_at"`
+	StartedAt         *time.Time      `json:"started_at"`
+	CompletedAt       *time.Time      `json:"completed_at"`
+	CreatedAt         time.Time       `json:"created_at"`
+	UpdatedAt         time.Time       `json:"updated_at"`
+	CreatedBy         *string         `json:"created_by"`
+	// SendWindow: when the campaign may send (null: any time), whether it is
+	// open now and when that changes.
+	SendWindow          *pipeline.SendWindow `json:"send_window"`
+	SendWindowOpen      *bool                `json:"send_window_open"`
+	SendWindowChangesAt *time.Time           `json:"send_window_changes_at"`
+	// Second-person approval before start (engine setting start_approval).
+	ApprovalRequired bool              `json:"approval_required"`
+	ApprovedBy       *string           `json:"approved_by"`
+	ApprovedAt       *time.Time        `json:"approved_at"`
+	Stats            campaignStatsView `json:"stats"`
+	Commands         []commandView     `json:"commands,omitempty"`
 }
 
-func newCampaignView(camp db.Campaign, stats store.CampaignStats) campaignView {
+// newCampaignView builds the view; policy is the engine's start_approval.
+func newCampaignView(camp db.Campaign, stats store.CampaignStats, policy string) campaignView {
 	params := camp.TemplateParams
 	if len(params) == 0 {
 		params = json.RawMessage("null")
 	}
-	return campaignView{
+	v := campaignView{
 		ID: camp.ID, Name: camp.Name, Status: camp.Status, CampaignType: camp.CampaignType,
 		TemplateID: camp.TemplateID, TemplateParams: params, Summary: camp.Summary,
 		MaxAttempts: camp.MaxAttempts, ThrottleSMSPerSec: camp.ThrottleSMSPerSec,
 		ScheduledAt: utcPtr(camp.ScheduledAt), StartedAt: utcPtr(camp.StartedAt), CompletedAt: utcPtr(camp.CompletedAt),
 		CreatedAt: camp.CreatedAt.UTC(), UpdatedAt: camp.UpdatedAt.UTC(), CreatedBy: camp.CreatedBy,
+		ApprovalRequired: approvalRequired(policy, camp.CampaignType, camp.TemplateID),
+		ApprovedBy:       camp.ApprovedBy, ApprovedAt: utcPtr(camp.ApprovedAt),
 		Stats: statsView(stats),
 	}
+	// A window that no longer parses is shown as none; the engine logs it.
+	if w, err := pipeline.ParseSendWindow(camp.SendWindow); err == nil && w != nil {
+		open, next := w.State(time.Now())
+		next = next.UTC()
+		v.SendWindow, v.SendWindowOpen, v.SendWindowChangesAt = w, &open, &next
+	}
+	return v
+}
+
+// approvalPolicy is the engine's start_approval setting.
+func (a *API) approvalPolicy(ctx context.Context) (string, error) {
+	s, err := loadSettings(ctx, a.db)
+	return s.StartApproval, err
 }
 
 // campaignDetail loads a campaign with its stats and commands.
@@ -105,7 +131,11 @@ func (a *API) campaignDetail(ctx context.Context, id uuid.UUID) (campaignView, e
 	if err != nil {
 		return campaignView{}, err
 	}
-	v := newCampaignView(camp, stats)
+	policy, err := a.approvalPolicy(ctx)
+	if err != nil {
+		return campaignView{}, err
+	}
+	v := newCampaignView(camp, stats, policy)
 	v.Commands = make([]commandView, 0, len(cmds))
 	for _, cmd := range cmds {
 		v.Commands = append(v.Commands, commandView{
@@ -228,6 +258,9 @@ func (a *API) listCampaigns(c *gin.Context) {
 	if status := c.Query("status"); status != "" {
 		q = q.Where("status = ?", status)
 	}
+	if typ := c.Query("type"); typ != "" {
+		q = q.Where("campaign_type = ?", typ)
+	}
 	if search := strings.TrimSpace(c.Query("search")); search != "" {
 		q = q.Where("name ILIKE ?", "%"+escapeLike(search)+"%")
 	}
@@ -250,9 +283,14 @@ func (a *API) listCampaigns(c *gin.Context) {
 		a.fail(c, err)
 		return
 	}
+	policy, err := a.approvalPolicy(ctx)
+	if err != nil {
+		a.fail(c, err)
+		return
+	}
 	out := make([]campaignView, 0, len(camps))
 	for _, camp := range camps {
-		out = append(out, newCampaignView(camp, stats[camp.ID]))
+		out = append(out, newCampaignView(camp, stats[camp.ID], policy))
 	}
 	listResponse(c, out, total, p)
 }
@@ -353,13 +391,21 @@ type createCampaignRequest struct {
 		ScriptHex      string `json:"script_hex"`
 		ExpectResponse *bool  `json:"expect_response"`
 	} `json:"commands"`
-	CardIDs           []string   `json:"card_ids"`
-	CardGroupID       *string    `json:"card_group_id"`
-	ProfileIDs        []string   `json:"profile_ids"`
-	MaxAttempts       *int       `json:"max_attempts"`
-	ThrottleSMSPerSec *int       `json:"throttle_sms_per_sec"`
-	ScheduledAt       *time.Time `json:"scheduled_at"`
-	Start             bool       `json:"start"`
+	CardIDs           []string `json:"card_ids"`
+	CardGroupID       *string  `json:"card_group_id"`
+	ProfileIDs        []string `json:"profile_ids"`
+	MaxAttempts       *int     `json:"max_attempts"`
+	ThrottleSMSPerSec *int     `json:"throttle_sms_per_sec"`
+	createCampaignTiming
+	// keyRotation is set by POST /key-rotations, never from the JSON.
+	keyRotation *keyrotation.Params
+}
+
+// createCampaignTiming: when a new campaign sends.
+type createCampaignTiming struct {
+	ScheduledAt *time.Time      `json:"scheduled_at"`
+	SendWindow  json.RawMessage `json:"send_window"`
+	Start       bool            `json:"start"`
 }
 
 func (a *API) loadApplicationByID(ctx context.Context, raw string) (db.Application, error) {
@@ -399,6 +445,12 @@ func (a *API) createCampaign(c *gin.Context) {
 		a.fail(c, err)
 		return
 	}
+	a.saveCampaign(c, req)
+}
+
+// saveCampaign creates the campaign of a request and its targets, and starts
+// it when asked.
+func (a *API) saveCampaign(c *gin.Context, req createCampaignRequest) {
 	ctx := c.Request.Context()
 	camp, cmds, apps, err := a.campaignFromRequest(ctx, req)
 	if err != nil {
@@ -444,6 +496,9 @@ func (a *API) createCampaign(c *gin.Context) {
 		if camp.CampaignType == "scp81" {
 			return checkSCP81Targets(ctx, tx, camp.ID)
 		}
+		if req.keyRotation != nil {
+			return a.prepareKeyRotation(ctx, tx, camp.ID, *req.keyRotation)
+		}
 		return nil
 	})
 	if err != nil {
@@ -461,6 +516,7 @@ func (a *API) createCampaign(c *gin.Context) {
 			return
 		}
 	}
+	auditObject(c, "campaign", camp.ID.String(), camp.Name+": "+camp.Summary)
 	v, err := a.campaignDetail(ctx, camp.ID)
 	if err != nil {
 		a.fail(c, err)
@@ -488,6 +544,13 @@ func (a *API) campaignFromRequest(ctx context.Context, req createCampaignRequest
 		}
 		camp.ThrottleSMSPerSec = req.ThrottleSMSPerSec
 	}
+	win, err := pipeline.ParseSendWindow(req.SendWindow)
+	if err != nil {
+		return camp, nil, nil, errInvalid("%s", err.Error())
+	}
+	if win != nil {
+		camp.SendWindow = win.JSON()
+	}
 	if req.ScheduledAt != nil && req.ScheduledAt.After(time.Now()) {
 		at := req.ScheduledAt.UTC()
 		camp.ScheduledAt = &at
@@ -497,6 +560,14 @@ func (a *API) campaignFromRequest(ctx context.Context, req createCampaignRequest
 	var cmds []db.CampaignCommand
 	var apps []db.Application
 	switch {
+	case req.keyRotation != nil:
+		cmds, app, err := a.keyRotationCampaign(ctx, &camp, req)
+		if err != nil {
+			return camp, nil, nil, err
+		}
+		return camp, cmds, []db.Application{app}, nil
+	case req.Template != nil && req.Template.ID == keyrotation.CampaignType:
+		return camp, nil, nil, errInvalid("Key rotations are created with POST /api/v1/key-rotations, by a key custodian or an admin.")
 	case req.Template != nil && len(req.Commands) > 0:
 		return camp, nil, nil, errInvalid("Send either template (with application_id) or commands, not both.")
 	case req.Template != nil:

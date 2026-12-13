@@ -64,6 +64,10 @@ type CampaignParams struct {
 	// CampaignType is the campaign's type; "scp81" campaigns send a trigger
 	// built per card by the SCP81 hook.
 	CampaignType string `json:"campaign_type,omitempty"`
+	// FromKVN and ToKVN: the key sets of a "key_rotation" campaign, whose
+	// PUT KEY is built per card.
+	FromKVN int `json:"from_kvn,omitempty"`
+	ToKVN   int `json:"to_kvn,omitempty"`
 }
 
 // SMPPMapping stores the correlation between an SMPP message ID and the
