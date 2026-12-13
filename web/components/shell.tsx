@@ -3,7 +3,7 @@
 import React, { useEffect, useState } from "react"
 import Link from "next/link"
 import { usePathname } from "next/navigation"
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query"
 import {
   Activity,
   CreditCard,
@@ -25,6 +25,7 @@ import {
   Users,
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { scp81API } from "@/lib/api"
 import { AuthProvider, useAuth } from "@/lib/auth"
 import { ConfigProvider, useConfig } from "@/lib/config"
 import { cn } from "@/lib/utils"
@@ -39,6 +40,8 @@ interface NavItem {
   icon: React.ComponentType<{ className?: string }>
   need?: Permission
   simView?: boolean
+  /** Only when SCP81 is set up on this engine. */
+  scp81?: boolean
 }
 
 const NAV: NavItem[] = [
@@ -53,7 +56,7 @@ const NAV: NavItem[] = [
   { label: "Key imports", href: "/key-imports/", icon: KeyRound, need: "keys" },
   { label: "Key rotation", href: "/key-rotations/", icon: RotateCw, need: "keys" },
   { label: "Messages", href: "/monitoring/messages/", icon: MessageSquare },
-  { label: "SCP81 sessions", href: "/scp81/", icon: Network },
+  { label: "SCP81 sessions", href: "/scp81/", icon: Network, scp81: true },
   { label: "SMSC link", href: "/smsc/", icon: RadioTower },
   { label: "System", href: "/monitoring/health/", icon: Activity },
   { label: "Settings", href: "/settings/", icon: Settings, need: "admin" },
@@ -65,8 +68,10 @@ function Sidebar() {
   const pathname = usePathname() || "/"
   const { can } = useAuth()
   const config = useConfig()
+  const scp81 = useQuery({ queryKey: ["scp81"], queryFn: scp81API.status })
+  const scp81On = scp81.data?.enabled === true
 
-  const items = NAV.filter((i) => (!i.need || can(i.need)) && (!i.simView || config.simViewBase))
+  const items = NAV.filter((i) => (!i.need || can(i.need)) && (!i.simView || config.simViewBase) && (!i.scp81 || scp81On))
 
   function isActive(href: string) {
     if (href === "/") return pathname === "/"
