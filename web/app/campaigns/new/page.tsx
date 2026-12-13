@@ -92,7 +92,7 @@ function TemplateStep({
               disabled={disabled}
               onClick={() => onChoose(t.id)}
               className={cn(
-                "rounded-lg border p-4 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                "rounded-lg border p-4 text-left transition-colors focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring",
                 active ? "border-primary ring-1 ring-primary" : "hover:bg-muted/50",
                 disabled && "cursor-not-allowed opacity-50 hover:bg-transparent"
               )}
@@ -112,7 +112,7 @@ function TemplateStep({
           aria-checked={chosen === RAW_ID}
           onClick={() => onChoose(RAW_ID)}
           className={cn(
-            "rounded-lg border border-dashed p-4 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+            "rounded-lg border border-dashed p-4 text-left transition-colors focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring",
             chosen === RAW_ID ? "border-primary ring-1 ring-primary" : "hover:bg-muted/50"
           )}
         >

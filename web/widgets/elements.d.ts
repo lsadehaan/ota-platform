@@ -8,7 +8,7 @@ type OTAWidget = DetailedHTMLProps<HTMLAttributes<HTMLElement>, HTMLElement> & {
   instance?: string
 }
 
-declare global {
+declare module "react" {
   namespace JSX {
     interface IntrinsicElements {
       "idnteq-ota-campaign-globe": OTAWidget & { "sim-link"?: string; "cell-px"?: string; "no-summary"?: boolean }

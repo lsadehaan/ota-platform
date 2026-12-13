@@ -9,9 +9,9 @@ const buttonVariants = cva(
   {
     variants: {
       variant: {
-        default: "border-info bg-accent text-info hover:text-[var(--c-accent-2)]",
+        default: "border-info bg-accent text-info hover:text-(--c-accent-2)",
         destructive: "border-crit bg-crit-bg text-crit-text hover:text-foreground",
-        outline: "border-line2 bg-transparent text-foreground hover:border-info hover:text-[var(--c-accent-2)]",
+        outline: "border-line2 bg-transparent text-foreground hover:border-info hover:text-(--c-accent-2)",
         secondary: "border-line2 bg-well text-foreground hover:border-info",
         ghost: "border-transparent text-muted-foreground hover:bg-well hover:text-foreground",
         link: "border-transparent text-info underline-offset-4 hover:underline",
