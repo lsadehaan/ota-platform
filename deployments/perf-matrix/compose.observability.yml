@@ -15,7 +15,7 @@ services:
     restart: unless-stopped
 
   cadvisor:
-    image: gcr.io/cadvisor/cadvisor:v0.49.1
+    image: ghcr.io/google/cadvisor:0.61.1
     privileged: true
     devices:
       - /dev/kmsg:/dev/kmsg
