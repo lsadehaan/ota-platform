@@ -145,7 +145,7 @@ func (a *API) authenticate(c *gin.Context) {
 		if !a.csrfOK(c) {
 			return
 		}
-		c.Set(principalKey, newPrincipal(kindConsole, id.Subject, id.Subject, id.Role))
+		c.Set(principalKey, newPrincipal(kindConsole, id.Subject, id.Subject, id.EngineRole()))
 		c.Next()
 		return
 	}
