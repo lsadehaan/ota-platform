@@ -43,6 +43,9 @@ func truncateAll(t *testing.T, db *gorm.DB) {
 	if err != nil {
 		t.Fatalf("truncate: %v", err)
 	}
+	if err := db.Exec(`UPDATE smsc_link SET sending = true, reason = '', changed_by = NULL, changed_at = NULL`).Error; err != nil {
+		t.Fatalf("reset smsc_link: %v", err)
+	}
 }
 
 type env struct {
@@ -147,8 +150,17 @@ func (e *env) must(status int, method, path string, body any) resp {
 
 func (e *env) upload(path, key, filename, content string) resp {
 	e.t.Helper()
+	return e.uploadForm(path, key, filename, content, nil)
+}
+
+// uploadForm posts a multipart file with extra form fields.
+func (e *env) uploadForm(path, key, filename, content string, fields map[string]string) resp {
+	e.t.Helper()
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)
+	for k, v := range fields {
+		_ = mw.WriteField(k, v)
+	}
 	fw, err := mw.CreateFormFile("file", filename)
 	if err != nil {
 		e.t.Fatal(err)

@@ -4,7 +4,7 @@ import React, { createContext, useContext, useEffect, useState } from "react"
 import type { RuntimeConfig } from "./types"
 import { BASE } from "./base"
 
-const DEFAULTS: RuntimeConfig = { product_name: "OTA Platform", sim_view_url: "", lab: false }
+const DEFAULTS: RuntimeConfig = { product_name: "OTA Platform", sim_view_url: "", lab: false, message_retention_days: 0 }
 
 interface ConfigValue extends RuntimeConfig {
   loaded: boolean
@@ -38,6 +38,7 @@ export function ConfigProvider({ children }: { children: React.ReactNode }) {
           product_name: raw.product_name || DEFAULTS.product_name,
           sim_view_url: typeof raw.sim_view_url === "string" ? raw.sim_view_url : "",
           lab: Boolean(raw.lab),
+          message_retention_days: Number(raw.message_retention_days) || 0,
         }
         setConfig({ ...merged, loaded: true, simViewBase: resolveSimViewBase(merged.sim_view_url) })
         document.title = merged.product_name

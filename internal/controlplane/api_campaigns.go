@@ -579,15 +579,24 @@ func addTargets(ctx context.Context, tx *gorm.DB, campaignID uuid.UUID, cardIDs 
 		}
 	}
 	if groupID != nil {
-		var n int64
-		if err := tx.Model(&db.CardGroup{}).Where("id = ?", *groupID).Count(&n).Error; err != nil {
+		var groups []db.CardGroup
+		if err := tx.Select("id", "rule").Where("id = ?", *groupID).Find(&groups).Error; err != nil {
 			return err
 		}
-		if n == 0 {
+		if len(groups) == 0 {
 			return errInvalid("No card group with ID %s.", *groupID)
 		}
+		var rule *groupRule
+		if len(groups[0].Rule) > 0 {
+			rule = &groupRule{}
+			if err := json.Unmarshal(groups[0].Rule, rule); err != nil {
+				return err
+			}
+		}
+		// A rule group's cards are the ones that match now.
+		where, args := groupMembersWhere(*groupID, rule)
 		if err := tx.Exec(`INSERT INTO campaign_targets (campaign_id, card_id)
-			SELECT ?, card_id FROM card_group_members WHERE card_group_id = ? ON CONFLICT DO NOTHING`, campaignID, *groupID).Error; err != nil {
+			SELECT ?, c.id FROM cards c WHERE `+where+` ON CONFLICT DO NOTHING`, append([]any{campaignID}, args...)...).Error; err != nil {
 			return err
 		}
 	}

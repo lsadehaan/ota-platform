@@ -42,6 +42,7 @@ type Service struct {
 	publisher    Publisher
 	preloader    ShardPreloader
 	throttle     *pipeline.Throttle
+	link         *pipeline.LinkGate // nil: sending is always on
 	logger       *zap.Logger
 	pollInterval time.Duration
 
@@ -75,6 +76,10 @@ func NewService(database *gorm.DB, publisher Publisher, preloader ShardPreloader
 		shardsPublished: shardsPublished,
 	}
 }
+
+// SetLinkGate makes the planner hold new cards while sending on the SMSC
+// link is off.
+func (s *Service) SetLinkGate(g *pipeline.LinkGate) { s.link = g }
 
 func plannerPollInterval() time.Duration {
 	if v := os.Getenv("PLANNER_POLL_INTERVAL_MS"); v != "" {
@@ -215,7 +220,10 @@ func (s *Service) publishShard(ctx context.Context, shard *db.CampaignShard, per
 
 	campaignID := shard.CampaignID.String()
 	for i, event := range events {
-		err := s.throttle.Wait(ctx, campaignID, perSec)
+		err := s.link.Wait(ctx)
+		if err == nil {
+			err = s.throttle.Wait(ctx, campaignID, perSec)
+		}
 		if err == nil {
 			err = s.publisher.Publish(ctx, event)
 		}

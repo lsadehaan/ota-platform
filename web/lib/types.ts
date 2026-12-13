@@ -82,6 +82,8 @@ export interface RuntimeConfig {
   product_name: string
   sim_view_url: string
   lab: boolean
+  /** How long the message log keeps SMS; 0 for ever. */
+  message_retention_days: number
 }
 
 // Profiles and applications
@@ -168,6 +170,13 @@ export interface CardCounter {
   counter: number
 }
 
+export interface CardGroupRule {
+  iccid_from?: string
+  iccid_to?: string
+  imsi_prefix?: string
+  profile_id?: string
+}
+
 export interface CardGroup {
   id: string
   name: string
@@ -175,6 +184,7 @@ export interface CardGroup {
   created_at: string
   member_count?: number
   members?: Card[]
+  rule?: CardGroupRule | null
 }
 
 export interface CardImportResult {
@@ -362,8 +372,21 @@ export interface Script {
   target_tar: string
   commands: string
   command_count: number
+  version: number
+  updated_by?: string | null
   created_at: string
   updated_at: string
+}
+
+export interface ScriptVersion {
+  script_id: string
+  version: number
+  name: string
+  description?: string | null
+  target_tar: string
+  commands: string
+  saved_by?: string | null
+  saved_at: string
 }
 
 export interface CAPFile {
@@ -530,4 +553,65 @@ export interface SCP81Session {
   error: string | null
   created_at: string
   finished_at: string | null
+}
+
+export interface KeyImportBatch {
+  id: string
+  source: string
+  mode: "insert-only" | "upsert"
+  verify_kcv: boolean
+  cards: number
+  keys: number
+  created_by: string
+  created_at: string
+}
+
+export interface KeyFileIssue {
+  line?: number
+  severity: string
+  field?: string
+  message: string
+}
+
+export interface KeyImportResult {
+  batch_id?: string
+  dry_run: boolean
+  cards: number
+  keys: number
+  inserted: number
+  updated: number
+  results: { iccid: string; line: number; card_id?: string; status: "inserted" | "updated" | "rejected"; inserted: number; updated: number }[]
+  error_count: number
+}
+
+export interface KeyFileImport {
+  result: KeyImportResult
+  file: {
+    name: string
+    format: string
+    cards: number
+    key_sets: number
+    keys: number
+    warnings: KeyFileIssue[]
+    skipped: string[]
+  }
+}
+
+export interface SMSCLink {
+  host: string
+  port: number
+  system_id: string
+  source_addr: string
+  connections: number
+  window_size: number
+  tls: boolean
+  state: "bound" | "partly_bound" | "not_bound"
+  active_connections: number
+  window_in_use: number
+  window_capacity: number
+  queue_depth: number
+  sending: boolean
+  reason: string
+  changed_by: string | null
+  changed_at: string | null
 }

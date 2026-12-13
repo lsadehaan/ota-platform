@@ -90,6 +90,7 @@ type CardWorker struct {
 	smsProducer    Producer                // publishes to send-sms channel
 	logProducer    MessageLog              // publishes to message-log channel
 	events         EventQueue              // the engine's own events: resends, next steps, timeouts, wake-ups
+	link           *pipeline.LinkGate      // nil: sending is always on
 	throttle       *pipeline.Throttle      // campaign throttles, shared with the planner
 	cardState      CardStateWriter         // writes card state via batched channel writer
 	counterStore   CounterStore            // process-local counter cache (zero DB during execution)
@@ -138,6 +139,12 @@ func (w *CardWorker) SetStageMetrics(r *stagemetrics.Recorder) { w.stage = r }
 
 // SetSCP81 enables SCP81 campaigns.
 func (w *CardWorker) SetSCP81(h SCP81Hook) { w.scp81 = h }
+
+// SetLinkGate makes activations wait while sending on the SMSC link is off.
+func (w *CardWorker) SetLinkGate(g *pipeline.LinkGate) { w.link = g }
+
+// linkRecheck is how often a held activation looks at the link again.
+const linkRecheck = 2 * time.Second
 
 type campaignExecutionContext struct {
 	commands      []execstate.CampaignCommandCache
@@ -221,6 +228,12 @@ func (w *CardWorker) HandleCardEvent(ctx context.Context, event *pipeline.CardEv
 	defer func() {
 		w.telemetry.finishEvent(ctx, span, started, event.Type, handleErr)
 	}()
+
+	// Sending switched off: the activation waits, the card is not touched.
+	if event.Type == "card.activate" && w.link.Off() {
+		w.events.Push(*event, time.Now().Add(linkRecheck))
+		return nil
+	}
 
 	var out *outgoingSMS
 	unlock := lockCard(event.CardID)
@@ -1011,14 +1024,16 @@ func (w *CardWorker) advanceOrComplete(ctx context.Context, campaignID, cardID s
 // the campaign's next free slot: the card waits, it is never failed for the
 // throttle.
 func (w *CardWorker) queueActivation(ctx context.Context, ev pipeline.CardEvent) {
-	at := time.Now()
+	// The throttle knows a changed rate; the cached one only stands in until
+	// the engine has read it.
+	fallback := 0
 	if cc, err := w.loadCampaignContext(ctx, ev.CampaignID); err != nil {
-		w.logger.Warn("campaign throttle unknown, activating at once",
+		w.logger.Warn("campaign throttle unknown, using the last rate read",
 			zap.String("campaign_id", ev.CampaignID), zap.Error(err))
 	} else if perSec := cc.params.ThrottleSMSPerSec; perSec != nil {
-		at = at.Add(w.throttle.Reserve(ev.CampaignID, *perSec))
+		fallback = *perSec
 	}
-	w.events.Push(ev, at)
+	w.events.Push(ev, time.Now().Add(w.throttle.Reserve(ev.CampaignID, fallback)))
 }
 
 // finish puts the card in a final state for the campaign, releases the card
@@ -1536,8 +1551,13 @@ func (w *CardWorker) StartCacheSweeper(ctx context.Context) {
 	}()
 }
 
+// SecurityProfileOf is the packet builder's profile of an application's
+// settings; the API validates applications on save with it.
+func SecurityProfileOf(cmd *execstate.CampaignCommandCache) *gsm0348.SecurityProfile {
+	return buildSecProfileFromCache(cmd)
+}
+
 // buildSecProfileFromCache converts a CampaignCommandCache to a gsm0348.SecurityProfile.
-// It reuses the existing parse* functions from campaign.go (same package).
 func buildSecProfileFromCache(cmd *execstate.CampaignCommandCache) *gsm0348.SecurityProfile {
 	return &gsm0348.SecurityProfile{
 		CertMode:    parseCertificationMode(cmd.CertMode),

@@ -24,6 +24,7 @@ import {
 } from "@/components/common"
 import { CardPicker } from "@/components/card-picker"
 import { RequirePermission } from "@/components/require-permission"
+import { ThrottleField, localZone, throttleError } from "@/components/campaign-settings"
 import {
   initialParamValues,
   paramPayload,
@@ -317,6 +318,8 @@ function NewCampaign() {
   const [selected, setSelected] = useState<Map<string, SimCard>>(new Map())
   const [name, setName] = useState("")
   const [maxAttempts, setMaxAttempts] = useState("1")
+  const [throttle, setThrottle] = useState("")
+  const [startAt, setStartAt] = useState("") // datetime-local in the browser's time zone; empty: start now
   const [showProblems, setShowProblems] = useState(false)
 
   const templates = useQuery({ queryKey: ["templates"], queryFn: templatesAPI.list, staleTime: 60_000 })
@@ -403,6 +406,8 @@ function NewCampaign() {
 
   const attemptsProblem = /^\d+$/.test(maxAttempts) && +maxAttempts >= 1 && +maxAttempts <= 10 ? null : "Enter 1 to 10."
   const nameProblem = name.trim() ? null : "Give the campaign a name."
+  const throttleProblem = throttleError(throttle)
+  const startAtProblem = startAt && !(new Date(startAt).getTime() > Date.now()) ? "Choose a time in the future." : null
 
   const create = useMutation({
     mutationFn: (start: boolean) => {
@@ -412,6 +417,8 @@ function NewCampaign() {
         max_attempts: parseInt(maxAttempts, 10),
         start,
       }
+      if (throttle.trim()) body.throttle_sms_per_sec = parseInt(throttle, 10)
+      if (startAt && start) body.scheduled_at = new Date(startAt).toISOString()
       if (mode === "template" && template) {
         body.template = { id: template.id, params: paramPayload(params, values) }
         body.application_id = applicationId
@@ -428,7 +435,7 @@ function NewCampaign() {
   })
 
   function submit(start: boolean) {
-    if (nameProblem || attemptsProblem) {
+    if (nameProblem || attemptsProblem || throttleProblem || (start && startAtProblem)) {
       setShowProblems(true)
       return
     }
@@ -576,6 +583,22 @@ function NewCampaign() {
                 <Help id="attempts-help">How often a card is sent the commands before it counts as failed. 1 means no retry.</Help>
                 <FieldError message={showProblems ? attemptsProblem : null} />
               </div>
+              <ThrottleField id="throttle" value={throttle} onChange={setThrottle} problem={showProblems ? throttleProblem : null} />
+              <div className="space-y-1.5">
+                <Label htmlFor="start-at">Start</Label>
+                <Input
+                  id="start-at"
+                  type="datetime-local"
+                  className="w-64"
+                  value={startAt}
+                  onChange={(e) => setStartAt(e.target.value)}
+                  aria-describedby="start-at-help"
+                />
+                <Help id="start-at-help">
+                  Empty: Run now starts at once. With a time the campaign waits and starts then ({localZone()}). The time can be moved or cancelled until it starts.
+                </Help>
+                <FieldError message={showProblems ? startAtProblem : null} />
+              </div>
               <DefinitionList
                 items={[
                   ["What", mode === "template" ? template?.name : "Raw commands"],
@@ -646,7 +669,7 @@ function NewCampaign() {
         {step === 4 && (
           <>
             <Button onClick={() => submit(true)} disabled={create.isPending}>
-              {create.isPending ? "Starting" : "Run now"}
+              {startAt ? "Schedule" : create.isPending ? "Starting" : "Run now"}
             </Button>
             <Button variant="outline" onClick={() => submit(false)} disabled={create.isPending}>
               Save as draft

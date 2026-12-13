@@ -8,8 +8,10 @@ import { Label } from "@/components/ui/label"
 import { ErrorBox, Loading, NativeSelect, PageHeader, Pager } from "@/components/common"
 import { MessagesTable } from "@/components/messages-table"
 import { messagesAPI } from "@/lib/api"
+import { useConfig } from "@/lib/config"
 
 function Messages() {
+  const config = useConfig()
   const params = useSearchParams()
   const [direction, setDirection] = useState("")
   const [msisdn, setMsisdn] = useState("")
@@ -29,7 +31,9 @@ function Messages() {
     <div>
       <PageHeader
         title="Messages"
-        description="SMS sent to cards (MT) and received from them (MO), newest first. Select one for the packet and the decoded PoR."
+        description={`SMS sent to cards (MT) and received from them (MO), newest first. Select one for the packet and the decoded PoR. ${
+          config.message_retention_days ? `Kept for ${config.message_retention_days} days.` : "Kept until removed."
+        }`}
       />
       <div className="mb-4 flex flex-wrap items-end gap-3">
         <div className="space-y-1.5">

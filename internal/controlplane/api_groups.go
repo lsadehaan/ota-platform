@@ -1,6 +1,7 @@
 package controlplane
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -14,21 +15,121 @@ import (
 )
 
 type cardGroupView struct {
-	ID          uuid.UUID `json:"id"`
-	Name        string    `json:"name"`
-	Description *string   `json:"description"`
-	CreatedAt   time.Time `json:"created_at"`
-	MemberCount int64     `json:"member_count"`
+	ID          uuid.UUID  `json:"id"`
+	Name        string     `json:"name"`
+	Description *string    `json:"description"`
+	CreatedAt   time.Time  `json:"created_at"`
+	MemberCount int64      `json:"member_count"`
+	Rule        *groupRule `json:"rule" gorm:"serializer:json"`
 }
 
 const cardGroupSelect = `
-	SELECT g.id, g.name, g.description, g.created_at,
+	SELECT g.id, g.name, g.description, g.created_at, g.rule,
 	       (SELECT count(*) FROM card_group_members m WHERE m.card_group_id = g.id) AS member_count
 	FROM card_groups g`
 
 type cardGroupFields struct {
-	Name        *string `json:"name"`
-	Description *string `json:"description"`
+	Name        *string    `json:"name"`
+	Description *string    `json:"description"`
+	Rule        *groupRule `json:"rule"`
+}
+
+// groupRule selects a group's cards by their data instead of a member list:
+// active cards whose ICCID is in the range (same length), whose IMSI starts
+// with the prefix and that have the profile. Empty fields match everything;
+// at least one is needed.
+type groupRule struct {
+	ICCIDFrom  string `json:"iccid_from,omitempty"`
+	ICCIDTo    string `json:"iccid_to,omitempty"`
+	IMSIPrefix string `json:"imsi_prefix,omitempty"`
+	ProfileID  string `json:"profile_id,omitempty"`
+}
+
+// check normalises and validates the rule.
+func (r *groupRule) check() error {
+	r.ICCIDFrom, r.ICCIDTo, r.IMSIPrefix = strings.TrimSpace(r.ICCIDFrom), strings.TrimSpace(r.ICCIDTo), strings.TrimSpace(r.IMSIPrefix)
+	for _, v := range []struct{ name, val string }{{"iccid_from", r.ICCIDFrom}, {"iccid_to", r.ICCIDTo}, {"imsi_prefix", r.IMSIPrefix}} {
+		if v.val != "" && !isDigitString(v.val) {
+			return errInvalid("%s must be digits.", v.name)
+		}
+	}
+	if r.ICCIDFrom != "" && r.ICCIDTo != "" {
+		if len(r.ICCIDFrom) != len(r.ICCIDTo) {
+			return errInvalid("iccid_from and iccid_to must have the same number of digits.")
+		}
+		if r.ICCIDFrom > r.ICCIDTo {
+			return errInvalid("iccid_from must not be above iccid_to.")
+		}
+	}
+	if len(r.IMSIPrefix) > 15 {
+		return errInvalid("imsi_prefix has at most 15 digits.")
+	}
+	if r.ProfileID != "" {
+		if _, err := uuid.Parse(r.ProfileID); err != nil {
+			return errInvalid("profile_id is not a valid ID.")
+		}
+	}
+	if *r == (groupRule{}) {
+		return errInvalid("A rule needs at least one of iccid_from, iccid_to, imsi_prefix or profile_id.")
+	}
+	return nil
+}
+
+func isDigitString(s string) bool {
+	for _, c := range s {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return s != ""
+}
+
+// where is the SQL condition on cards c for the rule.
+func (r *groupRule) where() (string, []any) {
+	conds := []string{"c.status = 'active'"}
+	var args []any
+	if r.ICCIDFrom != "" {
+		conds = append(conds, "length(c.iccid) = ? AND c.iccid >= ?")
+		args = append(args, len(r.ICCIDFrom), r.ICCIDFrom)
+	}
+	if r.ICCIDTo != "" {
+		conds = append(conds, "length(c.iccid) = ? AND c.iccid <= ?")
+		args = append(args, len(r.ICCIDTo), r.ICCIDTo)
+	}
+	if r.IMSIPrefix != "" {
+		conds = append(conds, "c.imsi LIKE ?")
+		args = append(args, r.IMSIPrefix+"%")
+	}
+	if r.ProfileID != "" {
+		conds = append(conds, "c.profile_id = ?")
+		args = append(args, r.ProfileID)
+	}
+	return strings.Join(conds, " AND "), args
+}
+
+// groupMembersWhere is the condition on cards c for the group's cards: its
+// rule, or its member list.
+func groupMembersWhere(id uuid.UUID, rule *groupRule) (string, []any) {
+	if rule != nil {
+		return rule.where()
+	}
+	return "c.id IN (SELECT card_id FROM card_group_members WHERE card_group_id = ?)", []any{id}
+}
+
+// countRuleMembers fills member_count of rule groups.
+func (a *API) countRuleMembers(c *gin.Context, rows []cardGroupView) error {
+	for i := range rows {
+		rows[i].CreatedAt = rows[i].CreatedAt.UTC()
+		if rows[i].Rule == nil {
+			continue
+		}
+		where, args := rows[i].Rule.where()
+		if err := a.db.WithContext(c.Request.Context()).Raw("SELECT count(*) FROM cards c WHERE "+where, args...).
+			Scan(&rows[i].MemberCount).Error; err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (a *API) cardGroupView(c *gin.Context, id uuid.UUID) (cardGroupView, error) {
@@ -39,7 +140,9 @@ func (a *API) cardGroupView(c *gin.Context, id uuid.UUID) (cardGroupView, error)
 	if len(rows) == 0 {
 		return cardGroupView{}, errNotFound("No card group with this ID.")
 	}
-	rows[0].CreatedAt = rows[0].CreatedAt.UTC()
+	if err := a.countRuleMembers(c, rows); err != nil {
+		return cardGroupView{}, err
+	}
 	return rows[0], nil
 }
 
@@ -60,8 +163,9 @@ func (a *API) listCardGroups(c *gin.Context) {
 		a.fail(c, err)
 		return
 	}
-	for i := range rows {
-		rows[i].CreatedAt = rows[i].CreatedAt.UTC()
+	if err := a.countRuleMembers(c, rows); err != nil {
+		a.fail(c, err)
+		return
 	}
 	listResponse(c, rows, total, p)
 }
@@ -92,6 +196,14 @@ func (a *API) createCardGroup(c *gin.Context) {
 		return
 	}
 	g := db.CardGroup{ID: uuid.New(), Name: name, Description: req.Description}
+	if req.Rule != nil {
+		if err := req.Rule.check(); err != nil {
+			a.fail(c, err)
+			return
+		}
+		rule, _ := json.Marshal(req.Rule)
+		g.Rule = rule
+	}
 	if err := a.db.WithContext(c.Request.Context()).Omit("Members").Create(&g).Error; err != nil {
 		a.fail(c, groupWriteError(err, name))
 		return
@@ -115,15 +227,16 @@ func (a *API) getCardGroup(c *gin.Context) {
 		a.fail(c, err)
 		return
 	}
-	members, err := a.cardViews(c.Request.Context(),
-		"WHERE c.id IN (SELECT card_id FROM card_group_members WHERE card_group_id = ?) ORDER BY c.iccid", id)
+	// A rule group can hold millions of cards: the first 1000 are shown.
+	where, args := groupMembersWhere(id, v.Rule)
+	members, err := a.cardViews(c.Request.Context(), "WHERE "+where+" ORDER BY c.iccid LIMIT 1000", args...)
 	if err != nil {
 		a.fail(c, err)
 		return
 	}
 	single(c, http.StatusOK, gin.H{
 		"id": v.ID, "name": v.Name, "description": v.Description, "created_at": v.CreatedAt,
-		"member_count": v.MemberCount, "members": members,
+		"member_count": v.MemberCount, "members": members, "rule": v.Rule,
 	})
 }
 
@@ -138,11 +251,24 @@ func (a *API) updateCardGroup(c *gin.Context) {
 		a.fail(c, err)
 		return
 	}
-	if _, err := a.cardGroupView(c, id); err != nil {
+	cur, err := a.cardGroupView(c, id)
+	if err != nil {
 		a.fail(c, err)
 		return
 	}
 	updates := map[string]any{}
+	if req.Rule != nil {
+		if cur.Rule == nil {
+			a.fail(c, errConflict("This group lists its cards; a group by rule is created as one."))
+			return
+		}
+		if err := req.Rule.check(); err != nil {
+			a.fail(c, err)
+			return
+		}
+		rule, _ := json.Marshal(req.Rule)
+		updates["rule"] = rule
+	}
 	if req.Name != nil {
 		name, err := groupName(req)
 		if err != nil {
@@ -218,11 +344,14 @@ func (a *API) groupForMembers(c *gin.Context) (uuid.UUID, []uuid.UUID, error) {
 		return id, nil, err
 	}
 	var g db.CardGroup
-	if err := a.db.WithContext(c.Request.Context()).Select("id").First(&g, "id = ?", id).Error; err != nil {
+	if err := a.db.WithContext(c.Request.Context()).Select("id", "rule").First(&g, "id = ?", id).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return id, nil, errNotFound("No card group with this ID.")
 		}
 		return id, nil, err
+	}
+	if len(g.Rule) > 0 {
+		return id, nil, errConflict("This group takes its cards by rule; change the rule instead.")
 	}
 	return id, ids, nil
 }

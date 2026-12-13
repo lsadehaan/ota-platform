@@ -3,6 +3,11 @@
 // sends the session cookie, or the proxy adds the console user; no key is kept here.
 
 import type {
+  ScriptVersion,
+  CardGroupRule,
+  KeyFileImport,
+  KeyImportBatch,
+  SMSCLink,
   ActivityEntry,
   ApiKey,
   Application,
@@ -52,9 +57,12 @@ export function setUnauthorizedHandler(fn: UnauthorizedHandler | null) {
 
 export class ApiError extends Error {
   status: number
-  constructor(status: number, message: string) {
+  /** The rest of the error body (e.g. details of a rejected import). */
+  body: Record<string, unknown>
+  constructor(status: number, message: string, body: Record<string, unknown> = {}) {
     super(message)
     this.status = status
+    this.body = body
   }
 }
 
@@ -103,8 +111,10 @@ async function send(path: string, opts: RequestOptions = {}): Promise<Response> 
   }
   if (!res.ok) {
     let message = res.statusText || `Request failed (${res.status})`
+    let body: Record<string, unknown> = {}
     try {
       const json = await res.json()
+      if (json && typeof json === "object") body = json
       if (json && typeof json.error === "string" && json.error) message = json.error
     } catch {
       // body was not JSON
@@ -112,7 +122,7 @@ async function send(path: string, opts: RequestOptions = {}): Promise<Response> 
     if (res.status === 401 && !opts.quiet401) {
       unauthorizedHandler?.()
     }
-    throw new ApiError(res.status, message)
+    throw new ApiError(res.status, message, body)
   }
   return res
 }
@@ -202,6 +212,24 @@ export const keystoreAPI = {
   status: () => one<KeystoreStatus>(`${V1}/keystore`),
 }
 
+export const keyImportsAPI = {
+  list: (params?: Params) => list<KeyImportBatch>(`${V1}/key-imports`, params),
+  uploadFile: (body: { file: File; mode: "insert-only" | "upsert"; dryRun: boolean; algorithm?: string; transportKey?: string }) => {
+    const form = new FormData()
+    form.append("file", body.file)
+    form.append("mode", body.mode)
+    form.append("dry_run", body.dryRun ? "true" : "false")
+    if (body.algorithm) form.append("algorithm", body.algorithm)
+    if (body.transportKey) form.append("transport_key", body.transportKey)
+    return one<KeyFileImport>(`${V1}/key-imports/file`, { method: "POST", body: form })
+  },
+}
+
+export const smscAPI = {
+  link: () => one<SMSCLink>(`${V1}/smsc/link`),
+  setSending: (sending: boolean, reason: string) => put<SMSCLink>(`${V1}/smsc/link`, { sending, reason }),
+}
+
 export const profilesAPI = {
   list: (params?: Params) => list<Profile>(`${V1}/profiles`, { page_size: 100, ...params }),
   get: (id: string) => one<Profile>(`${V1}/profiles/${id}`),
@@ -253,8 +281,8 @@ export const scp81API = {
 export const cardGroupsAPI = {
   list: () => list<CardGroup>(`${V1}/card-groups`, { page_size: 100 }),
   get: (id: string) => one<CardGroup>(`${V1}/card-groups/${id}`),
-  create: (body: { name: string; description?: string }) => post<CardGroup>(`${V1}/card-groups`, body),
-  update: (id: string, body: { name: string; description?: string }) => put<CardGroup>(`${V1}/card-groups/${id}`, body),
+  create: (body: { name: string; description?: string; rule?: CardGroupRule }) => post<CardGroup>(`${V1}/card-groups`, body),
+  update: (id: string, body: { name?: string; description?: string; rule?: CardGroupRule }) => put<CardGroup>(`${V1}/card-groups/${id}`, body),
   delete: (id: string) => del(`${V1}/card-groups/${id}`),
   addMembers: (id: string, cardIds: string[]) => post(`${V1}/card-groups/${id}/members`, { card_ids: cardIds }),
   removeMembers: (id: string, cardIds: string[]) => del(`${V1}/card-groups/${id}/members`, { card_ids: cardIds }),
@@ -276,6 +304,8 @@ export const campaignsAPI = {
   resume: (id: string) => post<Campaign>(`${V1}/campaigns/${id}/resume`),
   abort: (id: string) => post<Campaign>(`${V1}/campaigns/${id}/abort`),
   retryFailed: (id: string) => post<Campaign>(`${V1}/campaigns/${id}/retry-failed`),
+  setThrottle: (id: string, perSec: number | null) => put<Campaign>(`${V1}/campaigns/${id}/throttle`, { throttle_sms_per_sec: perSec }),
+  setSchedule: (id: string, at: string | null) => put<Campaign>(`${V1}/campaigns/${id}/schedule`, { scheduled_at: at }),
 }
 
 export const messagesAPI = {
@@ -291,6 +321,7 @@ export const scriptsAPI = {
   update: (id: string, body: { name?: string; description?: string; target_tar?: string; commands?: string }) =>
     put<Script>(`${V1}/scripts/${id}`, body),
   delete: (id: string) => del(`${V1}/scripts/${id}`),
+  versions: (id: string) => many<ScriptVersion>(`${V1}/scripts/${id}/versions`),
 }
 
 export const capsAPI = {

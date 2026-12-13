@@ -94,7 +94,8 @@ type Fill struct {
 	// RateLimit: the sum of the throttles of the running campaigns, 0 if
 	// none runs or one runs without a throttle.
 	RateLimit func() int64
-	// QueueDepth: SMS built and waiting for the SMPP transport.
+	// QueueDepth: SMS held back by a campaign throttle or built and waiting
+	// for the SMPP transport.
 	QueueDepth func() int64
 }
 
@@ -108,7 +109,7 @@ func RegisterFill(meter metric.Meter, f Fill) error {
 		{"pipeline_stage_inflight", "SMS parts sent to the SMSC and not answered yet (SMPP window in use)", f.Inflight},
 		{"pipeline_stage_capacity", "SMPP window of the engine: window size times connections", f.Capacity},
 		{"pipeline_stage_rate_limit_per_second", "Sum of throttle_sms_per_sec of the running campaigns; 0 if none runs or one runs without a throttle", f.RateLimit},
-		{"pipeline_stage_queue_depth", "SMS built and waiting for the SMPP transport", f.QueueDepth},
+		{"pipeline_stage_queue_depth", "SMS waiting: held back by a campaign throttle, or built and waiting for the SMPP transport", f.QueueDepth},
 	}
 	stage := metric.WithAttributes(attribute.String("stage", Stage))
 	for _, g := range gauges {

@@ -61,7 +61,25 @@ type InProcessGateway struct {
 	telemetry    *gatewayTelemetry
 	stage        *stagemetrics.Recorder
 	window       int // SMPP window size times connections
+	link         LinkConfig
 }
+
+// LinkConfig is the SMPP bind as configured (no password).
+type LinkConfig struct {
+	Host        string `json:"host"`
+	Port        int    `json:"port"`
+	SystemID    string `json:"system_id"`
+	SourceAddr  string `json:"source_addr"`
+	Connections int    `json:"connections"`
+	WindowSize  int    `json:"window_size"`
+	TLS         bool   `json:"tls"`
+}
+
+// Link is the configured bind.
+func (g *InProcessGateway) Link() LinkConfig { return g.link }
+
+// ActiveConnections is the number of bound SMPP connections.
+func (g *InProcessGateway) ActiveConnections() int { return g.smppPool.ActiveConnections() }
 
 // multipartState collects the receipts of one message's parts.
 type multipartState struct {
@@ -89,6 +107,9 @@ func NewInProcessGateway(
 		logger:       logger,
 		telemetry:    newGatewayTelemetry(logger),
 		window:       max(poolConfig.WindowSize, 0) * max(poolConfig.Connections, 0),
+		link: LinkConfig{Host: smppConfig.Host, Port: smppConfig.Port, SystemID: smppConfig.SystemID,
+			SourceAddr: smppConfig.SourceAddr, Connections: poolConfig.Connections, WindowSize: poolConfig.WindowSize,
+			TLS: smppConfig.TLSEnabled},
 	}
 	if r, err := stagemetrics.New(otel.Meter("ota-engine-stage")); err != nil {
 		logger.Warn("create stage metrics", zap.Error(err))

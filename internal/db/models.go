@@ -148,8 +148,22 @@ type Script struct {
 	TargetTAR    string    `gorm:"column:target_tar;not null" json:"target_tar"`
 	Commands     string    `gorm:"not null" json:"commands"`
 	CommandCount int       `gorm:"not null;default:0" json:"command_count"`
+	Version      int       `gorm:"not null;default:1" json:"version"`
+	UpdatedBy    *string   `json:"updated_by,omitempty"`
 	CreatedAt    time.Time `json:"created_at"`
 	UpdatedAt    time.Time `json:"updated_at"`
+}
+
+// ScriptVersion is one saved state of a script.
+type ScriptVersion struct {
+	ScriptID    uuid.UUID `gorm:"type:uuid;primaryKey" json:"script_id"`
+	Version     int       `gorm:"primaryKey" json:"version"`
+	Name        string    `json:"name"`
+	Description *string   `json:"description"`
+	TargetTAR   string    `gorm:"column:target_tar" json:"target_tar"`
+	Commands    string    `json:"commands"`
+	SavedBy     *string   `json:"saved_by"`
+	SavedAt     time.Time `json:"saved_at"`
 }
 
 // CardGroup represents a named collection of cards for targeting campaigns.
@@ -157,6 +171,7 @@ type CardGroup struct {
 	ID          uuid.UUID         `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
 	Name        string            `gorm:"uniqueIndex;not null" json:"name"`
 	Description *string           `json:"description,omitempty"`
+	Rule        json.RawMessage   `gorm:"type:jsonb" json:"rule,omitempty"` // nil: the members are listed
 	CreatedAt   time.Time         `json:"created_at"`
 	Members     []CardGroupMember `gorm:"foreignKey:CardGroupID" json:"members,omitempty"`
 }

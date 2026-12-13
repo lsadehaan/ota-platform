@@ -196,9 +196,10 @@ func (a *API) getErrorSummary(c *gin.Context) {
 // getSettings returns the engine's effective console settings (read-only).
 func (a *API) getSettings(c *gin.Context) {
 	single(c, http.StatusOK, gin.H{
-		"product_name":         a.runtime.ProductName,
-		"sim_view_url":         a.runtime.SimViewURL,
-		"lab":                  a.runtime.Lab,
-		"default_max_attempts": 1,
+		"product_name":           a.runtime.ProductName,
+		"sim_view_url":           a.runtime.SimViewURL,
+		"lab":                    a.runtime.Lab,
+		"default_max_attempts":   1,
+		"message_retention_days": a.runtime.MessageRetentionDays,
 	})
 }

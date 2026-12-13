@@ -28,6 +28,7 @@ import (
 	"ota-platform/internal/geo"
 	"ota-platform/internal/integration"
 	"ota-platform/internal/keystore"
+	"ota-platform/internal/pipeline"
 	"ota-platform/internal/scp81"
 )
 
@@ -56,6 +57,10 @@ type API struct {
 	keyUseSeen map[uuid.UUID]time.Time // last_used_at writes, at most once a minute per key
 
 	channelStats ChannelStats
+	throttle     *pipeline.Throttle // nil: a changed throttle applies at the next read of the running campaigns
+	smsc         SMSCLink           // nil: no link to report
+	linkGate     *pipeline.LinkGate // nil: the switch applies at the next read by the engine
+	queueDepth   func() int64
 }
 
 // NewAPI creates the API. It reads API_KEY, OTA_WEB_DIR, OTA_PRODUCT_NAME,
@@ -96,6 +101,9 @@ func NewAPI(database *gorm.DB, campaignSvc *CampaignService, queryStore QuerySto
 
 // SetChannelStats injects a ChannelStats provider (typically the pipeline Bus)
 // so the debug endpoint can report channel depths.
+// SetThrottle lets a changed campaign throttle apply at once.
+func (a *API) SetThrottle(t *pipeline.Throttle) { a.throttle = t }
+
 func (a *API) SetChannelStats(cs ChannelStats) {
 	a.channelStats = cs
 }
@@ -175,6 +183,7 @@ func (a *API) SetupRouter() *gin.Engine {
 		v1.GET("/scp81/sessions", read, a.listSCP81Sessions)
 		v1.GET("/key-imports", keys, a.listKeyImports)
 		v1.POST("/key-imports", keys, a.importKeys)
+		v1.POST("/key-imports/file", keys, a.importKeyFile)
 		v1.GET("/keystore", keys, a.getKeystoreStatus)
 		v1.GET("/cards/:id/messages", read, a.listCardMessages)
 
@@ -199,6 +208,11 @@ func (a *API) SetupRouter() *gin.Engine {
 		v1.POST("/campaigns/:id/resume", operate, a.campaignAction(a.campaign.ResumeCampaign))
 		v1.POST("/campaigns/:id/abort", operate, a.campaignAction(a.campaign.AbortCampaign))
 		v1.POST("/campaigns/:id/retry-failed", operate, a.campaignAction(a.campaign.RetryFailed))
+		v1.PUT("/campaigns/:id/throttle", operate, a.setCampaignThrottle)
+		v1.PUT("/campaigns/:id/schedule", operate, a.setCampaignSchedule)
+		v1.GET("/campaigns/:id/results.csv", read, a.exportCampaignResults)
+		v1.GET("/smsc/link", read, a.getSMSCLink)
+		v1.PUT("/smsc/link", operate, a.setSMSCLink)
 
 		v1.GET("/caps", read, a.listCAPFiles)
 		v1.POST("/caps/upload", operate, a.uploadCAPFile)
@@ -209,6 +223,7 @@ func (a *API) SetupRouter() *gin.Engine {
 		v1.GET("/scripts", read, a.listScripts)
 		v1.POST("/scripts", operate, a.createScript)
 		v1.GET("/scripts/:id", read, a.getScript)
+		v1.GET("/scripts/:id/versions", read, a.listScriptVersions)
 		v1.PUT("/scripts/:id", operate, a.updateScript)
 		v1.DELETE("/scripts/:id", operate, a.deleteScript)
 
