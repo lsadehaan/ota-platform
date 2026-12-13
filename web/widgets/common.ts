@@ -41,11 +41,20 @@ export const SUMMARY_CSS = `
 .legend { display: flex; flex-direction: column; gap: 7px; }
 .row { display: flex; justify-content: space-between; gap: var(--s-3, 12px); }
 .row.dim { color: var(--c-text-3, #5f7799); }
+.label.bad { color: var(--c-crit-2, #ff8a99); }
 .band { display: flex; gap: var(--s-3, 12px); align-items: baseline; border: 1px solid var(--c-warn, #ffb547); background: var(--c-warn-bg, #2a1e08); color: var(--c-warn, #ffb547); border-radius: var(--r-tile, 10px); padding: var(--s-2, 8px) var(--s-3, 12px); font-size: var(--fs-small, 12px); }
 .band b { font-family: var(--f-mono, monospace); letter-spacing: var(--ls-label, 0.12em); text-transform: uppercase; }
 .ring circle.seg { transition: stroke-dasharray var(--t-fast, 120ms), stroke-dashoffset var(--t-fast, 120ms); }
 @media (prefers-reduced-motion: reduce) { .ring circle.seg { transition: none; } }
 `
+
+/** Statuses of a campaign or simulation that has finished, with the word the ring shows. */
+const FINISHED: Record<string, string> = {
+  completed: "Finished",
+  completed_with_errors: "Finished",
+  failed: "Finished",
+  aborted: "Stopped",
+}
 
 /** The progress ring: one arc per outcome over the track of SIMs not started. */
 export function ringHTML(s: GlobeSummary, name: string): string {
@@ -63,17 +72,31 @@ export function ringHTML(s: GlobeSummary, name: string): string {
   const done = t[O.done]
   const df = n > 0 ? done / n : 0
   const failed = FAILURES.reduce((a, f) => a + t[O[f]], 0)
-  const rate = s.rate_per_sec > 0 ? `${fmt.format(Math.round(s.rate_per_sec))}/s` : "no results in the last minute"
-  const eta = s.eta_seconds != null && s.eta_seconds > 0 ? ` · about ${duration(s.eta_seconds)} left` : ""
+  const end = FINISHED[s.simulation?.status ?? s.campaign?.status ?? ""]
+  const centre = end
+    ? `<text x="60" y="65" text-anchor="middle" fill="var(--c-text, #e8f0fa)" font-size="15" font-family="var(--f-display, sans-serif)">${end}</text>`
+    : `<text x="60" y="66" text-anchor="middle" fill="var(--c-text, #e8f0fa)" font-size="20" font-family="var(--f-display, sans-serif)">${Math.round(df * 100)}%</text>`
+  const aria = end
+    ? `${end}: ${fmt.format(done)} succeeded, ${fmt.format(failed)} failed`
+    : `${Math.round(df * 100)} percent done, ${fmt.format(failed)} failed`
+  let side: string
+  if (end) {
+    side = `<span class="big">${fmt.format(done)} succeeded</span>
+<span class="label${failed > 0 ? " bad" : ""}">${fmt.format(failed)} failed</span>`
+  } else {
+    const rate = s.rate_per_sec > 0 ? `${fmt.format(Math.round(s.rate_per_sec))}/s` : "no results in the last minute"
+    const eta = s.eta_seconds != null && s.eta_seconds > 0 ? ` · about ${duration(s.eta_seconds)} left` : ""
+    side = `<span class="big">${fmt.format(done)} done</span>
+<span class="label">${rate}${eta}</span>`
+  }
   return `<div class="ring">
-<svg viewBox="0 0 120 120" role="img" aria-label="${Math.round(df * 100)} percent done, ${fmt.format(failed)} failed">
+<svg viewBox="0 0 120 120" role="img" aria-label="${aria}">
 <circle cx="60" cy="60" r="50" fill="none" stroke="var(--c-track, #14203a)" stroke-width="10"/>${arcs}
-<text x="60" y="66" text-anchor="middle" fill="var(--c-text, #e8f0fa)" font-size="20" font-family="var(--f-display, sans-serif)">${Math.round(df * 100)}%</text>
+${centre}
 </svg>
 <div style="display:flex;flex-direction:column;gap:4px;min-width:0">
 <span class="label">${name ? `${esc(name)} · ` : ""}${fmt.format(n)} SIMs</span>
-<span class="big">${fmt.format(done)} done</span>
-<span class="label">${rate}${eta}</span>
+${side}
 </div></div>`
 }
 
