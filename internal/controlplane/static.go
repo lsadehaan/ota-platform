@@ -21,6 +21,8 @@ type runtimeConfig struct {
 	ProductName string `json:"product_name"`
 	SimViewURL  string `json:"sim_view_url"`
 	Lab         bool   `json:"lab"`
+	// MessageRetentionDays: how long the message log keeps SMS, 0 for ever.
+	MessageRetentionDays int `json:"message_retention_days"`
 }
 
 func runtimeConfigFromEnv() runtimeConfig {
@@ -34,6 +36,7 @@ func runtimeConfigFromEnv() runtimeConfig {
 	if v, err := strconv.ParseBool(os.Getenv("OTA_LAB")); err == nil {
 		cfg.Lab = v
 	}
+	cfg.MessageRetentionDays, _ = MessageRetentionDays()
 	return cfg
 }
 

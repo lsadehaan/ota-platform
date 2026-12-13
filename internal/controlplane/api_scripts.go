@@ -3,6 +3,7 @@ package controlplane
 import (
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -20,13 +21,54 @@ type scriptView struct {
 	TargetTAR    string    `json:"target_tar"`
 	Commands     string    `json:"commands"`
 	CommandCount int       `json:"command_count"`
+	Version      int       `json:"version"`
+	UpdatedBy    *string   `json:"updated_by"`
 	CreatedAt    time.Time `json:"created_at"`
 	UpdatedAt    time.Time `json:"updated_at"`
 }
 
 func newScriptView(s db.Script) scriptView {
 	return scriptView{ID: s.ID, Name: s.Name, Description: s.Description, TargetTAR: s.TargetTAR, Commands: s.Commands,
-		CommandCount: s.CommandCount, CreatedAt: s.CreatedAt.UTC(), UpdatedAt: s.UpdatedAt.UTC()}
+		CommandCount: s.CommandCount, Version: s.Version, UpdatedBy: s.UpdatedBy, CreatedAt: s.CreatedAt.UTC(), UpdatedAt: s.UpdatedAt.UTC()}
+}
+
+// saveScript writes the script and its version row in one transaction.
+func (a *API) saveScript(c *gin.Context, s *db.Script, create bool) error {
+	actor := currentPrincipal(c).actor()
+	s.UpdatedBy = &actor
+	return a.db.WithContext(c.Request.Context()).Transaction(func(tx *gorm.DB) error {
+		if create {
+			s.Version = 1
+			if err := tx.Create(s).Error; err != nil {
+				return err
+			}
+		} else {
+			s.Version++
+			if err := tx.Save(s).Error; err != nil {
+				return err
+			}
+		}
+		return tx.Create(&db.ScriptVersion{ScriptID: s.ID, Version: s.Version, Name: s.Name, Description: s.Description,
+			TargetTAR: s.TargetTAR, Commands: s.Commands, SavedBy: &actor, SavedAt: s.UpdatedAt}).Error
+	})
+}
+
+// listScriptVersions: GET /scripts/:id/versions, newest first.
+func (a *API) listScriptVersions(c *gin.Context) {
+	s, err := a.loadScript(c)
+	if err != nil {
+		a.fail(c, err)
+		return
+	}
+	versions := []db.ScriptVersion{}
+	if err := a.db.WithContext(c.Request.Context()).Where("script_id = ?", s.ID).Order("version DESC").Find(&versions).Error; err != nil {
+		a.fail(c, err)
+		return
+	}
+	for i := range versions {
+		versions[i].SavedAt = versions[i].SavedAt.UTC()
+	}
+	single(c, http.StatusOK, versions)
 }
 
 type scriptFields struct {
@@ -130,10 +172,11 @@ func (a *API) createScript(c *gin.Context) {
 		a.fail(c, err)
 		return
 	}
-	if err := a.db.WithContext(c.Request.Context()).Create(&s).Error; err != nil {
+	if err := a.saveScript(c, &s, true); err != nil {
 		a.fail(c, err)
 		return
 	}
+	auditObject(c, "script", s.ID.String(), "Script "+s.Name+" version 1")
 	single(c, http.StatusCreated, newScriptView(s))
 }
 
@@ -161,10 +204,11 @@ func (a *API) updateScript(c *gin.Context) {
 		a.fail(c, err)
 		return
 	}
-	if err := a.db.WithContext(c.Request.Context()).Save(&s).Error; err != nil {
+	if err := a.saveScript(c, &s, false); err != nil {
 		a.fail(c, err)
 		return
 	}
+	auditObject(c, "script", s.ID.String(), "Script "+s.Name+" version "+strconv.Itoa(s.Version))
 	single(c, http.StatusOK, newScriptView(s))
 }
 

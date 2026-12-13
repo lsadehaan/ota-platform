@@ -43,7 +43,9 @@ function ScriptView({ id }: { id: string }) {
       <PageHeader
         back={<BackLink href="/scripts/">Scripts</BackLink>}
         title={s.name}
-        description={`${s.command_count} command${s.command_count === 1 ? "" : "s"} · changed ${formatDateTime(s.updated_at)}`}
+        description={`${s.command_count} command${s.command_count === 1 ? "" : "s"} · version ${s.version} · changed ${formatDateTime(s.updated_at)}${
+          s.updated_by ? ` by ${s.updated_by}` : ""
+        }`}
         actions={
           can("operate") && (
             <Button
@@ -76,7 +78,44 @@ function ScriptView({ id }: { id: string }) {
           {saved && <p className="mt-2 text-sm text-muted-foreground">Saved.</p>}
         </CardContent>
       </Card>
+      <Versions id={id} current={s.version} />
     </div>
+  )
+}
+
+function Versions({ id, current }: { id: string; current: number }) {
+  const v = useQuery({ queryKey: ["script-versions", id, current], queryFn: () => scriptsAPI.versions(id) })
+  const [open, setOpen] = useState<number | null>(null)
+  return (
+    <Card>
+      <CardContent className="space-y-2 pt-6">
+        <p className="text-sm font-medium">Versions</p>
+        <ErrorBox error={v.error} />
+        <ul className="divide-y rounded-md border text-sm">
+          {(v.data ?? []).map((x) => (
+            <li key={x.version} className="p-2">
+              <button type="button" className="flex w-full justify-between text-left" onClick={() => setOpen(open === x.version ? null : x.version)}>
+                <span>
+                  Version {x.version}
+                  {x.version === current ? " (current)" : ""}
+                </span>
+                <span className="text-muted-foreground">
+                  {formatDateTime(x.saved_at)}
+                  {x.saved_by ? ` by ${x.saved_by}` : ""}
+                </span>
+              </button>
+              {open === x.version && (
+                <pre className="mt-2 overflow-auto rounded bg-muted p-2 font-mono text-xs">
+                  TAR {x.target_tar}
+                  {"\n"}
+                  {x.commands}
+                </pre>
+              )}
+            </li>
+          ))}
+        </ul>
+      </CardContent>
+    </Card>
   )
 }
 

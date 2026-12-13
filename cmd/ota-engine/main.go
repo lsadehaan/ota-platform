@@ -77,6 +77,13 @@ func run(ctx context.Context, logger *zap.Logger) error {
 
 	// 2. Postgres (GORM): the only authoritative store.
 	database := bootstrap.MustGormDB(logger)
+	retention, err := controlplane.MessageRetentionDays()
+	if err != nil {
+		logger.Fatal("message retention", zap.Error(err))
+	}
+	if err := controlplane.ApplyMessageRetention(ctx, database, retention); err != nil {
+		logger.Warn("message retention not applied", zap.Error(err))
+	}
 
 	// 3. Pipeline bus (Go channels).
 	bus := pipeline.NewBus()
@@ -182,12 +189,18 @@ func run(ctx context.Context, logger *zap.Logger) error {
 
 	// The engine as a stage of the SMS chain: how full it is (pipeline_stage_*).
 	var rateLimit atomic.Int64
-	go watchRateLimit(runCtx, database, &rateLimit, logger.Named("stage-metrics"))
+	go watchThrottles(runCtx, database, throttle, &rateLimit, logger.Named("throttle"))
+	// Sending on the SMSC link: the switch in the database, held by the gate.
+	linkGate := pipeline.NewLinkGate()
+	cardWorker.SetLinkGate(linkGate)
+	plannerSvc.SetLinkGate(linkGate)
+	go controlplane.WatchSMSCLink(runCtx, database, linkGate, logger.Named("smsc-link"))
+	queueDepth := func() int64 { return int64(len(bus.SendSMSCh)) + throttle.Queued() }
 	if err := stagemetrics.RegisterFill(otel.Meter("ota-engine-stage"), stagemetrics.Fill{
 		Inflight:   gateway.WindowInUse,
 		Capacity:   gateway.WindowCapacity,
 		RateLimit:  rateLimit.Load,
-		QueueDepth: func() int64 { return int64(len(bus.SendSMSCh)) },
+		QueueDepth: queueDepth,
 	}); err != nil {
 		logger.Warn("stage metrics", zap.Error(err))
 	}
@@ -199,6 +212,8 @@ func run(ctx context.Context, logger *zap.Logger) error {
 		return err
 	}
 	api.SetChannelStats(bus)
+	api.SetThrottle(throttle)
+	api.SetSMSCLink(smscLink{gateway}, linkGate, queueDepth)
 	if scpMgr != nil {
 		api.SetSCP81(scpMgr)
 	}
@@ -437,25 +452,33 @@ func runCompletionChecker(ctx context.Context, database *gorm.DB, wsHub *control
 	}
 }
 
-// watchRateLimit keeps rate up to date with the rate ceiling of the running
-// campaigns (stagemetrics.CombinedRate), read every 5 s.
-func watchRateLimit(ctx context.Context, database *gorm.DB, rate *atomic.Int64, logger *zap.Logger) {
-	ticker := time.NewTicker(5 * time.Second)
+// watchThrottles reads the throttles of the running campaigns every 2 s: it
+// hands each to the throttle (so a changed rate applies while the campaign
+// runs, also when another engine changed it) and keeps rate up to date with
+// their combined ceiling (stagemetrics.CombinedRate).
+func watchThrottles(ctx context.Context, database *gorm.DB, throttle *pipeline.Throttle, rate *atomic.Int64, logger *zap.Logger) {
+	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
+	type row struct {
+		ID       string
+		Throttle sql.NullInt64 `gorm:"column:throttle_sms_per_sec"`
+	}
 	for {
-		var rows []sql.NullInt64
+		var rows []row
 		if err := database.WithContext(ctx).Model(&db.Campaign{}).Where("status = ?", "running").
-			Pluck("throttle_sms_per_sec", &rows).Error; err != nil {
+			Select("id", "throttle_sms_per_sec").Scan(&rows).Error; err != nil {
 			if ctx.Err() == nil {
 				logger.Warn("read the throttles of the running campaigns", zap.Error(err))
 			}
 		} else {
 			throttles := make([]*int, len(rows))
 			for i, r := range rows {
-				if r.Valid {
-					v := int(r.Int64)
-					throttles[i] = &v
+				perSec := 0
+				if r.Throttle.Valid {
+					perSec = int(r.Throttle.Int64)
+					throttles[i] = &perSec
 				}
+				throttle.Set(r.ID, perSec)
 			}
 			rate.Store(stagemetrics.CombinedRate(throttles))
 		}
@@ -475,3 +498,15 @@ func envInt(key string, fallback int) int {
 	}
 	return fallback
 }
+
+// smscLink reports the gateway's bind to the API.
+type smscLink struct{ g *transport.InProcessGateway }
+
+func (l smscLink) Info() controlplane.SMSCLinkInfo {
+	c := l.g.Link()
+	return controlplane.SMSCLinkInfo{Host: c.Host, Port: c.Port, SystemID: c.SystemID, SourceAddr: c.SourceAddr,
+		Connections: c.Connections, WindowSize: c.WindowSize, TLS: c.TLS}
+}
+func (l smscLink) ActiveConnections() int { return l.g.ActiveConnections() }
+func (l smscLink) WindowInUse() int64     { return l.g.WindowInUse() }
+func (l smscLink) WindowCapacity() int64  { return l.g.WindowCapacity() }

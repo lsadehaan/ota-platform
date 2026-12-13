@@ -1,0 +1,5 @@
+DROP TABLE IF EXISTS script_versions;
+ALTER TABLE scripts DROP COLUMN IF EXISTS updated_by;
+ALTER TABLE scripts DROP COLUMN IF EXISTS version;
+ALTER TABLE card_groups DROP COLUMN IF EXISTS rule;
+DROP TABLE IF EXISTS smsc_link;

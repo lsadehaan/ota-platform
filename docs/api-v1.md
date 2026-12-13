@@ -85,6 +85,10 @@ hold the actor: the user name, `key:<name>` or `console:<name>`.
 
 A **profile** describes a card type: SMS framing and its OTA applications. An
 **application** is one TAR on the card with its security settings (SPI, KIc, KID).
+Applications are checked on save against the rules a card enforces (TS 102 225 5.1.1,
+5.1.2, 5.1.3.1), with the same check the packet builder uses: 422 for a PoR RC/CC other
+than the command's, a ciphered PoR without a ciphered command with a CC, or AES without
+counter mode "higher" or "one higher".
 
 Profile: `{id, name, pid, dcs, buffer_size, max_concat_sms, created_at, card_count, applications: [Application]}`
 
@@ -132,9 +136,16 @@ check value, never by value.
 | `POST /cards/import` (multipart `file`, CSV `iccid,imsi,msisdn,profile_name,kic,kid`, optional `kek`) | operate | `{data: {created, skipped, errors, details: [string]}}`; `skipped` = ICCID or MSISDN already exists. The keys of the created cards are stored as key import batches with source `cards-import` |
 | `GET /cards/export` | read | CSV without keys |
 
-Card groups: `GET/POST /card-groups` (`{id, name, description, created_at, member_count}`, 409 on a
-duplicate name), `GET /card-groups/:id` (the same plus `members: [Card]`), `PUT/DELETE /card-groups/:id`,
+Card groups: `GET/POST /card-groups` (`{id, name, description, rule, created_at, member_count}`, 409 on a
+duplicate name), `GET /card-groups/:id` (the same plus `members: [Card]`, at most 1000), `PUT/DELETE /card-groups/:id`,
 `POST/DELETE /card-groups/:id/members {card_ids}` → `{data: {id, added|removed, member_count}}`.
+
+A group either lists its cards (`rule` null; members are added and removed) or takes them by
+rule: `rule: {iccid_from?, iccid_to?, imsi_prefix?, profile_id?}`, at least one field. Its cards
+are the active cards that match every given field when a campaign is created (an ICCID range
+compares ICCIDs of the same length), so it suits millions of cards. A rule group's members
+cannot be added or removed (409); `PUT` with `rule` changes the rule. A list group cannot be
+turned into a rule group (409).
 
 
 ### Card keys (key store)
@@ -160,6 +171,7 @@ computed`).
 | Method and path | Permission | Body / result |
 |---|---|---|
 | `POST /key-imports` | keys | Loads the keys of up to 100 000 cards in one transaction: all or nothing. 201 `{data: ImportResult}`; with `dry_run` 200 and nothing stored; 422 `{error, error_count, details: [{line, iccid, kvn, kid, message}]}` (at most 1000 details) and nothing stored. No response carries key material |
+| `POST /key-imports/file` | keys | multipart: `file` (the vendor's perso or key file, at most 64 MiB, read by `pkg/persofile`), `mode` (`insert-only` default, or `upsert`), `dry_run` (`true`: check only), `algorithm` (`aes` or `des` for key sets whose algorithm the file does not give), `transport_key` (for encrypted columns, `key=<hex> alg=aes\|3des [mode=cbc] ...` as in `persofile`; used for this request only, never stored or logged). Per OTA key set: KIc (KID 1), KID (2), KIK (3); per SCP81 key set PSK (1) and DEK (2). Ki, OPc and PIN codes are not kept. 201 (200 for a dry run) `{data: {result: ImportResult, file: {name, format, cards, key_sets, keys, warnings, skipped}}}`; 422 `{error, error_count, details, file?}` and nothing stored |
 | `GET /key-imports` | keys | paginated `[{id, source, mode, verify_kcv, cards, keys, created_by, created_at}]` (committed batches) |
 
 Request:
@@ -277,7 +289,10 @@ script_hex, expect_response}]}`
   `completed` (every card done, none failed), `completed_with_errors`, `failed` (all
   failed), `aborted`.
 - `campaign_type`: `rfm` (from a template) or `script` (raw commands).
-- `created_by`: the API key name.
+- `created_by`: who created it (user name, `key:<name>` or `console:<name>`).
+- `throttle_sms_per_sec`: the most SMS per second of the campaign; cards over the rate wait
+  for a slot and are never failed for it. SMS held back count in
+  `pipeline_stage_queue_depth`.
 - `max_attempts`: sends per card and step (1 = no retry). Default 1. See
   [resends](#resends-and-unknown-outcomes).
 
@@ -290,6 +305,9 @@ script_hex, expect_response}]}`
 | `POST /campaigns/:id/start` | operate | `draft`/`scheduled` → `running`, else 409 |
 | `POST /campaigns/:id/pause`, `/resume`, `/abort` | operate | pause: `running` → `paused`; resume: `paused` → `running`; abort: `draft`/`scheduled`/`running`/`paused` → `aborted` (unfinished cards → `skipped`, `last_error` "aborted"); 409 otherwise |
 | `POST /campaigns/:id/retry-failed` | operate | puts failed cards (not `unknown` ones) back to pending at the first command, campaign → running; 409 unless the campaign is `completed_with_errors`, `failed`, or `running`/`paused` with failed cards |
+| `PUT /campaigns/:id/throttle` | operate | `{throttle_sms_per_sec: 1–10000 \| null}` in `draft`, `scheduled`, `running`, `paused` (409 otherwise). A running campaign takes the new rate at once (within 2 s on other engines); cards already waiting keep their slot |
+| `PUT /campaigns/:id/schedule` | operate | `{scheduled_at: <future time> \| null}` for a `draft` or `scheduled` campaign: a time schedules or moves the start, null cancels it (→ `draft`); 422 for a past time, 409 in other states |
+| `GET /campaigns/:id/results.csv` | read | one row per target card by ICCID: `iccid, imsi, msisdn, result, step, steps, attempts, por_status, por_ok, last_sw, response_data_hex, por_transport, error, updated_at`. No keys |
 
 The actions answer `{data: Campaign}`. `completed`, `completed_with_errors` and `failed` are set by the
 engine. A campaign created with `scheduled_at` in the future is `scheduled` and starts at that time
@@ -450,7 +468,20 @@ etc., `GET /caps` etc. (CAP upload and inspection), `GET /debug/...` (admin): en
 - `GET /monitoring/errors?campaign_id=` (read), last 24 h: `{data: {status_errors, dlr_errors,
   por_errors: [{key, count}], campaign_errors: [{campaign_id, campaign_name, failed_count}]}}`.
 - `GET /settings` (read): the engine's console settings, read-only:
-  `{data: {product_name, sim_view_url, lab, default_max_attempts}}`.
+  `{data: {product_name, sim_view_url, lab, default_max_attempts, message_retention_days}}`.
+- Scripts have a `version` (1 at creation, one more at each save) and `updated_by`;
+  `GET /scripts/:id/versions` (read) lists every saved state, newest first:
+  `[{script_id, version, name, description, target_tar, commands, saved_by, saved_at}]`.
+- `OTA_MESSAGE_RETENTION_DAYS` (default 0: keep): the message log drops SMS older than
+  this (a TimescaleDB retention policy on `message_history`, set at engine start).
+  Campaign results keep each card's last PoR.
+
+### SMSC link
+
+| Method and path | Permission | Body / result |
+|---|---|---|
+| `GET /smsc/link` | read | `{host, port, system_id, source_addr, connections, window_size, tls, state (bound \| partly_bound \| not_bound), active_connections, window_in_use, window_capacity, queue_depth, sending, reason, changed_by, changed_at}`; no password |
+| `PUT /smsc/link` | operate | `{sending: bool, reason?}` (reason at most 200 characters). Off holds the new SMS of every campaign: the planner hands out no card and activations wait; no card fails for it. The SMPP bind stays up for receipts and PoRs of SMS already sent. The switch is stored and survives a restart |
 - `GET /healthz` (no key): `{"status": "ok"}`.
 
 WebSocket `/ws?token=`: `{"type": "card_status", "campaign_id", "card_id", "data": {"status", ...}}`

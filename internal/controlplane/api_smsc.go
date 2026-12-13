@@ -1,0 +1,161 @@
+package controlplane
+
+import (
+	"context"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"go.uber.org/zap"
+	"gorm.io/gorm"
+
+	"ota-platform/internal/pipeline"
+)
+
+// SMSCLinkInfo is the SMPP bind as configured (no password).
+type SMSCLinkInfo struct {
+	Host        string `json:"host"`
+	Port        int    `json:"port"`
+	SystemID    string `json:"system_id"`
+	SourceAddr  string `json:"source_addr"`
+	Connections int    `json:"connections"`
+	WindowSize  int    `json:"window_size"`
+	TLS         bool   `json:"tls"`
+}
+
+// SMSCLink is the engine's SMPP link to the SMSC.
+type SMSCLink interface {
+	Info() SMSCLinkInfo
+	ActiveConnections() int
+	WindowInUse() int64
+	WindowCapacity() int64
+}
+
+// SetSMSCLink gives the API the link and the gate that switches sending.
+// queueDepth counts SMS waiting at the engine (throttle and transport).
+func (a *API) SetSMSCLink(link SMSCLink, gate *pipeline.LinkGate, queueDepth func() int64) {
+	a.smsc, a.linkGate, a.queueDepth = link, gate, queueDepth
+}
+
+type smscLinkRow struct {
+	Sending   bool
+	Reason    string
+	ChangedBy *string
+	ChangedAt *time.Time
+}
+
+func (smscLinkRow) TableName() string { return "smsc_link" }
+
+type smscLinkView struct {
+	SMSCLinkInfo
+	State             string     `json:"state"` // bound, partly_bound, not_bound
+	ActiveConnections int        `json:"active_connections"`
+	WindowInUse       int64      `json:"window_in_use"`
+	WindowCapacity    int64      `json:"window_capacity"`
+	QueueDepth        int64      `json:"queue_depth"`
+	Sending           bool       `json:"sending"`
+	Reason            string     `json:"reason"`
+	ChangedBy         *string    `json:"changed_by"`
+	ChangedAt         *time.Time `json:"changed_at"`
+}
+
+func (a *API) smscLinkView(ctx context.Context) (smscLinkView, error) {
+	var row smscLinkRow
+	if err := a.db.WithContext(ctx).Take(&row).Error; err != nil {
+		return smscLinkView{}, err
+	}
+	v := smscLinkView{Sending: row.Sending, Reason: row.Reason, ChangedBy: row.ChangedBy, ChangedAt: utcPtr(row.ChangedAt), State: "not_bound"}
+	if a.smsc != nil {
+		v.SMSCLinkInfo = a.smsc.Info()
+		v.ActiveConnections = a.smsc.ActiveConnections()
+		v.WindowInUse = a.smsc.WindowInUse()
+		v.WindowCapacity = a.smsc.WindowCapacity()
+		switch {
+		case v.ActiveConnections >= v.Connections && v.Connections > 0:
+			v.State = "bound"
+		case v.ActiveConnections > 0:
+			v.State = "partly_bound"
+		}
+	}
+	if a.queueDepth != nil {
+		v.QueueDepth = a.queueDepth()
+	}
+	return v, nil
+}
+
+// getSMSCLink: GET /smsc/link.
+func (a *API) getSMSCLink(c *gin.Context) {
+	v, err := a.smscLinkView(c.Request.Context())
+	if err != nil {
+		a.fail(c, err)
+		return
+	}
+	single(c, http.StatusOK, v)
+}
+
+// setSMSCLink: PUT /smsc/link {sending, reason}. Off holds new SMS of every
+// campaign; the bind stays up for receipts and answers of SMS already sent.
+func (a *API) setSMSCLink(c *gin.Context) {
+	var req struct {
+		Sending *bool  `json:"sending"`
+		Reason  string `json:"reason"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil || req.Sending == nil {
+		a.fail(c, errBadRequest("The body must be JSON with sending (true or false) and an optional reason."))
+		return
+	}
+	reason := strings.TrimSpace(req.Reason)
+	if len(reason) > 200 {
+		a.fail(c, errInvalid("reason is at most 200 characters."))
+		return
+	}
+	ctx := c.Request.Context()
+	actor := currentPrincipal(c).actor()
+	if err := a.db.WithContext(ctx).Model(&smscLinkRow{}).Where("id = 1").Updates(map[string]any{
+		"sending": *req.Sending, "reason": reason, "changed_by": actor, "changed_at": time.Now(),
+	}).Error; err != nil {
+		a.fail(c, err)
+		return
+	}
+	a.linkGate.Set(!*req.Sending)
+	summary := "Sending switched off"
+	if *req.Sending {
+		summary = "Sending switched on"
+	}
+	if reason != "" {
+		summary += ": " + reason
+	}
+	auditObject(c, "smsc_link", "smsc", summary)
+	v, err := a.smscLinkView(ctx)
+	if err != nil {
+		a.fail(c, err)
+		return
+	}
+	single(c, http.StatusOK, v)
+}
+
+// WatchSMSCLink keeps gate in step with the stored switch (set by this or
+// another engine), every 2 s until ctx ends.
+func WatchSMSCLink(ctx context.Context, database *gorm.DB, gate *pipeline.LinkGate, logger *zap.Logger) {
+	t := time.NewTicker(2 * time.Second)
+	defer t.Stop()
+	for {
+		var row smscLinkRow
+		if err := database.WithContext(ctx).Take(&row).Error; err != nil {
+			if ctx.Err() == nil {
+				logger.Warn("read the SMSC link switch", zap.Error(err))
+			}
+		} else {
+			if gate.Off() == row.Sending {
+				logger.Info("SMSC link sending", zap.Bool("on", row.Sending))
+			}
+			gate.Set(!row.Sending)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}

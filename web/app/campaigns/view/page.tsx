@@ -23,6 +23,7 @@ import {
   StatusPill,
 } from "@/components/common"
 import { MessagePairs, PorDetails, PorStatus } from "@/components/por"
+import { CampaignSettings, ExportResults } from "@/components/campaign-settings"
 import { campaignsAPI } from "@/lib/api"
 import { useAuth } from "@/lib/auth"
 import { useConfig } from "@/lib/config"
@@ -265,6 +266,7 @@ function CampaignView({ id }: { id: string }) {
               because a new send could run the command twice. Read the changed file with a new campaign before you send again.
             </p>
           )}
+          <CampaignSettings campaign={c} />
           <DefinitionList
             items={[
               ["Type", c.campaign_type === "rfm" ? `Template ${c.template_id ?? ""}` : "Raw commands"],
@@ -280,6 +282,8 @@ function CampaignView({ id }: { id: string }) {
       <Card>
         <CardHeader className="flex flex-row items-center justify-between space-y-0">
           <CardTitle className="text-base">Cards</CardTitle>
+          <div className="flex items-center gap-2">
+          <ExportResults campaign={c} />
           <NativeSelect
             aria-label="Filter cards by status"
             className="h-9 w-64"
@@ -296,6 +300,7 @@ function CampaignView({ id }: { id: string }) {
               </option>
             ))}
           </NativeSelect>
+          </div>
         </CardHeader>
         <CardContent className="space-y-3">
           <p className="text-xs text-muted-foreground">Select a card to see the messages sent and received.</p>
