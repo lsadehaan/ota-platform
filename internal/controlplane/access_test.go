@@ -293,8 +293,8 @@ func TestConsoleIdentity(t *testing.T) {
 		return r
 	}
 	now := time.Now()
-	viewer := integration.Sign(secret, "otaplat", "vera", "viewer", now, time.Minute)
-	operator := integration.Sign(secret, "otaplat", "otto", "operator", now, time.Minute)
+	viewer := integration.Sign(secret, "otaplat", "vera", "viewer", "", now, time.Minute)
+	operator := integration.Sign(secret, "otaplat", "otto", "operator", "", now, time.Minute)
 	if me := call("GET", "/api/v1/me", viewer, false).data(); me["kind"] != "console" || me["name"] != "vera" || me["role"] != "viewer" {
 		t.Fatalf("console me: %v", me)
 	}
@@ -308,15 +308,29 @@ func TestConsoleIdentity(t *testing.T) {
 		t.Fatalf("console operator POST (empty body): %d %s", r.Status, r.Raw)
 	}
 	for name, tok := range map[string]string{
-		"other instance": integration.Sign(secret, "ota1", "otto", "operator", now, time.Minute),
-		"expired":        integration.Sign(secret, "otaplat", "otto", "operator", now.Add(-5*time.Minute), time.Minute),
-		"other secret":   integration.Sign([]byte(strings.Repeat("x", 40)), "otaplat", "otto", "operator", now, time.Minute),
-		"bad role":       integration.Sign(secret, "otaplat", "otto", "root", now, time.Minute),
+		"other instance": integration.Sign(secret, "ota1", "otto", "operator", "", now, time.Minute),
+		"expired":        integration.Sign(secret, "otaplat", "otto", "operator", "", now.Add(-5*time.Minute), time.Minute),
+		"other secret":   integration.Sign([]byte(strings.Repeat("x", 40)), "otaplat", "otto", "operator", "", now, time.Minute),
+		"bad role":       integration.Sign(secret, "otaplat", "otto", "root", "", now, time.Minute),
 		"tampered":       operator[:len(operator)-2] + "AA",
 	} {
 		if r := call("GET", "/api/v1/me", tok, false); r.Status != http.StatusUnauthorized {
 			t.Errorf("%s: %d", name, r.Status)
 		}
+	}
+	// a product role from the console replaces the console role
+	custodian := integration.Sign(secret, "otaplat", "kai", "viewer", "key_custodian", now, time.Minute)
+	if me := call("GET", "/api/v1/me", custodian, false).data(); me["role"] != "key_custodian" {
+		t.Fatalf("console key custodian: %v", me)
+	}
+	if r := call("GET", "/api/v1/key-imports", custodian, false); r.Status != http.StatusOK {
+		t.Fatalf("console key custodian key imports: %d", r.Status)
+	}
+	if r := call("GET", "/api/v1/key-imports", operator, false); r.Status != http.StatusForbidden {
+		t.Fatalf("console operator key imports: %d", r.Status)
+	}
+	if r := call("GET", "/api/v1/me", integration.Sign(secret, "otaplat", "kai", "viewer", "auditor", now, time.Minute), false); r.Status != http.StatusUnauthorized {
+		t.Errorf("unknown product role: %d", r.Status)
 	}
 	var n int64
 	e.db.Raw(`SELECT count(*) FROM audit_events WHERE actor_kind = 'console' AND actor_name = 'vera' AND outcome = 'denied'`).Scan(&n)

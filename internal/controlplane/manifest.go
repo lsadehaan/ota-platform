@@ -21,7 +21,7 @@ var manifestPages = []integration.Page{
 	{Function: "profiles", Label: "Profiles", Path: "/profiles/"},
 	{Function: "scripts", Label: "Scripts", Path: "/scripts/"},
 	{Function: "caps", Label: "CAP files", Path: "/caps/"},
-	{Function: "keys", Label: "Key imports", Path: "/key-imports/", Role: "admin"},
+	{Function: "keys", Label: "Key imports", Path: "/key-imports/", Role: "admin", Roles: []string{RoleKeyCustodian}},
 	{Function: "logs", Label: "Messages", Path: "/monitoring/messages/"},
 	{Function: "links", Label: "SMSC link", Path: "/smsc/"},
 	{Function: "settings", Label: "System", Path: "/monitoring/health/"},

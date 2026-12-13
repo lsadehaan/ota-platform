@@ -1,5 +1,5 @@
 // Package integration is the engine's side of the IDNTEQ product integration
-// contract (version 1): the manifest at /.well-known/idnteq.json, the
+// contract (version 2): the manifest at /.well-known/idnteq.json, the
 // console's signed identity header, embedded mode and the path prefix the
 // console's proxy serves the engine under. Without the console none of it is
 // needed: the engine has its own sign-in, pages and dashboard.
@@ -19,7 +19,7 @@ import (
 )
 
 // Contract is the version of the integration contract implemented here.
-const Contract = 1
+const Contract = 2
 
 // Paths and headers of the contract.
 const (
@@ -54,12 +54,27 @@ type Identity struct {
 	Audience string `json:"aud"`
 	Subject  string `json:"sub"`
 	Role     string `json:"role"`
-	IssuedAt int64  `json:"iat"`
-	Expires  int64  `json:"exp"`
+	// ProductRole is the user's engine role when the console gives one
+	// (contract 2); it replaces Role.
+	ProductRole string `json:"product_role,omitempty"`
+	IssuedAt    int64  `json:"iat"`
+	Expires     int64  `json:"exp"`
+}
+
+// EngineRole is the role the engine applies: the product role when the
+// console sends one, else the console role.
+func (id *Identity) EngineRole() string {
+	if id.ProductRole != "" {
+		return id.ProductRole
+	}
+	return id.Role
 }
 
 // consoleRoles are the roles the console forwards; they are also engine roles.
 var consoleRoles = map[string]bool{"viewer": true, "operator": true, "admin": true}
+
+// productRoles are the engine roles a console user can be given as product_role.
+var productRoles = map[string]bool{"viewer": true, "operator": true, "key_custodian": true, "admin": true}
 
 // IdentityVerifier checks X-Idnteq-Identity. The zero value (no secret)
 // ignores the header.
@@ -146,13 +161,15 @@ func (v *IdentityVerifier) Verify(token string) (*Identity, error) {
 		return nil, errors.New("token from the future")
 	case id.Subject == "" || !consoleRoles[id.Role]:
 		return nil, errors.New("no user or role")
+	case id.ProductRole != "" && !productRoles[id.ProductRole]:
+		return nil, errors.New("unknown product role")
 	}
 	return &id, nil
 }
 
-// Sign makes a token as the console does (tests and tools).
-func Sign(secret []byte, aud, user, role string, now time.Time, ttl time.Duration) string {
-	b, _ := json.Marshal(Identity{Issuer: Issuer, Audience: aud, Subject: user, Role: role,
+// Sign makes a token as the console does (tests and tools); productRole may be empty.
+func Sign(secret []byte, aud, user, role, productRole string, now time.Time, ttl time.Duration) string {
+	b, _ := json.Marshal(Identity{Issuer: Issuer, Audience: aud, Subject: user, Role: role, ProductRole: productRole,
 		IssuedAt: now.Unix(), Expires: now.Add(ttl).Unix()})
 	in := jwtHeader + "." + base64.RawURLEncoding.EncodeToString(b)
 	return in + "." + base64.RawURLEncoding.EncodeToString(mac(secret, in))
@@ -203,6 +220,8 @@ type Page struct {
 	Label    string `json:"label"`
 	Path     string `json:"path"`
 	Role     string `json:"role,omitempty"`
+	// Roles are product roles that may also open the page (contract 2).
+	Roles []string `json:"roles,omitempty"`
 }
 
 // Widget is a custom element in /ui/widgets.js.

@@ -17,7 +17,7 @@ func TestManifest(t *testing.T) {
 	if r.Status != http.StatusOK {
 		t.Fatalf("manifest without sign-in: %d %s", r.Status, r.Raw)
 	}
-	if r.Body["contract"] != float64(1) || r.Body["product"] != "ota-platform" || r.Body["instance"] != "ota-test" {
+	if r.Body["contract"] != float64(integration.Contract) || r.Body["product"] != "ota-platform" || r.Body["instance"] != "ota-test" {
 		t.Fatalf("manifest %s", r.Raw)
 	}
 	caps := []string{}

@@ -4,7 +4,7 @@ The OTA platform works on its own: its web app has a dashboard, the management
 pages, users and roles, and its own sign-in. When an IDNTEQ console is present,
 the console composes the engine into its own dashboards: one origin, one sign-in,
 one navigation. This document is what the engine serves for that (integration
-contract, version 1). Without a console none of it is needed.
+contract, version 2). Without a console none of it is needed.
 
 | Part | Where | Sign-in |
 |---|---|---|
@@ -26,7 +26,7 @@ contract, version 1). Without a console none of it is needed.
 
 ```json
 {
-  "contract": 1,
+  "contract": 2,
   "product": "ota-platform",
   "name": "OTA Platform",
   "version": "dev",
@@ -37,7 +37,7 @@ contract, version 1). Without a console none of it is needed.
   "pages": [
     {"function": "dashboard", "label": "Dashboard", "path": "/"},
     {"function": "campaigns", "label": "Campaigns", "path": "/campaigns/"},
-    {"function": "keys", "label": "Key imports", "path": "/key-imports/", "role": "admin"}
+    {"function": "keys", "label": "Key imports", "path": "/key-imports/", "role": "admin", "roles": ["key_custodian"]}
   ],
   "widgets": [
     {"tag": "idnteq-ota-campaign-overview", "name": "Campaign", "size": "medium", "attributes": ["base", "instance", "campaign", "simulation"]},
@@ -46,7 +46,8 @@ contract, version 1). Without a console none of it is needed.
 }
 ```
 
-`pages` lists every page of the web app's navigation (shortened above). An engine without
+`pages` lists every page of the web app's navigation (shortened above). `roles` names the
+product roles that may also open a page (Key imports: `key_custodian`). An engine without
 the web app (`OTA_WEB_DIR` unset) lists no pages and no widgets, and its only capabilities
 are `metrics` and, with `OTA_IDENTITY_SECRET` set, `identity`. `version` and `commit` come from the build.
 
@@ -120,8 +121,11 @@ allowed). The request is then made as the console user `sub` with the role `role
 | `operator` | `operator` | read, run campaigns, manage cards without keys, card groups, scripts and CAP files |
 | `admin` | `admin` | everything, also profiles, card keys, key imports, users and the audit trail |
 
-The engine's `key_custodian` role (card keys and key imports only) exists for the engine's
-own users; the console has no such role, so key work through the console needs a console
-admin. The audit trail names console users `console:<name>`. A token for another instance,
+The console can also give a user an engine role as `product_role` (contract version 2), for
+the engine's `key_custodian` (card keys and key imports). The engine then applies that
+role instead of `role`: a console viewer with the product role `key_custodian` reads
+everything and works on card keys and key imports, as an engine key custodian does. The
+product role may be any engine role (`viewer`, `operator`, `key_custodian`, `admin`); a token
+with another product role is ignored. The audit trail names console users `console:<name>`. A token for another instance,
 an expired token or a bad signature is ignored and the request needs a sign-in or an API key
 as usual. State-changing requests need `X-Requested-With`, as with a session.
