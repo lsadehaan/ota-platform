@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -28,6 +29,18 @@ const (
 	IdentityHeader = "X-Idnteq-Identity"
 	PrefixHeader   = "X-Forwarded-Prefix"
 )
+
+// InstanceFromEnv is the engine's instance id: OTA_INSTANCE, else
+// OTEL_SERVICE_INSTANCE_ID, else "ota-platform". The manifest, the metrics'
+// instance label and the identity audience all use it.
+func InstanceFromEnv() string {
+	for _, k := range []string{"OTA_INSTANCE", "OTEL_SERVICE_INSTANCE_ID"} {
+		if v := strings.TrimSpace(os.Getenv(k)); v != "" {
+			return v
+		}
+	}
+	return "ota-platform"
+}
 
 // Issuer is the iss claim of the console's identity tokens.
 const Issuer = "idnteq-console"

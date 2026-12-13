@@ -141,7 +141,7 @@ delivered, other):
 
 ## The globe element
 
-The web console's globe page and other apps use the same framework-free custom element,
+The web app's globe page and other apps use the same framework-free custom element,
 served by the engine at `/ui/widgets.js` (an ES module, about 45 kB gzipped; the detailed
 coastline `land-50m.json` beside it loads on first zoom; the coarse one is inside the
 script; no map tiles and no outside requests).
@@ -149,13 +149,15 @@ script; no map tiles and no outside requests).
 ```html
 <link rel="stylesheet" href="lab-tokens.css">
 <script type="module" src="/ui/widgets.js"></script>
-<idnteq-campaign-globe campaign="UUID"></idnteq-campaign-globe>
+<idnteq-ota-campaign-globe campaign="UUID"></idnteq-ota-campaign-globe>
 ```
 
 | Attribute or member | Meaning |
 |---|---|
-| `campaign` / `simulation` | what to show |
-| `api-base` | base URL of API v1, absolute or relative to the page. Default: `../api/v1/` next to `widgets.js`, so it works behind a proxy under any base path |
+| `campaign` / `simulation` | what to show; without either, the newest running campaign (else the newest one), moving on to a newer one when it starts |
+| `base` | the engine's base URL, absolute or relative to the page (`/p/<instance>/` behind the IDNTEQ console). Default: the folder above `widgets.js`, so it works behind a proxy under any base path |
+| `instance` | the engine's instance id |
+| `no-summary` | leaves out the ring and outcomes, for a host that shows `<idnteq-ota-campaign-overview>` beside it (`integration.md`) |
 | `sim-link` | link of a card in a real campaign, `{id}` replaced by the card id |
 | `cell-px` | smallest cell width in pixels before a finer level is asked for (default 4.5) |
 | `authorization` (property) | value of the Authorization header; when unset the requests carry the site's cookies, for a proxy that adds the identity |

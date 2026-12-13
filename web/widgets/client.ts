@@ -1,6 +1,6 @@
-// HTTP client of the globe element. Every URL is relative to the API base,
-// which defaults to ../api/v1/ next to the script itself, so the element works
-// behind a reverse proxy under any base path.
+// HTTP client of the OTA widgets. Every URL is relative to the API base
+// (common.ts: apiBase), so the elements work behind a reverse proxy under any
+// base path.
 
 import type { CellSIM, CellsResult, GlobeSummary, IssuesResult, Outcome } from "./model"
 
@@ -65,6 +65,17 @@ export class GlobeClient {
     }
     if (q.since) p.since = String(q.since)
     return this.get<{ data: CellsResult }>(this.path(s, "/cells"), p).then((r) => r.data)
+  }
+
+  /** The newest running campaign, else the newest campaign; null when there is none. */
+  async latestCampaign(): Promise<{ id: string; name: string; status: string } | null> {
+    for (const status of ["running", ""]) {
+      const p: Record<string, string> = { page_size: "1" }
+      if (status) p.status = status
+      const r = await this.get<{ data: { id: string; name: string; status: string }[] }>("campaigns", p)
+      if (r.data?.length) return r.data[0]
+    }
+    return null
   }
 
   issues(s: GlobeSource) {

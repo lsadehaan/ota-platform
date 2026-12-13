@@ -61,19 +61,14 @@ type API struct {
 	smsc         SMSCLink           // nil: no link to report
 	linkGate     *pipeline.LinkGate // nil: the switch applies at the next read by the engine
 	queueDepth   func() int64
+	metrics      http.Handler // nil: no /metrics
 }
 
 // NewAPI creates the API. It reads API_KEY, OTA_WEB_DIR, OTA_PRODUCT_NAME,
 // OTA_SIM_VIEW_URL, OTA_LAB, OTA_INSTANCE (else OTEL_SERVICE_INSTANCE_ID) and
 // OTA_IDENTITY_SECRET from the environment.
 func NewAPI(database *gorm.DB, campaignSvc *CampaignService, queryStore QueryStore, keys *keystore.Store, counterRead CounterReader, wsHub *WSHub, logger *zap.Logger) (*API, error) {
-	instance := strings.TrimSpace(os.Getenv("OTA_INSTANCE"))
-	if instance == "" {
-		instance = strings.TrimSpace(os.Getenv("OTEL_SERVICE_INSTANCE_ID"))
-	}
-	if instance == "" {
-		instance = "ota-platform"
-	}
+	instance := integration.InstanceFromEnv()
 	identity, err := integration.NewIdentityVerifier([]byte(os.Getenv("OTA_IDENTITY_SECRET")), instance)
 	if err != nil {
 		return nil, fmt.Errorf("OTA_IDENTITY_SECRET: %w", err)
@@ -99,17 +94,21 @@ func NewAPI(database *gorm.DB, campaignSvc *CampaignService, queryStore QuerySto
 	return a, nil
 }
 
-// SetChannelStats injects a ChannelStats provider (typically the pipeline Bus)
-// so the debug endpoint can report channel depths.
 // SetThrottle lets a changed campaign throttle apply at once.
 func (a *API) SetThrottle(t *pipeline.Throttle) { a.throttle = t }
 
+// SetMetrics serves h at /metrics (Prometheus text, no sign-in).
+func (a *API) SetMetrics(h http.Handler) { a.metrics = h }
+
+// SetChannelStats injects a ChannelStats provider (typically the pipeline Bus)
+// so the debug endpoint can report channel depths.
 func (a *API) SetChannelStats(cs ChannelStats) {
 	a.channelStats = cs
 }
 
 // SetupRouter returns the engine's HTTP handler: /api/v1, /ws, /healthz,
-// /config.json, /debug/pprof and the static console.
+// /config.json, /.well-known/idnteq.json, /metrics, /debug/pprof and the
+// static console.
 func (a *API) SetupRouter() *gin.Engine {
 	r := gin.New()
 	r.Use(gin.Recovery(), otelgin.Middleware("ota-api"))
@@ -129,6 +128,10 @@ func (a *API) SetupRouter() *gin.Engine {
 
 	r.GET("/healthz", func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"status": "ok"}) })
 	r.GET("/config.json", a.getRuntimeConfig)
+	r.GET(integration.ManifestPath, a.getManifest)
+	if a.metrics != nil {
+		r.GET("/metrics", gin.WrapH(a.metrics))
+	}
 
 	read, operate, keys, admin := a.require(permRead), a.require(permOperate), a.require(permKeys), a.require(permAdmin)
 	cardWrite := a.requireAny(permOperate, permKeys)

@@ -1,15 +1,18 @@
-// The custom elements in JSX of the console pages.
+// The custom elements in JSX of the web app's pages.
 import type { DetailedHTMLProps, HTMLAttributes } from "react"
+
+type OTAWidget = DetailedHTMLProps<HTMLAttributes<HTMLElement>, HTMLElement> & {
+  campaign?: string
+  simulation?: string
+  base?: string
+  instance?: string
+}
 
 declare global {
   namespace JSX {
     interface IntrinsicElements {
-      "idnteq-campaign-globe": DetailedHTMLProps<HTMLAttributes<HTMLElement>, HTMLElement> & {
-        campaign?: string
-        simulation?: string
-        "api-base"?: string
-        "sim-link"?: string
-      }
+      "idnteq-ota-campaign-globe": OTAWidget & { "sim-link"?: string; "cell-px"?: string; "no-summary"?: boolean }
+      "idnteq-ota-campaign-overview": OTAWidget & { "campaign-link"?: string }
     }
   }
 }

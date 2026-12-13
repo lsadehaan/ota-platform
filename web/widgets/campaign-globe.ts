@@ -1,14 +1,20 @@
-// <idnteq-campaign-globe>: the campaign globe as a framework-free custom
-// element. The OTA console uses it on its globe page; other apps load
+// <idnteq-ota-campaign-globe>: the campaign globe as a framework-free custom
+// element. The OTA web app uses it on its globe page; other apps load
 // /ui/widgets.js and place the element on their own pages.
 //
-//   <idnteq-campaign-globe campaign="UUID"></idnteq-campaign-globe>
-//   <idnteq-campaign-globe simulation="UUID"></idnteq-campaign-globe>
+//   <idnteq-ota-campaign-globe campaign="UUID"></idnteq-ota-campaign-globe>
+//   <idnteq-ota-campaign-globe simulation="UUID"></idnteq-ota-campaign-globe>
 //
 // Attributes
-//   campaign, simulation  what to show (one of them)
-//   api-base              base URL of the OTA API v1, absolute or relative to
-//                         the page; default ../api/v1/ next to widgets.js
+//   campaign, simulation  what to show; without either, the newest running
+//                         campaign (else the newest one), moving on to a
+//                         newer one when it starts
+//   base                  the engine's base URL ("/" standalone, "/p/<id>/"
+//                         behind the console); default: the folder above
+//                         widgets.js
+//   instance              the engine's instance id (for the host)
+//   no-summary            leaves out the ring and outcomes, for a host that
+//                         shows <idnteq-ota-campaign-overview> beside it
 //   sim-link              link of a SIM in a real campaign, {id} is replaced
 //                         by the card id (no link when absent)
 //   cell-px               smallest cell width in pixels before the next finer
@@ -33,12 +39,12 @@ import type { GeoPermissibleObjects } from "d3-geo"
 import land110 from "world-atlas/land-110m.json"
 import { GlobeRenderer, type CellPoint, type View } from "./renderer"
 import { ApiFailure, GlobeClient, type GlobeSource } from "./client"
+import { apiBase, esc, legendHTML, ringHTML, SIMULATED_BAND, SUMMARY_CSS, takeEarlyProperty } from "./common"
 import {
   ago,
   baselineRates,
   cellEdgeRad,
   cellOutcome,
-  duration,
   FAILURES,
   fmt,
   hexToRgb,
@@ -63,7 +69,7 @@ const POLL_CELLS = 2000
 const POLL_SUMMARY = 2000
 const POLL_ISSUES = 5000
 const HOME: View = { lat: 12, lon: -40, zoom: 1 }
-const LEGEND: Outcome[] = ["done", "waiting", "not_delivered", "refused", "no_reply", "other_failed", "skipped"]
+const FOLLOW = 30000
 const SHARED_LABEL: Record<string, string> = {
   radio_cell: "radio cell",
   switch: "serving switch",
@@ -104,14 +110,6 @@ button { font: inherit; }
 .zoom .btn { width: 30px; height: 30px; padding: 0; }
 .overlay-msg { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center; padding: 40px; color: var(--c-text-2, #93a7c2); pointer-events: none; }
 .error { color: var(--c-crit-2, #ff8a99); font-size: var(--fs-small, 12px); }
-.band { display: flex; gap: var(--s-3, 12px); align-items: baseline; border: 1px solid var(--c-warn, #ffb547); background: var(--c-warn-bg, #2a1e08); color: var(--c-warn, #ffb547); border-radius: var(--r-tile, 10px); padding: var(--s-2, 8px) var(--s-3, 12px); font-size: var(--fs-small, 12px); }
-.band b { font-family: var(--f-mono, monospace); letter-spacing: var(--ls-label, 0.12em); text-transform: uppercase; }
-.ring { display: flex; gap: 14px; align-items: center; }
-.ring svg { width: 100px; height: 100px; flex: none; }
-.big { font-family: var(--f-display, "Sora", system-ui, sans-serif); font-size: var(--fs-stat, 24px); }
-.legend { display: flex; flex-direction: column; gap: 7px; }
-.row { display: flex; justify-content: space-between; gap: var(--s-3, 12px); }
-.row.dim { color: var(--c-text-3, #5f7799); }
 .issues { border: 1px solid #3a1a22; border-radius: var(--r-tile, 10px); padding: 12px; background: #140a0e; display: flex; flex-direction: column; gap: 6px; }
 .issues.calm { border-color: var(--c-line, #1a2740); background: var(--c-well, #08101c); }
 .issues .cap { color: var(--c-crit-2, #ff8a99); }
@@ -129,10 +127,7 @@ td { padding: 4px 6px; border-bottom: 1px solid var(--c-line, #1a2740); vertical
 .pager { display: flex; gap: 8px; align-items: center; }
 .sims { max-height: 300px; overflow: auto; }
 td.num { white-space: nowrap; }
-`
-
-const esc = (s: unknown) =>
-  String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!)
+${SUMMARY_CSS}`
 
 /** The finest level whose cells are still at least minPx wide. */
 function levelFor(radiusPx: number, minPx: number): number {
@@ -172,7 +167,7 @@ interface OpenCell {
 }
 
 export class CampaignGlobe extends HTMLElement {
-  static observedAttributes = ["campaign", "simulation", "api-base", "cell-px"]
+  static observedAttributes = ["campaign", "simulation", "base", "cell-px", "no-summary"]
 
   private root: ShadowRoot
   private renderer: GlobeRenderer | null = null
@@ -283,11 +278,8 @@ export class CampaignGlobe extends HTMLElement {
 
   connectedCallback() {
     // A value set before the element was defined sits on the instance and hides the setter.
-    if (Object.prototype.hasOwnProperty.call(this, "authorization")) {
-      const v = (this as any).authorization as string | null
-      delete (this as any).authorization
-      this.auth = v
-    }
+    const early = takeEarlyProperty<string | null>(this, "authorization")
+    if (early !== undefined) this.auth = early
     try {
       this.renderer = new GlobeRenderer(this.el.base, this.el.gl, () => this.drawOverlay())
     } catch (e) {
@@ -345,9 +337,7 @@ export class CampaignGlobe extends HTMLElement {
       : simulation
         ? { kind: "simulation", id: simulation }
         : null
-    const baseAttr = this.getAttribute("api-base")
-    const base = baseAttr ? new URL(baseAttr.endsWith("/") ? baseAttr : baseAttr + "/", document.baseURI) : new URL("../api/v1/", import.meta.url)
-    this.client = new GlobeClient(base, () => this.auth)
+    this.client = new GlobeClient(apiBase(this), () => this.auth)
     this.cells.clear()
     this.level = 0
     this.cursor = 0
@@ -362,12 +352,36 @@ export class CampaignGlobe extends HTMLElement {
     this.error = null
     this.renderer?.setCells([])
     this.renderAll()
+    const gen = this.generation
     if (!this.source) {
-      this.showMessage("No campaign chosen.")
+      if (campaign === null && simulation === null) this.follow(gen)
+      else this.showMessage("No campaign chosen.")
       return
     }
+    this.begin(gen)
+  }
+
+  /** Without campaign or simulation: the newest running campaign, else the newest one. */
+  private follow(gen: number) {
+    const pick = async () => {
+      try {
+        const c = await this.client?.latestCampaign()
+        if (gen !== this.generation) return
+        if (!c) return this.showMessage("No campaign yet.")
+        if (!this.source) {
+          this.source = { kind: "campaign", id: c.id }
+          this.begin(gen)
+        } else if (this.source.id !== c.id) this.scheduleRestart()
+      } catch (e) {
+        if (gen === this.generation) this.fail(e)
+      }
+    }
+    pick()
+    this.timers.push(window.setInterval(pick, FOLLOW))
+  }
+
+  private begin(gen: number) {
     this.showMessage(null)
-    const gen = this.generation
     const every = (ms: number, fn: () => void) => {
       fn()
       this.timers.push(window.setInterval(() => gen === this.generation && fn(), ms))
@@ -615,43 +629,11 @@ export class CampaignGlobe extends HTMLElement {
   private renderTop() {
     const s = this.summary
     let html = ""
-    if (s?.simulated) {
-      html += `<div class="band" role="status"><b>Simulated</b><span>Made-up SIMs and outcomes, kept apart from real campaigns.</span></div>`
-    }
+    if (s?.simulated) html += SIMULATED_BAND
     if (this.error) html += `<div class="error">${esc(this.error)}</div>`
-    if (s) {
-      const t = s.totals
-      const n = s.sims
-      const done = t[O.done]
-      const failed = FAILURES.reduce((a, f) => a + t[O[f]], 0)
-      const df = n > 0 ? done / n : 0
-      const ff = n > 0 ? failed / n : 0
-      const C = 2 * Math.PI * 50
-      const name = s.simulation?.name ?? s.campaign?.name ?? ""
-      const rate = s.rate_per_sec > 0 ? `${fmt.format(Math.round(s.rate_per_sec))}/s` : "no results in the last minute"
-      const eta = s.eta_seconds != null && s.eta_seconds > 0 ? ` · about ${duration(s.eta_seconds)} left` : ""
-      html += `<div class="ring" style="margin-top:${s.simulated || this.error ? 14 : 0}px">
-<svg viewBox="0 0 120 120" role="img" aria-label="${Math.round(df * 100)} percent done">
-<circle cx="60" cy="60" r="50" fill="none" stroke="var(--c-track, #14203a)" stroke-width="10"/>
-<circle cx="60" cy="60" r="50" fill="none" stroke="var(--c-ok, #34e0a1)" stroke-width="10" stroke-dasharray="${df * C} ${C}" transform="rotate(-90 60 60)"/>
-<circle cx="60" cy="60" r="50" fill="none" stroke="var(--c-crit, #ff5c70)" stroke-width="10" stroke-dasharray="${ff * C} ${C}" stroke-dashoffset="${-df * C}" transform="rotate(-90 60 60)"/>
-<text x="60" y="66" text-anchor="middle" fill="var(--c-text, #e8f0fa)" font-size="20" font-family="var(--f-display, sans-serif)">${Math.round(df * 100)}%</text>
-</svg>
-<div style="display:flex;flex-direction:column;gap:4px;min-width:0">
-<span class="label">${esc(name)} · ${fmt.format(n)} SIMs</span>
-<span class="big">${fmt.format(done)} done</span>
-<span class="label">${rate}${eta}</span>
-</div></div>
-<div class="legend" style="margin-top:14px"><span class="label">Colour by outcome</span>`
-      for (const o of LEGEND) {
-        if (o === "skipped" && t[O.skipped] === 0) continue
-        if (o === "other_failed" && t[O.other_failed] === 0) continue
-        html += `<div class="row"><span><span style="color:${OUTCOME_COLOR[o]}">●</span> ${OUTCOME_LABEL[o]}</span><span class="num">${fmt.format(t[O[o]])}</span></div>`
-      }
-      html += `<div class="row dim"><span>○ ${OUTCOME_LABEL.not_started}</span><span class="num">${fmt.format(t[O.not_started])}</span></div>`
-      const unplaced = total(s.unlocated)
-      if (unplaced > 0) html += `<div class="row dim"><span>not on the map: no location yet</span><span class="num">${fmt.format(unplaced)}</span></div>`
-      html += `</div>`
+    if (s && !this.hasAttribute("no-summary")) {
+      html += `<div style="margin-top:${s.simulated || this.error ? 14 : 0}px">${ringHTML(s, s.simulation?.name ?? s.campaign?.name ?? "")}</div>`
+      html += `<div style="margin-top:14px">${legendHTML(s)}</div>`
     }
     this.el.top.innerHTML = html
   }
@@ -831,4 +813,4 @@ ${iss.shared.length ? `<span class="s">Shared by the failed SIMs: ${shared || "n
   }
 }
 
-if (!customElements.get("idnteq-campaign-globe")) customElements.define("idnteq-campaign-globe", CampaignGlobe)
+if (!customElements.get("idnteq-ota-campaign-globe")) customElements.define("idnteq-ota-campaign-globe", CampaignGlobe)
