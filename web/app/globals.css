@@ -37,3 +37,12 @@
     color-scheme: light;
   }
 }
+
+@layer components {
+  .kicker {
+    @apply font-mono text-xs uppercase tracking-widest text-muted-foreground;
+  }
+  .notice-warn {
+    @apply rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900;
+  }
+}

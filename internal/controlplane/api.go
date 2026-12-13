@@ -26,6 +26,7 @@ import (
 
 	"ota-platform/internal/db"
 	"ota-platform/internal/geo"
+	"ota-platform/internal/integration"
 	"ota-platform/internal/keystore"
 	"ota-platform/internal/scp81"
 )
@@ -46,6 +47,10 @@ type API struct {
 	bootstrapKey string        // API_KEY: in-memory admin key "bootstrap"
 	webDir       string        // OTA_WEB_DIR: static console export
 	runtime      runtimeConfig // served as /config.json
+	instance     string        // OTA_INSTANCE: the instance id (manifest, metrics, identity audience)
+	identity     *integration.IdentityVerifier
+	signIns      *signInLimiter
+	web          *webFiles // the console export, rewritten for the proxy prefix
 
 	keyUseMu   sync.Mutex
 	keyUseSeen map[uuid.UUID]time.Time // last_used_at writes, at most once a minute per key
@@ -54,8 +59,20 @@ type API struct {
 }
 
 // NewAPI creates the API. It reads API_KEY, OTA_WEB_DIR, OTA_PRODUCT_NAME,
-// OTA_SIM_VIEW_URL and OTA_LAB from the environment.
-func NewAPI(database *gorm.DB, campaignSvc *CampaignService, queryStore QueryStore, keys *keystore.Store, counterRead CounterReader, wsHub *WSHub, logger *zap.Logger) *API {
+// OTA_SIM_VIEW_URL, OTA_LAB, OTA_INSTANCE (else OTEL_SERVICE_INSTANCE_ID) and
+// OTA_IDENTITY_SECRET from the environment.
+func NewAPI(database *gorm.DB, campaignSvc *CampaignService, queryStore QueryStore, keys *keystore.Store, counterRead CounterReader, wsHub *WSHub, logger *zap.Logger) (*API, error) {
+	instance := strings.TrimSpace(os.Getenv("OTA_INSTANCE"))
+	if instance == "" {
+		instance = strings.TrimSpace(os.Getenv("OTEL_SERVICE_INSTANCE_ID"))
+	}
+	if instance == "" {
+		instance = "ota-platform"
+	}
+	identity, err := integration.NewIdentityVerifier([]byte(os.Getenv("OTA_IDENTITY_SECRET")), instance)
+	if err != nil {
+		return nil, fmt.Errorf("OTA_IDENTITY_SECRET: %w", err)
+	}
 	a := &API{
 		db:           database,
 		campaign:     campaignSvc,
@@ -68,9 +85,13 @@ func NewAPI(database *gorm.DB, campaignSvc *CampaignService, queryStore QuerySto
 		webDir:       os.Getenv("OTA_WEB_DIR"),
 		runtime:      runtimeConfigFromEnv(),
 		keyUseSeen:   make(map[uuid.UUID]time.Time),
+		instance:     instance,
+		identity:     identity,
+		signIns:      newSignInLimiter(),
 	}
+	a.web = newWebFiles(a.webDir)
 	a.registerMetrics()
-	return a
+	return a, nil
 }
 
 // SetChannelStats injects a ChannelStats provider (typically the pipeline Bus)
@@ -101,14 +122,29 @@ func (a *API) SetupRouter() *gin.Engine {
 	r.GET("/healthz", func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"status": "ok"}) })
 	r.GET("/config.json", a.getRuntimeConfig)
 
-	read, operate, admin := a.require(scopeRead), a.require(scopeOperate), a.require(scopeAdmin)
+	read, operate, keys, admin := a.require(permRead), a.require(permOperate), a.require(permKeys), a.require(permAdmin)
+	cardWrite := a.requireAny(permOperate, permKeys)
 
-	v1 := r.Group("/api/v1", a.authenticate)
+	auth := r.Group("/api/v1/auth", a.auditTrail)
+	{
+		auth.GET("/status", a.getAuthStatus)
+		auth.POST("/sign-in", a.signIn)
+		auth.POST("/setup", a.setupFirstAdmin)
+	}
+
+	v1 := r.Group("/api/v1", a.auditTrail, a.authenticate)
 	{
 		v1.GET("/me", read, a.getMe)
+		v1.POST("/me/password", read, a.changeOwnPassword)
+		v1.POST("/auth/sign-out", read, a.signOut)
 		v1.GET("/keys", admin, a.listKeys)
 		v1.POST("/keys", admin, a.createKey)
 		v1.DELETE("/keys/:id", admin, a.revokeKey)
+		v1.GET("/users", admin, a.listUsers)
+		v1.POST("/users", admin, a.createUser)
+		v1.PUT("/users/:id", admin, a.updateUser)
+		v1.GET("/audit", admin, a.listAudit)
+		v1.GET("/audit/export", admin, a.exportAudit)
 
 		v1.GET("/profiles", read, a.listProfiles)
 		v1.POST("/profiles", admin, a.createProfile)
@@ -120,23 +156,26 @@ func (a *API) SetupRouter() *gin.Engine {
 		v1.DELETE("/profiles/:id/applications/:appId", admin, a.deleteApplication)
 		v1.GET("/presets", read, a.listPresets)
 
+		// Card writes that carry keys need the keys permission (checked in
+		// the handlers); the CSV import always carries keys.
 		v1.GET("/cards", read, a.listCards)
-		v1.POST("/cards", operate, a.createCard)
-		v1.POST("/cards/import", operate, a.importCards)
+		v1.POST("/cards", cardWrite, a.createCard)
+		v1.POST("/cards/import", keys, a.importCards)
 		v1.GET("/cards/export", read, a.exportCards)
 		v1.GET("/cards/:id", read, a.getCard)
-		v1.PUT("/cards/:id", operate, a.updateCard)
+		v1.PUT("/cards/:id", cardWrite, a.updateCard)
 		v1.DELETE("/cards/:id", operate, a.deleteCard)
 		v1.GET("/cards/:id/counters", read, a.getCardCounters)
 		v1.GET("/cards/:id/keys", read, a.getCardKeys)
 		v1.GET("/cards/:id/scp81", read, a.getCardSCP81)
-		v1.PUT("/cards/:id/scp81", admin, a.putCardSCP81)
+		v1.PUT("/cards/:id/scp81", keys, a.putCardSCP81)
 		v1.PUT("/card-groups/:id/scp81-endpoint", operate, a.putGroupSCP81Endpoint)
 		v1.DELETE("/card-groups/:id/scp81-endpoint", operate, a.deleteGroupSCP81Endpoint)
 		v1.GET("/scp81", read, a.getSCP81)
 		v1.GET("/scp81/sessions", read, a.listSCP81Sessions)
-		v1.GET("/key-imports", admin, a.listKeyImports)
-		v1.POST("/key-imports", admin, a.importKeys)
+		v1.GET("/key-imports", keys, a.listKeyImports)
+		v1.POST("/key-imports", keys, a.importKeys)
+		v1.GET("/keystore", keys, a.getKeystoreStatus)
 		v1.GET("/cards/:id/messages", read, a.listCardMessages)
 
 		v1.GET("/card-groups", read, a.listCardGroups)
@@ -249,6 +288,7 @@ func errInvalid(format string, args ...any) error {
 }
 
 func errorResponse(c *gin.Context, status int, message string) {
+	c.Set("ota.error", message) // for the audit trail
 	c.AbortWithStatusJSON(status, gin.H{"error": message})
 }
 

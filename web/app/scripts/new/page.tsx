@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { Card, CardContent } from "@/components/ui/card"
 import { BackLink, PageHeader } from "@/components/common"
-import { RequireScope } from "@/components/require-scope"
+import { RequirePermission } from "@/components/require-permission"
 import { ScriptForm, type ScriptValues } from "@/components/script-form"
 import { scriptsAPI } from "@/lib/api"
 
@@ -40,8 +40,8 @@ function NewScript() {
 
 export default function NewScriptPage() {
   return (
-    <RequireScope scope="operate">
+    <RequirePermission need="operate">
       <NewScript />
-    </RequireScope>
+    </RequirePermission>
   )
 }

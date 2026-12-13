@@ -405,7 +405,7 @@ func (a *API) createCampaign(c *gin.Context) {
 		a.fail(c, err)
 		return
 	}
-	creator := currentPrincipal(c).Name
+	creator := currentPrincipal(c).actor()
 	camp.CreatedBy = &creator
 
 	cardIDs, err := parseIDs("card_ids", req.CardIDs)

@@ -207,18 +207,35 @@ type CardLease struct {
 	AcquiredAt time.Time `gorm:"not null" json:"acquired_at"`
 }
 
-// APIKey is a named API key with a scope: read < operate < admin. Only the
-// SHA-256 of the key is stored; the key itself is shown once at creation.
+// APIKey is a named API key for a machine, with a role (viewer, operator,
+// key_custodian, admin). Only the SHA-256 of the key is stored; the key
+// itself is shown once at creation.
 type APIKey struct {
 	ID         uuid.UUID  `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
 	Name       string     `gorm:"uniqueIndex;not null" json:"name"`
 	Prefix     string     `gorm:"not null" json:"prefix"`
 	KeyHash    []byte     `gorm:"type:bytea;uniqueIndex;not null" json:"-"`
-	Scope      string     `gorm:"not null" json:"scope"`
+	Role       string     `gorm:"not null" json:"role"`
 	CreatedBy  *string    `json:"created_by"`
 	CreatedAt  time.Time  `json:"created_at"`
 	LastUsedAt *time.Time `json:"last_used_at"`
 	RevokedAt  *time.Time `json:"revoked_at"`
+}
+
+// User is a person who signs in to the console. Users are disabled, never
+// deleted, so the audit trail keeps their names.
+type User struct {
+	ID                 uuid.UUID  `gorm:"type:uuid;primaryKey;default:gen_random_uuid()"`
+	Username           string     `gorm:"not null"`
+	DisplayName        string     `gorm:"not null"`
+	Role               string     `gorm:"not null"`
+	PasswordHash       string     `gorm:"not null"`
+	MustChangePassword bool       `gorm:"not null"`
+	CreatedBy          *string    ``
+	CreatedAt          time.Time  ``
+	UpdatedAt          time.Time  ``
+	LastSignInAt       *time.Time ``
+	DisabledAt         *time.Time ``
 }
 
 // TableName overrides for GORM table name resolution.
@@ -239,3 +256,4 @@ func (CardExecutionState) TableName() string { return "card_execution_states" }
 func (CampaignStatsRow) TableName() string   { return "campaign_stats" }
 func (CardLease) TableName() string          { return "card_leases" }
 func (APIKey) TableName() string             { return "api_keys" }
+func (User) TableName() string               { return "users" }

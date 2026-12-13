@@ -30,7 +30,7 @@ func TestGlobeAPI(t *testing.T) {
 	e.api.SetGeo(geo.NewService(sqlDB, zap.NewNop()))
 	e.db.Exec(`TRUNCATE simulations, location_switches, location_cells CASCADE`)
 
-	readKey := e.must(201, "POST", "/api/v1/keys", map[string]any{"name": "reader", "scope": "read"}).data()["key"].(string)
+	readKey := e.must(201, "POST", "/api/v1/keys", map[string]any{"name": "reader", "role": "viewer"}).data()["key"].(string)
 
 	// A real campaign.
 	sum := e.must(200, "GET", "/api/v1/campaigns/"+camp+"/globe", nil).data()

@@ -1,18 +1,21 @@
-import type { Algo, CampaignCardStatus, CampaignStatus, PoR, Scope } from "./types"
+import type { Algo, CampaignCardStatus, CampaignStatus, PoR, Role } from "./types"
 
-// ---- Scopes
+// ---- Roles
 
-const SCOPE_RANK: Record<Scope, number> = { read: 0, operate: 1, admin: 2 }
+export const ROLES: Role[] = ["viewer", "operator", "key_custodian", "admin"]
 
-export function scopeAllows(have: Scope | undefined, need: Scope): boolean {
-  if (!have) return false
-  return SCOPE_RANK[have] >= SCOPE_RANK[need]
+export const ROLE_LABEL: Record<Role, string> = {
+  viewer: "Viewer",
+  operator: "Operator",
+  key_custodian: "Key custodian",
+  admin: "Admin",
 }
 
-export const SCOPE_HELP: Record<Scope, string> = {
-  read: "View everything, change nothing",
-  operate: "Read, plus cards, scripts, CAP files and campaigns",
-  admin: "Operate, plus profiles, keys and settings",
+export const ROLE_HELP: Record<Role, string> = {
+  viewer: "Sees campaigns, cards and results; changes nothing",
+  operator: "Runs campaigns; edits cards, groups, scripts and CAP files without keys",
+  key_custodian: "Loads and changes card keys; sees key imports",
+  admin: "Everything, including profiles, users, API keys and the audit trail",
 }
 
 // ---- Status labels

@@ -15,7 +15,7 @@ import {
   ProfileFieldsForm,
   profileProblems,
 } from "@/components/profile-forms"
-import { RequireScope } from "@/components/require-scope"
+import { RequirePermission } from "@/components/require-permission"
 import { profilesAPI } from "@/lib/api"
 import type { ApplicationFields, ProfileFields } from "@/lib/types"
 
@@ -114,8 +114,8 @@ function NewProfile() {
 
 export default function NewProfilePage() {
   return (
-    <RequireScope scope="admin">
+    <RequirePermission need="admin">
       <NewProfile />
-    </RequireScope>
+    </RequirePermission>
   )
 }

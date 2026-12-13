@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { BackLink, DefinitionList, ErrorBox, PageHeader } from "@/components/common"
-import { RequireScope } from "@/components/require-scope"
+import { RequirePermission } from "@/components/require-permission"
 import { fmt, locationsAPI } from "@/lib/globe"
 
 function when(iso: string | null): string {
@@ -134,8 +134,8 @@ function Locations() {
 
 export default function Page() {
   return (
-    <RequireScope scope="admin">
+    <RequirePermission need="admin">
       <Locations />
-    </RequireScope>
+    </RequirePermission>
   )
 }

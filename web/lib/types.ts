@@ -1,6 +1,10 @@
 // Types for the OTA Platform REST API v1 (docs/api-v1.md).
 
-export type Scope = "read" | "operate" | "admin"
+/** Roles, the same for users, API keys and users of the IDNTEQ console. */
+export type Role = "viewer" | "operator" | "key_custodian" | "admin"
+
+/** What a role allows: read < operate; keys (card keys); admin (everything). */
+export type Permission = "read" | "operate" | "keys" | "admin"
 
 export interface Page<T> {
   data: T[]
@@ -11,19 +15,63 @@ export interface Page<T> {
 }
 
 export interface Me {
+  /** user: signed in here; key: an API key; console: forwarded by the IDNTEQ console */
+  kind: "user" | "key" | "console"
   id: string
   name: string
-  scope: Scope
+  display_name?: string
+  role: Role
+  permissions: Permission[]
+  must_change_password?: boolean
 }
 
 export interface ApiKey {
   id: string
   name: string
-  scope: Scope
+  role: Role
   prefix: string
+  created_by: string | null
   created_at: string
   last_used_at: string | null
   revoked_at: string | null
+}
+
+export interface User {
+  id: string
+  username: string
+  display_name: string
+  role: Role
+  must_change_password: boolean
+  created_by: string | null
+  created_at: string
+  last_sign_in_at: string | null
+  disabled_at: string | null
+}
+
+export interface AuditEvent {
+  id: number
+  at: string
+  actor_kind: "user" | "key" | "console" | "engine" | "anonymous"
+  actor_id: string
+  actor_name: string
+  actor_role: string
+  action: string
+  object_type: string
+  object_id: string
+  outcome: "ok" | "denied" | "failed"
+  status: number
+  summary: string
+  details: Record<string, unknown> | null
+  remote_addr: string
+}
+
+export interface KeystoreStatus {
+  backend: string
+  master_key_id: string
+  keys: number
+  cards: number
+  imports: number
+  last_import_at: string | null
 }
 
 export interface CreatedApiKey extends ApiKey {

@@ -29,7 +29,10 @@ func newSCP81Env(t *testing.T) *env {
 		Endpoint: scp81.Endpoint{IP: netip.MustParseAddr("192.0.2.10"), Port: 8443, Host: "ras.lab"}}
 	m := scp81.NewManager(cfg, e.db, ks, keystore.NewSoftwarePSKStore(keystore.Config{}, ks, log), nil, log)
 	svc := controlplane.NewCampaignService(e.db, pgstore.NewCoordinationStore(e.db), qs, hub, log)
-	api := controlplane.NewAPI(e.db, svc, qs, ks, pgstore.NewCardCounterReader(e.db, log), hub, log)
+	api, err := controlplane.NewAPI(e.db, svc, qs, ks, pgstore.NewCardCounterReader(e.db, log), hub, log)
+	if err != nil {
+		t.Fatal(err)
+	}
 	api.SetSCP81(m)
 	e.svc, e.router = svc, api.SetupRouter()
 	return e

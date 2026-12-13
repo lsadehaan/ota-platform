@@ -16,21 +16,24 @@ import {
   LogOut,
   MessageSquare,
   Rocket,
+  ScrollText,
   Shield,
+  Users,
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { AuthProvider, useAuth } from "@/lib/auth"
 import { ConfigProvider, useConfig } from "@/lib/config"
 import { cn } from "@/lib/utils"
 import { isEmbedded } from "@/lib/embedded"
-import { SignIn } from "@/components/sign-in"
-import type { Scope } from "@/lib/types"
+import { ChangePassword, FirstAdmin, SignIn } from "@/components/sign-in"
+import { ROLE_LABEL } from "@/lib/format"
+import type { Permission } from "@/lib/types"
 
 interface NavItem {
   label: string
   href: string
   icon: React.ComponentType<{ className?: string }>
-  scope?: Scope
+  need?: Permission
   simView?: boolean
 }
 
@@ -45,7 +48,8 @@ const NAV: NavItem[] = [
   { label: "CAP files", href: "/caps/", icon: FileBox },
   { label: "Messages", href: "/monitoring/messages/", icon: MessageSquare },
   { label: "System", href: "/monitoring/health/", icon: Activity },
-  { label: "API keys", href: "/keys/", icon: KeyRound, scope: "admin" },
+  { label: "Users and API keys", href: "/access/", icon: Users, need: "admin" },
+  { label: "Audit trail", href: "/audit/", icon: ScrollText, need: "admin" },
 ]
 
 function Sidebar() {
@@ -53,7 +57,7 @@ function Sidebar() {
   const { can } = useAuth()
   const config = useConfig()
 
-  const items = NAV.filter((i) => (!i.scope || can(i.scope)) && (!i.simView || config.simViewBase))
+  const items = NAV.filter((i) => (!i.need || can(i.need)) && (!i.simView || config.simViewBase))
 
   function isActive(href: string) {
     if (href === "/") return pathname === "/"
@@ -107,16 +111,24 @@ function TopBar() {
       {me && (
         <>
           <span className="text-sm">
-            <span className="text-muted-foreground">Signed in with key </span>
-            <span className="font-medium">{me.name}</span>
+            <span className="font-medium">{me.display_name || me.name}</span>
+            {me.kind === "key" && <span className="text-muted-foreground"> (API key)</span>}
+            {me.kind === "console" && <span className="text-muted-foreground"> (IDNTEQ console)</span>}
           </span>
-          <span className="rounded-full border px-2 py-0.5 text-xs font-medium" title="What this key may do">
-            {me.scope}
+          <span className="rounded-full border px-2 py-0.5 text-xs font-medium" title="What you may do">
+            {ROLE_LABEL[me.role]}
           </span>
-          <Button variant="ghost" size="sm" onClick={signOut}>
-            <LogOut className="mr-2 h-4 w-4" />
-            Sign out
-          </Button>
+          {me.kind === "user" && (
+            <>
+              <Link href="/account/" className="text-sm text-muted-foreground hover:text-foreground">
+                Password
+              </Link>
+              <Button variant="ghost" size="sm" onClick={() => void signOut()}>
+                <LogOut className="mr-2 h-4 w-4" />
+                Sign out
+              </Button>
+            </>
+          )}
         </>
       )}
     </header>
@@ -131,7 +143,10 @@ function Gate({ children }: { children: React.ReactNode }) {
     return <div className="flex min-h-screen items-center justify-center text-sm text-muted-foreground">Loading</div>
   }
   if (state.status === "signed-out") {
-    return <SignIn reason={state.reason} />
+    return state.setup ? <FirstAdmin /> : <SignIn reason={state.reason} />
+  }
+  if (state.me.must_change_password) {
+    return <ChangePassword forced />
   }
   if (embedded) {
     return <main className="p-8">{children}</main>

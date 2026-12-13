@@ -85,7 +85,7 @@ func TestKeyImportAPI(t *testing.T) {
 		t.Fatalf("dry run: %v", dry)
 	}
 	body["dry_run"] = false
-	opKey := e.must(201, "POST", "/api/v1/keys", map[string]any{"name": "ops", "scope": "operate"}).data()["key"].(string)
+	opKey := e.must(201, "POST", "/api/v1/keys", map[string]any{"name": "ops", "role": "operator"}).data()["key"].(string)
 	if r := e.request("POST", "/api/v1/key-imports", opKey, body); r.Status != http.StatusForbidden {
 		t.Fatalf("operate key may import keys: %d", r.Status)
 	}
@@ -107,7 +107,7 @@ func TestKeyImportAPI(t *testing.T) {
 		}
 	}
 	batches := e.must(200, "GET", "/api/v1/key-imports", nil).list()
-	if len(batches) != 1 || batches[0].(map[string]any)["created_by"] != "bootstrap" {
+	if len(batches) != 1 || batches[0].(map[string]any)["created_by"] != "key:bootstrap" {
 		t.Fatalf("batches: %v", batches)
 	}
 	_ = card1

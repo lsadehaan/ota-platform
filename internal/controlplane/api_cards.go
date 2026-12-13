@@ -188,7 +188,7 @@ func (a *API) applyCardFields(ctx context.Context, card *db.Card, f cardFields, 
 			missing bool
 		}{
 			{"iccid", f.ICCID == nil}, {"imsi", f.IMSI == nil}, {"msisdn", f.MSISDN == nil},
-			{"profile_id", f.ProfileID == nil}, {"kic", f.KIc == nil}, {"kid", f.KID == nil},
+			{"profile_id", f.ProfileID == nil},
 		} {
 			if r.missing {
 				return errInvalid("%s is required.", r.name)
@@ -347,6 +347,23 @@ func (a *API) listCards(c *gin.Context) {
 	listResponse(c, views, total, p)
 }
 
+// cardWriteAllowed: a card write with keys needs the keys permission (key
+// custodian or admin), one without keys the operate permission.
+func cardWriteAllowed(c *gin.Context, keys *cardKeyInput) error {
+	role := currentPrincipal(c).Role
+	if keys.any() {
+		if !roleAllows(role, permKeys) {
+			return newError(http.StatusForbidden, "%s", permissionText(permKeys, role))
+		}
+		auditDetails(c, map[string]any{"keys_written": true})
+		return nil
+	}
+	if !roleAllows(role, permOperate) {
+		return newError(http.StatusForbidden, "%s", permissionText(permOperate, role))
+	}
+	return nil
+}
+
 func (a *API) createCard(c *gin.Context) {
 	var req cardFields
 	if err := bindJSON(c, &req); err != nil {
@@ -361,6 +378,10 @@ func (a *API) createCard(c *gin.Context) {
 		return
 	}
 	defer keys.wipe()
+	if err := cardWriteAllowed(c, keys); err != nil {
+		a.fail(c, err)
+		return
+	}
 	if err := a.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Omit("Profile").Create(&card).Error; err != nil {
 			return cardWriteError(err, card)
@@ -426,6 +447,10 @@ func (a *API) updateCard(c *gin.Context) {
 		return
 	}
 	defer keys.wipe()
+	if err := cardWriteAllowed(c, keys); err != nil {
+		a.fail(c, err)
+		return
+	}
 	if err := a.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Model(&db.Card{}).Where("id = ?", id).Updates(map[string]any{
 			"iccid": card.ICCID, "imsi": card.IMSI, "msisdn": card.MSISDN, "profile_id": card.ProfileID, "status": card.Status,
@@ -658,7 +683,7 @@ func (a *API) importCards(c *gin.Context) {
 			for _, id := range res.InsertedIDs {
 				inserted[id] = true
 			}
-			kb := keystore.ImportBatch{Source: "cards-import", CreatedBy: keyName(c)}
+			kb := keystore.ImportBatch{Source: "cards-import", CreatedBy: currentPrincipal(c).actor()}
 			for i, card := range batch {
 				if inserted[card.ID] {
 					kb.Cards = append(kb.Cards, batchKeys[i])

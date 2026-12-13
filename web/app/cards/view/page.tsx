@@ -22,6 +22,8 @@ import type { Card as SimCard } from "@/lib/types"
 
 function EditCard({ card }: { card: SimCard }) {
   const qc = useQueryClient()
+  const { can } = useAuth()
+  const withKeys = can("keys")
   const profiles = useQuery({ queryKey: ["profiles", "all"], queryFn: () => profilesAPI.list() })
   const [msisdn, setMsisdn] = useState(card.msisdn)
   const [status, setStatus] = useState(card.status)
@@ -89,6 +91,7 @@ function EditCard({ card }: { card: SimCard }) {
           </NativeSelect>
         </div>
       </div>
+      {withKeys && (
       <div className="grid gap-4 md:grid-cols-2">
         <div className="space-y-1.5">
           <Label htmlFor="kic">New KIc</Label>
@@ -101,7 +104,12 @@ function EditCard({ card }: { card: SimCard }) {
           <FieldError message={tried ? problems.kid : null} />
         </div>
       </div>
-      <Help>Leave the key fields empty to keep the stored keys. Keys are never shown.</Help>
+      )}
+      <Help>
+        {withKeys
+          ? "Leave the key fields empty to keep the stored keys. Keys are never shown."
+          : "Keys are changed by a key custodian or admin."}
+      </Help>
       <ErrorBox error={save.error} />
       <div className="flex items-center gap-3">
         <Button type="submit" disabled={save.isPending}>

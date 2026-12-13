@@ -27,14 +27,14 @@ export API_KEY=$(openssl rand -hex 24)
 make engine-up        # or make engine-up-load for the single-host load settings
 ```
 
-The console is at `http://localhost:8080` (sign in with `API_KEY`).
+The console is at `http://localhost:8080`. On the first visit it asks for `API_KEY` once to create the first admin user; after that people sign in with their own user name and password.
 
 `docker-compose.engine-load.yml` raises worker counts, channel buffers, the
 SMPP window and connections, and shortens the mock SMSC delays.
 
 ## Debugging
 
-Admin-scope endpoints:
+Endpoints for the admin role:
 
 - `GET /api/v1/debug/campaign/:id`
 - `GET /api/v1/debug/card/:id`
