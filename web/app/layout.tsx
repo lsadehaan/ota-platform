@@ -1,3 +1,7 @@
+import "@fontsource-variable/sora"
+import "@fontsource-variable/ibm-plex-sans"
+import "@fontsource-variable/jetbrains-mono"
+import "@/styles/lab-tokens.css"
 import "./globals.css"
 import type { Metadata } from "next"
 import { AppShell } from "@/components/shell"

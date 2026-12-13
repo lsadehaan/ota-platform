@@ -200,7 +200,7 @@ function UsersSection() {
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="text-base">People</CardTitle>
+        <CardTitle>People</CardTitle>
         <CardDescription>Each person signs in with their own account, so the audit trail names who did what. Users are disabled, never deleted.</CardDescription>
       </CardHeader>
       <CardContent className="space-y-6">
@@ -283,7 +283,7 @@ function KeysSection() {
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="text-base">API keys</CardTitle>
+        <CardTitle>API keys</CardTitle>
         <CardDescription>For other systems that call the API. Only a hash of each key is stored.</CardDescription>
       </CardHeader>
       <CardContent className="space-y-6">

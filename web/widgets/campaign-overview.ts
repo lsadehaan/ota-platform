@@ -7,7 +7,7 @@
 //
 // Attributes
 //   campaign, simulation  what to show; without either, the newest running
-//                         campaign (else the newest one)
+//                         campaign (else the newest started one)
 //   base                  the engine's base URL ("/" standalone, "/p/<id>/"
 //                         behind the console); default: the folder above
 //                         widgets.js

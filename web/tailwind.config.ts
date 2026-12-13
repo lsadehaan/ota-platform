@@ -1,49 +1,45 @@
-import type { Config } from 'tailwindcss'
+import type { Config } from "tailwindcss"
+
+// Every colour, font and radius comes from the shared lab tokens
+// (styles/lab-tokens.css). Colours that need an opacity modifier read the
+// channel copies in app/globals.css (--ui-*).
+const ch = (name: string) => `rgb(var(--ui-${name}) / <alpha-value>)`
 
 const config: Config = {
-  darkMode: ["class"],
-  content: [
-    './app/**/*.{ts,tsx}',
-    './components/**/*.{ts,tsx}',
-    './lib/**/*.{ts,tsx}',
-  ],
+  content: ["./app/**/*.{ts,tsx}", "./components/**/*.{ts,tsx}", "./lib/**/*.{ts,tsx}"],
   theme: {
     extend: {
       colors: {
-        border: "hsl(var(--border))",
-        input: "hsl(var(--input))",
-        ring: "hsl(var(--ring))",
-        background: "hsl(var(--background))",
-        foreground: "hsl(var(--foreground))",
-        primary: {
-          DEFAULT: "hsl(var(--primary))",
-          foreground: "hsl(var(--primary-foreground))",
-        },
-        secondary: {
-          DEFAULT: "hsl(var(--secondary))",
-          foreground: "hsl(var(--secondary-foreground))",
-        },
-        destructive: {
-          DEFAULT: "hsl(var(--destructive))",
-          foreground: "hsl(var(--destructive-foreground))",
-        },
-        muted: {
-          DEFAULT: "hsl(var(--muted))",
-          foreground: "hsl(var(--muted-foreground))",
-        },
-        accent: {
-          DEFAULT: "hsl(var(--accent))",
-          foreground: "hsl(var(--accent-foreground))",
-        },
-        card: {
-          DEFAULT: "hsl(var(--card))",
-          foreground: "hsl(var(--card-foreground))",
-        },
+        border: ch("line"),
+        input: ch("line-2"),
+        ring: ch("accent"),
+        background: ch("bg"),
+        foreground: ch("text"),
+        primary: { DEFAULT: ch("accent"), foreground: ch("bg") },
+        secondary: { DEFAULT: ch("well"), foreground: ch("text") },
+        destructive: { DEFAULT: ch("crit"), foreground: ch("text") },
+        muted: { DEFAULT: ch("well"), foreground: ch("text-2") },
+        faint: ch("text-3"),
+        accent: { DEFAULT: ch("select"), foreground: ch("accent") },
+        card: { DEFAULT: ch("panel"), foreground: ch("text") },
+        well: ch("well"),
+        track: ch("track"),
+        line2: ch("line-2"),
+        info: ch("accent"),
+        ok: { DEFAULT: ch("ok"), line: ch("ok-line") },
+        warn: { DEFAULT: ch("warn"), bg: ch("warn-bg") },
+        crit: { DEFAULT: ch("crit"), text: ch("crit-2"), bg: ch("crit-bg") },
+      },
+      fontFamily: {
+        sans: ["var(--f-body)"],
+        display: ["var(--f-display)"],
+        mono: ["var(--f-mono)"],
       },
       borderRadius: {
-        lg: "var(--radius)",
-        md: "calc(var(--radius) - 2px)",
-        sm: "calc(var(--radius) - 4px)",
+        lg: "var(--r-card)",
+        md: "var(--r-tile)",
+        sm: "6px",
+        panel: "var(--r-panel)",
       },
     },
   },

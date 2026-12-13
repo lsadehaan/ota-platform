@@ -213,6 +213,7 @@ function CampaignView({ id }: { id: string }) {
   return (
     <div className="space-y-6">
       <PageHeader
+        kicker="Campaign"
         back={<BackLink href="/campaigns/">Campaigns</BackLink>}
         title={
           <span className="flex flex-wrap items-center gap-3">
@@ -249,11 +250,11 @@ function CampaignView({ id }: { id: string }) {
           <div className="grid grid-cols-3 gap-3 md:grid-cols-7">
             <Stat label="Total" value={st.total} />
             <Stat label="Pending" value={st.pending} />
-            <Stat label="Queued" value={st.queued} tone={st.queued ? "text-amber-700" : ""} />
-            <Stat label="In progress" value={st.in_progress} tone={st.in_progress ? "text-blue-700" : ""} />
-            <Stat label="Completed" value={st.completed} tone={st.completed ? "text-green-700" : ""} />
-            <Stat label="Failed" value={st.failed} tone={st.failed ? "text-red-700" : ""} />
-            <Stat label="Unknown" value={st.unknown} tone={st.unknown ? "text-amber-700" : ""} />
+            <Stat label="Queued" value={st.queued} tone={st.queued ? "text-warn" : ""} />
+            <Stat label="In progress" value={st.in_progress} tone={st.in_progress ? "text-info" : ""} />
+            <Stat label="Completed" value={st.completed} tone={st.completed ? "text-ok" : ""} />
+            <Stat label="Failed" value={st.failed} tone={st.failed ? "text-crit-text" : ""} />
+            <Stat label="Unknown" value={st.unknown} tone={st.unknown ? "text-warn" : ""} />
           </div>
           {st.queued > 0 && (
             <p className="text-xs text-muted-foreground">
@@ -281,7 +282,7 @@ function CampaignView({ id }: { id: string }) {
 
       <Card>
         <CardHeader className="flex flex-row items-center justify-between space-y-0">
-          <CardTitle className="text-base">Cards</CardTitle>
+          <CardTitle>Cards</CardTitle>
           <div className="flex items-center gap-2">
           <ExportResults campaign={c} />
           <NativeSelect
@@ -394,7 +395,7 @@ function CampaignView({ id }: { id: string }) {
       {c.commands && c.commands.length > 0 && (
         <Card>
           <CardHeader>
-            <CardTitle className="text-base">Commands</CardTitle>
+            <CardTitle>Commands</CardTitle>
           </CardHeader>
           <CardContent className="space-y-4">
             {c.commands.map((cmd) => (

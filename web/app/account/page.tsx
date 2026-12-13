@@ -28,7 +28,7 @@ export default function AccountPage() {
       {me.kind === "user" && (
         <Card>
           <CardHeader>
-            <CardTitle className="text-base">Password</CardTitle>
+            <CardTitle>Password</CardTitle>
             <CardDescription>Changing it signs you out on every other browser.</CardDescription>
           </CardHeader>
           <CardContent>

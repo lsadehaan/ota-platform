@@ -7,25 +7,34 @@ import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import { errorText } from "@/lib/api"
 import { spacedHex, TONE_CLASS, type Tone } from "@/lib/format"
+import { useConfig } from "@/lib/config"
 
 export function PageHeader({
   title,
   description,
   actions,
   back,
+  kicker,
 }: {
+  /** The page's name in the kicker (PRODUCT · PAGE); the title is often an object's name. */
+  kicker?: string
   title: React.ReactNode
   description?: React.ReactNode
   actions?: React.ReactNode
   back?: React.ReactNode
 }) {
+  const config = useConfig()
   return (
     <div className="mb-6 space-y-2">
       {back}
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight">{title}</h1>
-          {description && <p className="mt-1 text-sm text-muted-foreground">{description}</p>}
+      <div className="flex flex-wrap items-end justify-between gap-6">
+        <div className="flex min-w-0 flex-col gap-1.5">
+          <span className="kicker">
+            {config.product_name}
+            {kicker ? ` · ${kicker}` : ""}
+          </span>
+          <h1 className="font-display text-[32px] font-semibold leading-tight tracking-[-0.01em] [overflow-wrap:anywhere]">{title}</h1>
+          {description && <p className="max-w-[820px] text-[length:var(--fs-lede)] text-muted-foreground">{description}</p>}
         </div>
         {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
       </div>
@@ -35,7 +44,7 @@ export function PageHeader({
 
 export function StatusPill({ tone, children, className }: { tone: Tone; children: React.ReactNode; className?: string }) {
   return (
-    <span className={cn("inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-medium", TONE_CLASS[tone], className)}>
+    <span className={cn("inline-flex items-center whitespace-nowrap rounded-full border px-2.5 py-0.5 font-mono text-[length:var(--fs-tiny)] font-medium", TONE_CLASS[tone], className)}>
       {children}
     </span>
   )
@@ -44,7 +53,7 @@ export function StatusPill({ tone, children, className }: { tone: Tone; children
 export function ErrorBox({ error, className }: { error: unknown; className?: string }) {
   if (!error) return null
   return (
-    <div role="alert" className={cn("rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-900", className)}>
+    <div role="alert" className={cn("rounded-md border border-crit bg-crit-bg p-3 text-sm text-crit-text", className)}>
       {typeof error === "string" ? error : errorText(error)}
     </div>
   )
@@ -89,7 +98,7 @@ export function CopyButton({ value, label = "Copy" }: { value: string; label?: s
   }
   return (
     <Button type="button" variant="ghost" size="icon" className="h-7 w-7 shrink-0" onClick={copy} aria-label={label}>
-      {copied ? <Check className="h-3.5 w-3.5 text-green-600" /> : <Copy className="h-3.5 w-3.5" />}
+      {copied ? <Check className="h-3.5 w-3.5 text-ok" /> : <Copy className="h-3.5 w-3.5" />}
     </Button>
   )
 }
@@ -184,7 +193,7 @@ export const NativeSelect = React.forwardRef<HTMLSelectElement, React.SelectHTML
       <select
         ref={ref}
         className={cn(
-          "flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50",
+          "flex h-9 w-full rounded-md border border-input bg-well px-3 py-1.5 text-sm text-foreground focus-visible:border-info focus-visible:shadow-none disabled:cursor-not-allowed disabled:opacity-50",
           className
         )}
         {...props}

@@ -7,7 +7,7 @@
 //
 // Attributes
 //   campaign, simulation  what to show; without either, the newest running
-//                         campaign (else the newest one), moving on to a
+//                         campaign (else the newest started one), moving on to a
 //                         newer one when it starts
 //   base                  the engine's base URL ("/" standalone, "/p/<id>/"
 //                         behind the console); default: the folder above
@@ -361,7 +361,7 @@ export class CampaignGlobe extends HTMLElement {
     this.begin(gen)
   }
 
-  /** Without campaign or simulation: the newest running campaign, else the newest one. */
+  /** Without campaign or simulation: the newest running campaign, else the newest started one. */
   private follow(gen: number) {
     const pick = async () => {
       try {

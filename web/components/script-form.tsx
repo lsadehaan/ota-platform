@@ -91,7 +91,7 @@ export function ScriptForm({
           readOnly={readOnly}
           value={v.commands}
           onChange={(e) => setV({ ...v, commands: e.target.value })}
-          className="flex w-full rounded-md border border-input bg-background px-3 py-2 font-mono text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="flex w-full rounded-md border border-input bg-well px-3 py-2 font-mono text-sm focus-visible:border-info focus-visible:shadow-none"
           placeholder={"00a4000c027f10\n00b0000004"}
         />
         <Help>One APDU per line, in hex. A raw-command campaign can load this script.</Help>

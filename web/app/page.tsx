@@ -57,7 +57,7 @@ function Throughput() {
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="text-base">SMS per second, last hour</CardTitle>
+        <CardTitle>SMS per second in the last hour</CardTitle>
       </CardHeader>
       <CardContent>
         {q.isLoading ? (
@@ -69,16 +69,17 @@ function Throughput() {
         ) : (
           <ResponsiveContainer width="100%" height={260}>
             <BarChart data={data}>
-              <CartesianGrid strokeDasharray="3 3" className="stroke-muted" />
-              <XAxis dataKey="time" tick={{ fontSize: 11 }} tickLine={false} axisLine={false} interval="preserveStartEnd" />
-              <YAxis tick={{ fontSize: 11 }} tickLine={false} axisLine={false} />
+              <CartesianGrid strokeDasharray="3 3" stroke="var(--c-line)" />
+              <XAxis dataKey="time" tick={{ fontSize: 11, fill: "var(--c-text-3)" }} tickLine={false} axisLine={false} interval="preserveStartEnd" />
+              <YAxis tick={{ fontSize: 11, fill: "var(--c-text-3)" }} tickLine={false} axisLine={false} />
               <Tooltip
-                contentStyle={{ backgroundColor: "hsl(var(--card))", border: "1px solid hsl(var(--border))", borderRadius: "var(--radius)", fontSize: 12 }}
+                contentStyle={{ backgroundColor: "var(--c-panel-solid)", border: "1px solid var(--c-line-2)", borderRadius: "var(--r-tile)", fontSize: 12 }}
+                cursor={{ fill: "var(--c-well)" }}
               />
               <Legend />
-              <Bar dataKey="sent" fill="hsl(221.2, 83.2%, 53.3%)" name="Sent" />
-              <Bar dataKey="delivered" fill="hsl(142, 71%, 45%)" name="Delivered" />
-              <Bar dataKey="failed" fill="hsl(0, 84.2%, 60.2%)" name="Failed" />
+              <Bar dataKey="sent" fill="var(--c-accent)" name="Sent" />
+              <Bar dataKey="delivered" fill="var(--c-ok)" name="Delivered" />
+              <Bar dataKey="failed" fill="var(--c-crit)" name="Failed" />
             </BarChart>
           </ResponsiveContainer>
         )}
@@ -107,7 +108,7 @@ function CurrentCampaign() {
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="text-base">Current campaign</CardTitle>
+        <CardTitle>Current campaign</CardTitle>
       </CardHeader>
       <CardContent>{ready ? <idnteq-ota-campaign-overview ref={el} /> : <Loading />}</CardContent>
     </Card>
@@ -123,7 +124,7 @@ function RecentCampaigns() {
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="text-base">Recent campaigns</CardTitle>
+        <CardTitle>Recent campaigns</CardTitle>
       </CardHeader>
       <CardContent className="space-y-3">
         {q.isLoading ? (
@@ -158,7 +159,7 @@ function Activity() {
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="text-base">Latest messages</CardTitle>
+        <CardTitle>Latest messages</CardTitle>
       </CardHeader>
       <CardContent>
         {q.isLoading ? (

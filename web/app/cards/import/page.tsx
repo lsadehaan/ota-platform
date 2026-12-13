@@ -69,7 +69,7 @@ function ImportCards() {
       <PageHeader back={<BackLink href="/cards/">Cards</BackLink>} title="Import cards" description="Register many cards at once from a CSV file." />
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">CSV file</CardTitle>
+          <CardTitle>CSV file</CardTitle>
           <CardDescription>
             A header line with the columns <code className="font-mono">{COLUMNS.join(",")}</code>. The profile is named, not its id. Keys are hex.
           </CardDescription>
@@ -81,7 +81,7 @@ function ImportCards() {
               id="csv"
               type="file"
               accept=".csv,text/csv"
-              className="block text-sm file:mr-3 file:rounded-md file:border file:bg-background file:px-3 file:py-1.5 file:text-sm"
+              className="block text-sm file:mr-3 file:rounded-md file:border file:bg-transparent file:text-info file:border-line2 file:px-3 file:py-1.5 file:text-sm"
               onChange={(e) => onFile(e.target.files?.[0] ?? null)}
             />
           </div>
@@ -105,7 +105,7 @@ function ImportCards() {
       {rows.length > 0 && (
         <Card>
           <CardHeader>
-            <CardTitle className="text-base">Preview</CardTitle>
+            <CardTitle>Preview</CardTitle>
             <CardDescription>
               {bad.length > 0 ? `Rows with problems first, up to ${PREVIEW_ROWS}.` : `First ${Math.min(PREVIEW_ROWS, rows.length)} rows.`}
             </CardDescription>
@@ -145,7 +145,7 @@ function ImportCards() {
       {upload.data && (
         <Card>
           <CardHeader>
-            <CardTitle className="text-base">Result</CardTitle>
+            <CardTitle>Result</CardTitle>
           </CardHeader>
           <CardContent className="space-y-3">
             <DefinitionList

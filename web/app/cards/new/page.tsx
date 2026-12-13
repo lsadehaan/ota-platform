@@ -50,7 +50,7 @@ function ProfileChoice({ profile, active, onChoose }: { profile: Profile; active
         </span>
       </div>
       {profile.applications.length === 0 ? (
-        <p className="mt-1 text-sm text-amber-700">No applications: a campaign cannot reach a card with this profile yet.</p>
+        <p className="mt-1 text-sm text-warn">No applications: a campaign cannot reach a card with this profile yet.</p>
       ) : (
         <ul className="mt-2 space-y-1 text-sm">
           {profile.applications.map((a) => (
@@ -184,7 +184,7 @@ function RegisterCard() {
       {step === 1 && (
         <Card>
           <CardHeader>
-            <CardTitle className="text-base">Card numbers</CardTitle>
+            <CardTitle>Card numbers</CardTitle>
             <CardDescription>Printed on the card or its carrier, or read with a card reader.</CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
@@ -214,7 +214,7 @@ function RegisterCard() {
         <div className="space-y-6">
           <Card>
             <CardHeader>
-              <CardTitle className="text-base">Profile</CardTitle>
+              <CardTitle>Profile</CardTitle>
               <CardDescription>The card type: its applications (TARs) and their security settings.</CardDescription>
             </CardHeader>
             <CardContent className="space-y-3">
@@ -235,7 +235,7 @@ function RegisterCard() {
           {presetList.some((p) => !profileList.find((x) => x.name === p.profile.name)) && (
             <Card>
               <CardHeader>
-                <CardTitle className="text-base">No suitable profile?</CardTitle>
+                <CardTitle>No suitable profile?</CardTitle>
                 <CardDescription>
                   {can("admin")
                     ? "Ready-made settings for known cards. One click creates the profile with its application."
@@ -262,7 +262,7 @@ function RegisterCard() {
       {step === 3 && !withKeys && (
         <Card>
           <CardHeader>
-            <CardTitle className="text-base">Keys</CardTitle>
+            <CardTitle>Keys</CardTitle>
             <CardDescription>
               A key custodian or admin loads this card&apos;s keys, from the card vendor&apos;s file on the Key imports page. Until then campaigns cannot reach the card.
             </CardDescription>
@@ -273,7 +273,7 @@ function RegisterCard() {
       {step === 3 && withKeys && (
         <Card>
           <CardHeader>
-            <CardTitle className="text-base">Keys</CardTitle>
+            <CardTitle>Keys</CardTitle>
             <CardDescription>
               The card&apos;s OTA keys, in hex. The engine stores them and never shows them again.
             </CardDescription>
@@ -311,7 +311,7 @@ function RegisterCard() {
       {step === 4 && (
         <Card>
           <CardHeader>
-            <CardTitle className="text-base">Review</CardTitle>
+            <CardTitle>Review</CardTitle>
           </CardHeader>
           <CardContent>
             <DefinitionList

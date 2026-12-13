@@ -14,7 +14,7 @@ export function CardKeys({ id }: { id: string }) {
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="text-base">Keys</CardTitle>
+        <CardTitle>Keys</CardTitle>
         <CardDescription>Stored encrypted. Shown by key check value (KCV); values are never displayed.</CardDescription>
       </CardHeader>
       <CardContent>
@@ -85,7 +85,7 @@ export function CardSCP81({ id }: { id: string }) {
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="text-base">Admin over HTTPS (SCP81)</CardTitle>
+        <CardTitle>Admin over HTTPS (SCP81)</CardTitle>
         <CardDescription>How the card is told to connect, how it identifies itself, and its admin sessions.</CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">

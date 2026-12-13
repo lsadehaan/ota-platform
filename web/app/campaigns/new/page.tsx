@@ -147,7 +147,7 @@ function BuildPreview({ template, values, ready }: { template: Template; values:
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="text-base">Preview</CardTitle>
+        <CardTitle>Preview</CardTitle>
         <CardDescription>The commands the card will receive, built by the engine.</CardDescription>
       </CardHeader>
       <CardContent className="space-y-3">
@@ -273,7 +273,7 @@ function RawCommandsStep({
                   onChange={(e) => update(c.key, { script: e.target.value })}
                   placeholder="00a40004026f7b 00d600000c..."
                   aria-invalid={showProblems && problems[c.key] ? true : undefined}
-                  className="flex w-full rounded-md border border-input bg-background px-3 py-2 font-mono text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  className="flex w-full rounded-md border border-input bg-well px-3 py-2 font-mono text-sm focus-visible:border-info focus-visible:shadow-none"
                 />
                 <Help>Spaces and line breaks are ignored.</Help>
                 <FieldError message={showProblems ? problems[c.key] : null} />
@@ -464,7 +464,7 @@ function NewCampaign() {
         <div className="grid gap-6 lg:grid-cols-2">
           <Card>
             <CardHeader>
-              <CardTitle className="text-base">{template.name}</CardTitle>
+              <CardTitle>{template.name}</CardTitle>
               <CardDescription>{template.description}</CardDescription>
             </CardHeader>
             <CardContent>
@@ -504,7 +504,7 @@ function NewCampaign() {
           {mode === "template" && (
             <Card>
               <CardHeader>
-                <CardTitle className="text-base">Application</CardTitle>
+                <CardTitle>Application</CardTitle>
                 <CardDescription>TAR: which application on the SIM receives the command.</CardDescription>
               </CardHeader>
               <CardContent className="space-y-2">
@@ -532,7 +532,7 @@ function NewCampaign() {
                   <Notice>No profile has an application yet. Create one on the Profiles page or while registering a card.</Notice>
                 )}
                 {chosenApp && template?.category === "rfm" && !isUsimRfmTar(chosenApp.app.tar) && (
-                  <p className="text-sm text-amber-700">
+                  <p className="text-sm text-warn">
                     TAR {chosenApp.app.tar} is not a USIM RFM TAR (b00010–b0001f). The templates select files in ADF.USIM, so the
                     card may answer &quot;file not found&quot;.
                   </p>
@@ -543,7 +543,7 @@ function NewCampaign() {
           {targetProfileId ? (
             <Card>
               <CardHeader>
-                <CardTitle className="text-base">Cards</CardTitle>
+                <CardTitle>Cards</CardTitle>
                 <CardDescription>
                   Cards with the profile {appById.get(mode === "template" ? applicationId : rawCommands[0].application_id)?.profile.name}. A
                   card works on one campaign at a time; a busy card waits its turn.
@@ -562,7 +562,7 @@ function NewCampaign() {
         <div className="grid gap-6 lg:grid-cols-2">
           <Card>
             <CardHeader>
-              <CardTitle className="text-base">Review</CardTitle>
+              <CardTitle>Review</CardTitle>
             </CardHeader>
             <CardContent className="space-y-4">
               <div className="space-y-1.5">
@@ -632,7 +632,7 @@ function NewCampaign() {
           ) : (
             <Card>
               <CardHeader>
-                <CardTitle className="text-base">Commands</CardTitle>
+                <CardTitle>Commands</CardTitle>
               </CardHeader>
               <CardContent className="space-y-3">
                 {rawCommands.map((c, i) => {

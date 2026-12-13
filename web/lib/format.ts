@@ -47,11 +47,11 @@ export const CARD_STATUS_LABEL: Record<CampaignCardStatus, string> = {
 export type Tone = "neutral" | "info" | "success" | "warning" | "danger"
 
 export const TONE_CLASS: Record<Tone, string> = {
-  neutral: "bg-muted text-muted-foreground border-transparent",
-  info: "bg-blue-100 text-blue-800 border-transparent",
-  success: "bg-green-100 text-green-800 border-transparent",
-  warning: "bg-amber-100 text-amber-800 border-transparent",
-  danger: "bg-red-100 text-red-800 border-transparent",
+  neutral: "border-line2 text-faint",
+  info: "border-info text-info",
+  success: "border-ok-line text-ok",
+  warning: "border-warn text-warn",
+  danger: "border-crit text-crit-text",
 }
 
 export function campaignTone(s: string): Tone {

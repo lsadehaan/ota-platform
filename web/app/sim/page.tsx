@@ -39,7 +39,7 @@ function HexDiff({ hex, prev, fresh }: { hex: string; prev?: string; fresh: bool
         const changed = fresh && prev !== undefined && before[i] !== b
         return (
           <React.Fragment key={i}>
-            <span className={cn(changed && "rounded bg-amber-300 px-0.5 font-semibold text-amber-950")} title={changed ? `was ${before[i] ?? "absent"}` : undefined}>
+            <span className={cn(changed && "rounded bg-warn px-0.5 font-semibold text-background")} title={changed ? `was ${before[i] ?? "absent"}` : undefined}>
               {b}
             </span>
             {i < now.length - 1 ? " " : ""}
@@ -125,7 +125,7 @@ function SimCardFiles({ base, cardId }: { base: string; cardId: string }) {
     <div className="space-y-6">
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">{card.label}</CardTitle>
+          <CardTitle>{card.label}</CardTitle>
           {card.description && <p className="text-sm text-muted-foreground">{card.description}</p>}
         </CardHeader>
         <CardContent>
@@ -153,7 +153,7 @@ function SimCardFiles({ base, cardId }: { base: string; cardId: string }) {
 
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">Files</CardTitle>
+          <CardTitle>Files</CardTitle>
           <Help>Read from the SIM every 2 seconds. Bytes that change are marked for 10 seconds.</Help>
         </CardHeader>
         <CardContent>
@@ -180,7 +180,7 @@ function SimCardFiles({ base, cardId }: { base: string; cardId: string }) {
                     const ch = changes.current.get(f.path)
                     const fresh = !!ch && now - ch.at < HIGHLIGHT_MS
                     return (
-                      <TableRow key={f.path} className={cn("align-top transition-colors", fresh && "bg-amber-50")}>
+                      <TableRow key={f.path} className={cn("align-top transition-colors", fresh && "bg-warn-bg")}>
                         <TableCell>
                           <p className="font-medium">{f.name}</p>
                           <p className="text-xs text-muted-foreground">
@@ -189,7 +189,7 @@ function SimCardFiles({ base, cardId }: { base: string; cardId: string }) {
                               : `${(f.structure ?? "").replace("_", " ")}, ${f.size ?? 0} bytes${f.record_len ? `, records of ${f.record_len}` : ""}`}
                           </p>
                           {ch && (
-                            <p className={cn("text-xs", fresh ? "font-medium text-amber-800" : "text-muted-foreground")} aria-live="polite">
+                            <p className={cn("text-xs", fresh ? "font-medium text-warn" : "text-muted-foreground")} aria-live="polite">
                               changed at {formatClock(new Date(ch.at))}
                             </p>
                           )}
