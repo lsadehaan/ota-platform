@@ -33,9 +33,9 @@ IDNTEQ console forwards `viewer`, `operator` or `admin`.
 | Role | Permissions | Can |
 |---|---|---|
 | `viewer` | read | every GET except keys, users and the audit trail |
-| `operator` | read, operate | viewer + cards and card groups without keys, scripts, CAP files, campaigns (create, start, pause, resume, abort, retry, throttle, schedule), template builds, simulations |
-| `key_custodian` | read, keys | viewer + card keys: cards with keys, `POST /cards/import`, `PUT /cards/:id/scp81`, key imports, key store status |
-| `admin` | read, operate, keys, admin | everything: also profiles and applications, location tables, users, API keys, the audit trail, debug |
+| `operator` | read, operate | viewer + cards and card groups without keys, counter resync, scripts, CAP files, campaigns (create, start, pause, resume, abort, retry, throttle, schedule, send window, approve), template builds, simulations |
+| `key_custodian` | read, keys | viewer + card keys: cards with keys, `POST /cards/import`, `PUT /cards/:id/scp81`, key imports, key rotations, key store status |
+| `admin` | read, operate, keys, admin | everything: also profiles and applications, location tables, users, API keys, the audit trail, engine settings, the SMSC rate cap, debug |
 
 A card write that carries a key (`kic`, `kid`, `kek`) needs the keys permission; the same
 write without keys needs operate. Keys are never returned, only their check values.
@@ -72,11 +72,11 @@ database (a trigger refuses UPDATE, DELETE and TRUNCATE).
 
 AuditEvent: `{id, at, actor_kind (user|key|console|engine|anonymous), actor_id, actor_name,
 actor_role, action, object_type, object_id, outcome (ok|denied|failed), status, summary,
-details, remote_addr}`. Actions: `campaign.create|start|pause|resume|abort|retry_failed|throttle|schedule|export`,
-`card.create|update|delete|import|export|scp81_keys`, `key.import`, `card_group.*`,
+details, remote_addr}`. Actions: `campaign.create|start|pause|resume|abort|retry_failed|throttle|schedule|send_window|approve|export`,
+`key_rotation.create`, `card.create|update|delete|import|export|scp81_keys|counter_resync`, `key.import`, `card_group.*`,
 `profile.*`, `application.*`, `script.*`, `cap_file.*`, `simulation.*`, `locations.*`,
 `user.create|update|password_change`, `api_key.create|revoke`, `auth.setup|sign_in|sign_out`,
-`smsc_link.switch`, `audit.export`, `template.build`.
+`smsc_link.switch|rate_cap`, `settings.update`, `audit.export`, `template.build`.
 
 `created_by` columns (campaigns, CAP files, key imports, users, API keys, simulations)
 hold the actor: the user name, `key:<name>` or `console:<name>`.
@@ -130,7 +130,8 @@ check value, never by value.
 | `GET /cards/:id` | read | |
 | `PUT /cards/:id` (same fields, all optional) | operate, or keys with any key | a given key replaces that key in the profile's key sets; `kek: ""` removes the KIK |
 | `DELETE /cards/:id` | operate | 409 while a campaign exchanges with the card or a running, paused or scheduled campaign targets it |
-| `GET /cards/:id/counters` | read | `[{application_id, application_name, tar, counter}]` |
+| `GET /cards/:id/counters` | read | `{data: [{application_id, application_name, tar, counter_mode, counter, counter_hex, last_por, out_of_step}], time_floor, busy}`, one entry per application of the card's profile. `counter` is the last value the engine used (the next command uses a higher one); `last_por` `{counter, status_code, status_text, at}` is the card's last answer on that TAR, and `out_of_step` is true when it refused the counter (PoR status 02 counter low, 03 counter high, 04 counter blocked). `time_floor`: `ENGINE_COUNTER_FLOOR=unix_time`, new counters are at least the unix time. `busy`: the name of a running or paused campaign the card is in |
+| `PUT /cards/:id/counters/:appId` | operate | `{counter: <number> \| "<10 hex digits>"}`, 0 to 2^40−1: the last counter the card has seen for the application; the next command uses one more. 409 while the card is in a running or paused campaign. Answers like the GET. Audited with the old and new value |
 | `GET /cards/:id/messages` | read | paginated Message list for this card, newest first |
 | `GET /cards/:id/keys` | read | `[{kvn, kid, type, usage, algorithm, length, kcv, kcv_method, kcv_source, status, import_batch_id, source_file, source_line, updated_at}]`, no values |
 | `POST /cards/import` (multipart `file`, CSV `iccid,imsi,msisdn,profile_name,kic,kid`, optional `kek`) | operate | `{data: {created, skipped, errors, details: [string]}}`; `skipped` = ICCID or MSISDN already exists. The keys of the created cards are stored as key import batches with source `cards-import` |
@@ -226,7 +227,7 @@ Present when the engine runs with SCP81 (`SCP81_SOCKET_DIR`); otherwise these re
 | PUT | `/cards/:id/scp81` | keys | create or replace the settings |
 | PUT | `/card-groups/:id/scp81-endpoint` | operate | `{connect_ip, connect_port, http_host}` for the group's cards |
 | DELETE | `/card-groups/:id/scp81-endpoint` | operate | remove it |
-| GET | `/scp81/sessions` | read | `?card_id=&campaign_id=&status=`, newest first |
+| GET | `/scp81/sessions` | read | `?card_id=&campaign_id=&status=&limit=` (status `connected`, `interrupted`, `completed`, `failed`; limit 1–500, default 100), newest first; each session with the card's `iccid` and the campaign's `campaign_name` |
 
 `PUT /cards/:id/scp81`:
 
@@ -281,14 +282,24 @@ script_hex, apdus: [{apdu_hex, description}]}}`; 422 with a message on bad param
 
 Campaign: `{id, name, status, campaign_type, template_id, template_params, summary,
 max_attempts, throttle_sms_per_sec, scheduled_at, started_at, completed_at, created_at,
-updated_at, created_by, stats: {total, pending, queued, in_progress, completed, failed,
+updated_at, created_by, send_window, send_window_open, send_window_changes_at,
+approval_required, approved_by, approved_at, stats: {total, pending, queued, in_progress, completed, failed,
 unknown, skipped, progress_percent}, commands: [{sequence, application_id, application_name, tar,
 script_hex, expect_response}]}`
 
 - `status`: `draft` (created, not started), `scheduled`, `running`, `paused`,
   `completed` (every card done, none failed), `completed_with_errors`, `failed` (all
   failed), `aborted`.
-- `campaign_type`: `rfm` (from a template) or `script` (raw commands).
+- `campaign_type`: `rfm` (from a template), `script` (raw commands), `scp81` (an SCP81
+  template) or `key_rotation` (see [Key rotation](#key-rotation)).
+- `send_window`: `{start, end, time_zone, days?}` or null (any time). The campaign sends
+  only from `start` to `end` (HH:MM, an end before the start runs over midnight) in
+  `time_zone` (IANA, e.g. `Europe/Lisbon`), on `days` (1 Monday to 7 Sunday; none: every
+  day). Outside it the planner hands out no card and activations wait; no card fails for
+  it, and answers of SMS already sent still come in. `send_window_open` says whether it is
+  open now and `send_window_changes_at` when that changes (both null without a window).
+- `approval_required`: the engine setting `start_approval` asks a second person to approve
+  this campaign before it starts; `approved_by`/`approved_at` record who did.
 - `created_by`: who created it (user name, `key:<name>` or `console:<name>`).
 - `throttle_sms_per_sec`: the most SMS per second of the campaign; cards over the rate wait
   for a slot and are never failed for it. SMS held back count in
@@ -298,7 +309,7 @@ script_hex, expect_response}]}`
 
 | Method and path | Permission | Body / notes |
 |---|---|---|
-| `GET /campaigns?status=&search=` | read | list (each with `stats`, without `commands`) |
+| `GET /campaigns?status=&type=&search=` | read | list (each with `stats`, without `commands`); `type` is a `campaign_type` |
 | `POST /campaigns` | operate | see below → 201 `{data: Campaign}` |
 | `GET /campaigns/:id` | read | |
 | `GET /campaigns/:id/cards?status=` | read | paginated CampaignCard list |
@@ -307,11 +318,15 @@ script_hex, expect_response}]}`
 | `POST /campaigns/:id/retry-failed` | operate | puts failed cards (not `unknown` ones) back to pending at the first command, campaign → running; 409 unless the campaign is `completed_with_errors`, `failed`, or `running`/`paused` with failed cards |
 | `PUT /campaigns/:id/throttle` | operate | `{throttle_sms_per_sec: 1–10000 \| null}` in `draft`, `scheduled`, `running`, `paused` (409 otherwise). A running campaign takes the new rate at once (within 2 s on other engines); cards already waiting keep their slot |
 | `PUT /campaigns/:id/schedule` | operate | `{scheduled_at: <future time> \| null}` for a `draft` or `scheduled` campaign: a time schedules or moves the start, null cancels it (→ `draft`); 422 for a past time, 409 in other states |
+| `PUT /campaigns/:id/send-window` | operate | `{send_window: {start, end, time_zone, days?} \| null}` in `draft`, `scheduled`, `running`, `paused` (409 otherwise); 422 for a bad time or time zone. A running campaign follows it within 2 seconds |
+| `POST /campaigns/:id/approve` | operate | the second-person approval: only a signed-in user (or a console user), not an API key (403), and not the one who created the campaign (403); `draft` or `scheduled` only, once (409); 409 when the campaign needs no approval |
 | `GET /campaigns/:id/results.csv` | read | one row per target card by ICCID: `iccid, imsi, msisdn, result, step, steps, attempts, por_status, por_ok, last_sw, response_data_hex, por_transport, error, updated_at`. No keys |
 
 The actions answer `{data: Campaign}`. `completed`, `completed_with_errors` and `failed` are set by the
 engine. A campaign created with `scheduled_at` in the future is `scheduled` and starts at that time
 (`start` is then ignored); otherwise it is a `draft`, started at once with `start: true`.
+When it needs an approval, `start` (and the scheduled start) answers 409 until it is
+approved; a scheduled campaign then waits past its time and starts once approved.
 
 Create body:
 
@@ -324,6 +339,7 @@ Create body:
   "max_attempts": 1,
   "throttle_sms_per_sec": 10,
   "scheduled_at": null,
+  "send_window": {"start": "08:00", "end": "20:00", "time_zone": "Europe/Lisbon", "days": [1, 2, 3, 4, 5]},
   "start": true
 }
 ```
@@ -467,14 +483,10 @@ etc., `GET /caps` etc. (CAP upload and inspection), `GET /debug/...` (admin): en
   timestamp, components: [{name, status, details?, latency_ms}]}}`.
 - `GET /monitoring/errors?campaign_id=` (read), last 24 h: `{data: {status_errors, dlr_errors,
   por_errors: [{key, count}], campaign_errors: [{campaign_id, campaign_name, failed_count}]}}`.
-- `GET /settings` (read): the engine's console settings, read-only:
-  `{data: {product_name, sim_view_url, lab, default_max_attempts, message_retention_days}}`.
+- Engine settings, see [Settings](#settings).
 - Scripts have a `version` (1 at creation, one more at each save) and `updated_by`;
   `GET /scripts/:id/versions` (read) lists every saved state, newest first:
   `[{script_id, version, name, description, target_tar, commands, saved_by, saved_at}]`.
-- `OTA_MESSAGE_RETENTION_DAYS` (default 0: keep): the message log drops SMS older than
-  this (a TimescaleDB retention policy on `message_history`, set at engine start).
-  Campaign results keep each card's last PoR.
 - `GET /healthz` (no key): `{"status": "ok"}`.
 - `GET /metrics` (no key): every engine metric in Prometheus text format, each series with
   `instance="<OTA_INSTANCE>"`; `GET /.well-known/idnteq.json` (no key): the manifest. Both in
@@ -486,6 +498,49 @@ etc., `GET /caps` etc. (CAP upload and inspection), `GET /debug/...` (admin): en
 |---|---|---|
 | `GET /smsc/link` | read | `{host, port, system_id, source_addr, connections, window_size, tls, state (bound \| partly_bound \| not_bound), active_connections, window_in_use, window_capacity, queue_depth, sending, reason, changed_by, changed_at}`; no password |
 | `PUT /smsc/link` | operate | `{sending: bool, reason?}` (reason at most 200 characters). Off holds the new SMS of every campaign: the planner hands out no card and activations wait; no card fails for it. The SMPP bind stays up for receipts and PoRs of SMS already sent. The switch is stored and survives a restart |
+| `PUT /smsc/rate-cap` | admin | `{rate_cap_sms_per_sec: 1–100000 \| null}`: the most SMS per second all campaigns together send on the link (`rate_cap_sms_per_sec` in the GET). A campaign's own throttle still applies under it; cards over the rate wait. Each engine applies it to its own sending, within 2 seconds |
+
+### Settings
+
+| Method and path | Permission | Body / result |
+|---|---|---|
+| `GET /settings` | read | `{data: {start_approval, default_send_window, message_retention_days, updated_by, updated_at, smsc_rate_cap_sms_per_sec, product_name, sim_view_url, lab, instance, version, commit, default_max_attempts, environment: [{name, value}]}}` |
+| `PUT /settings` | admin | any of `{start_approval, default_send_window, message_retention_days}`; another field answers 422. Audited with the old and new values |
+
+- `start_approval`: `off`, `key_changes` (key rotations: `key_rotation` campaigns and the
+  SCP81 PSK rotation need a second person's approval) or `all` (every campaign).
+- `default_send_window`: the send window new campaigns get in the console, or null.
+- `message_retention_days`: 0 keeps every SMS; otherwise the message log drops SMS older
+  than this (a TimescaleDB retention policy on `message_history`, applied at once and at
+  engine start). Campaign results keep each card's last PoR.
+- `environment`: the engine's `ENGINE_*`, `PLANNER_*`, `CAMPAIGN_*`, `SMPP_*`, `OTA_*`,
+  `SCP81_*`, `OTEL_*` and `ALLOWED_ORIGINS` variables, read-only; names with PASSWORD,
+  SECRET, KEY, TOKEN, CREDENTIAL, DATABASE_URL or DSN are left out.
+
+### Key rotation
+
+`POST /key-rotations` (keys: key custodian or admin) creates a `key_rotation` campaign that
+changes the SCP80 key set of its cards with PUT KEY (GlobalPlatform 11.8.2):
+
+```json
+{"name": "Key set 04", "application_id": "<application>", "from_kvn": 3, "to_kvn": 4,
+ "new_keys": "generated", "card_ids": ["..."], "card_group_id": "...", "profile_ids": ["..."],
+ "max_attempts": 1, "throttle_sms_per_sec": 10, "scheduled_at": null, "send_window": null, "start": false}
+```
+
+- The application must cipher its commands, answer with `por_mode` `REPLY_ALWAYS`, and use
+  key set `from_kvn` now. Every card needs an active KIc, KID and KIK at key identifiers
+  1, 2, 3 of `from_kvn`, and no active keys at `to_kvn` (422 naming the card otherwise).
+- `new_keys`: `generated` (default; the engine makes random keys of the same algorithm and
+  length as the current ones and stores them pending at `to_kvn`; refused when the card
+  already has pending keys there) or `imported` (a key import stored them as pending).
+- Per card the engine builds `80 D8 <from_kvn> 81 <to_kvn> <KIc> <KID> <KIK>` with each key
+  ciphered under the card's KIK of the key set that secures the command (3DES-ECB for a
+  DES KIK, AES-CBC for an AES KIK) and its check value. The card's answer must carry
+  `to_kvn` and the three check values; then the new keys become active and `from_kvn` is
+  retired. Another answer fails the card and changes no key.
+- After every card has confirmed, change the application's `kic_keyset_id` and
+  `kid_keyset_id` to `to_kvn`.
 
 WebSocket `/ws?token=`: `{"type": "card_status", "campaign_id", "card_id", "data": {"status", ...}}`
 `{"type": "campaign_status", "campaign_id", "data": {"status"}}` (start, pause, resume, abort, retry)
@@ -494,8 +549,9 @@ and `{"type": "campaign_completed", "campaign_id", "data": {"status"}}`.
 ## Console runtime config
 
 The console fetches `/config.json` (no key). The engine answers it from `OTA_PRODUCT_NAME` (default
-"OTA Platform"), `OTA_SIM_VIEW_URL` (default ":8811") and `OTA_LAB` (default false):
-`{"product_name": "OTA Platform", "sim_view_url": ":8811", "lab": true}`.
+"OTA Platform"), `OTA_SIM_VIEW_URL` (default ":8811") and `OTA_LAB` (default false), with
+the message retention from the engine settings:
+`{"product_name": "OTA Platform", "sim_view_url": ":8811", "lab": true, "message_retention_days": 0}`.
 `sim_view_url` is a full URL, or `:PORT` for the same host as the console on another
 port; empty hides the SIM view.
 

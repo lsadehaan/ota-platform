@@ -57,9 +57,11 @@ type API struct {
 	keyUseSeen map[uuid.UUID]time.Time // last_used_at writes, at most once a minute per key
 
 	channelStats ChannelStats
-	throttle     *pipeline.Throttle // nil: a changed throttle applies at the next read of the running campaigns
-	smsc         SMSCLink           // nil: no link to report
-	linkGate     *pipeline.LinkGate // nil: the switch applies at the next read by the engine
+	throttle     *pipeline.Throttle    // nil: a changed throttle applies at the next read of the running campaigns
+	windows      *pipeline.SendWindows // nil: a changed send window applies at the next read of the running campaigns
+	counters     CounterEvicter        // nil: no counters cached in this process
+	smsc         SMSCLink              // nil: no link to report
+	linkGate     *pipeline.LinkGate    // nil: the switch applies at the next read by the engine
 	queueDepth   func() int64
 	metrics      http.Handler // nil: no /metrics
 }
@@ -96,6 +98,13 @@ func NewAPI(database *gorm.DB, campaignSvc *CampaignService, queryStore QuerySto
 
 // SetThrottle lets a changed campaign throttle apply at once.
 func (a *API) SetThrottle(t *pipeline.Throttle) { a.throttle = t }
+
+// SetSendWindows lets a changed send window apply at once.
+func (a *API) SetSendWindows(w *pipeline.SendWindows) { a.windows = w }
+
+// SetCounterEvicter lets a counter resync drop the card's counters cached by
+// the executor.
+func (a *API) SetCounterEvicter(c CounterEvicter) { a.counters = c }
 
 // SetMetrics serves h at /metrics (Prometheus text, no sign-in).
 func (a *API) SetMetrics(h http.Handler) { a.metrics = h }
@@ -177,6 +186,7 @@ func (a *API) SetupRouter() *gin.Engine {
 		v1.PUT("/cards/:id", cardWrite, a.updateCard)
 		v1.DELETE("/cards/:id", operate, a.deleteCard)
 		v1.GET("/cards/:id/counters", read, a.getCardCounters)
+		v1.PUT("/cards/:id/counters/:appId", operate, a.resyncCardCounter)
 		v1.GET("/cards/:id/keys", read, a.getCardKeys)
 		v1.GET("/cards/:id/scp81", read, a.getCardSCP81)
 		v1.PUT("/cards/:id/scp81", keys, a.putCardSCP81)
@@ -213,9 +223,13 @@ func (a *API) SetupRouter() *gin.Engine {
 		v1.POST("/campaigns/:id/retry-failed", operate, a.campaignAction(a.campaign.RetryFailed))
 		v1.PUT("/campaigns/:id/throttle", operate, a.setCampaignThrottle)
 		v1.PUT("/campaigns/:id/schedule", operate, a.setCampaignSchedule)
+		v1.PUT("/campaigns/:id/send-window", operate, a.setCampaignSendWindow)
+		v1.POST("/campaigns/:id/approve", operate, a.approveCampaign)
+		v1.POST("/key-rotations", keys, a.createKeyRotation)
 		v1.GET("/campaigns/:id/results.csv", read, a.exportCampaignResults)
 		v1.GET("/smsc/link", read, a.getSMSCLink)
 		v1.PUT("/smsc/link", operate, a.setSMSCLink)
+		v1.PUT("/smsc/rate-cap", admin, a.setSMSCRateCap)
 
 		v1.GET("/caps", read, a.listCAPFiles)
 		v1.POST("/caps/upload", operate, a.uploadCAPFile)
@@ -240,6 +254,7 @@ func (a *API) SetupRouter() *gin.Engine {
 		v1.GET("/monitoring/errors", read, a.getErrorSummary)
 
 		v1.GET("/settings", read, a.getSettings)
+		v1.PUT("/settings", admin, a.putSettings)
 
 		a.registerGlobeRoutes(v1, read, operate, admin)
 

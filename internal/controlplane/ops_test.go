@@ -27,10 +27,6 @@ func TestScriptVersions(t *testing.T) {
 
 func TestMessageRetention(t *testing.T) {
 	e := newEnv(t)
-	t.Setenv("OTA_MESSAGE_RETENTION_DAYS", "x")
-	if _, err := controlplane.MessageRetentionDays(); err == nil {
-		t.Fatal("bad retention accepted")
-	}
 	ctx := context.Background()
 	if err := controlplane.ApplyMessageRetention(ctx, e.db, 30); err != nil {
 		t.Fatal(err)

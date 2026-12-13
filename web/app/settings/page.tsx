@@ -1,0 +1,184 @@
+"use client"
+
+import React, { useState } from "react"
+import Link from "next/link"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { Button } from "@/components/ui/button"
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { Input } from "@/components/ui/input"
+import { Label } from "@/components/ui/label"
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
+import { DefinitionList, ErrorBox, FieldError, Help, Loading, PageHeader } from "@/components/common"
+import { RequirePermission } from "@/components/require-permission"
+import { SendWindowFields, type WindowForm, windowBody, windowForm, windowProblem, windowText } from "@/components/send-window"
+import { settingsAPI } from "@/lib/api"
+import { formatDateTime } from "@/lib/format"
+import type { EngineSettings, StartApproval } from "@/lib/types"
+
+const APPROVAL: { value: StartApproval; label: string; help: string }[] = [
+  { value: "off", label: "Off", help: "Anyone with the operator role starts campaigns." },
+  {
+    value: "key_changes",
+    label: "Key changes",
+    help: "Key rotations (PUT KEY over SMS and the SCP81 PSK rotation) need a second person's approval before they start.",
+  },
+  { value: "all", label: "All campaigns", help: "Every campaign needs a second person's approval before it starts." },
+]
+
+function EditableSettings({ s }: { s: EngineSettings }) {
+  const qc = useQueryClient()
+  const [approval, setApproval] = useState<StartApproval>(s.start_approval)
+  const [win, setWin] = useState<WindowForm>(windowForm(s.default_send_window))
+  const [retention, setRetention] = useState(String(s.message_retention_days))
+  const [saved, setSaved] = useState(false)
+  const retentionProblem = /^\d+$/.test(retention.trim()) && +retention <= 3650 ? null : "Enter 0 (keep) to 3650 days."
+  const winProblem = windowProblem(win)
+  const changes: Parameters<typeof settingsAPI.update>[0] = {}
+  if (approval !== s.start_approval) changes.start_approval = approval
+  if (windowText(windowBody(win)) !== windowText(s.default_send_window)) changes.default_send_window = windowBody(win)
+  if (!retentionProblem && +retention !== s.message_retention_days) changes.message_retention_days = +retention
+  const dirty = Object.keys(changes).length > 0
+  const save = useMutation({
+    mutationFn: () => settingsAPI.update(changes),
+    onSuccess: (v) => {
+      qc.setQueryData(["settings"], v)
+      setSaved(true)
+    },
+  })
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Rules</CardTitle>
+        <CardDescription>
+          Changes apply at once and are recorded in the audit trail.
+          {s.updated_by && s.updated_at ? ` Last changed ${formatDateTime(s.updated_at)} by ${s.updated_by}.` : ""}
+        </CardDescription>
+      </CardHeader>
+      <CardContent>
+        <form
+          className="space-y-6"
+          onSubmit={(e) => {
+            e.preventDefault()
+            if (!retentionProblem && !winProblem && dirty) save.mutate()
+          }}
+          onChange={() => setSaved(false)}
+        >
+          <fieldset className="space-y-2">
+            <legend className="text-sm font-medium">Approval before start</legend>
+            {APPROVAL.map((a) => (
+              <label key={a.value} className="flex items-start gap-2 text-sm">
+                <input type="radio" name="approval" className="mt-1" checked={approval === a.value} onChange={() => setApproval(a.value)} />
+                <span>
+                  {a.label}
+                  <span className="block text-xs text-muted-foreground">{a.help}</span>
+                </span>
+              </label>
+            ))}
+            <Help>The approver is a named user other than the one who created the campaign. API keys cannot approve.</Help>
+          </fieldset>
+
+          <div className="space-y-1.5">
+            <SendWindowFields id="default-window" value={win} onChange={setWin} showProblem />
+            <Help>New campaigns start with this window. Each campaign can change it; existing campaigns keep theirs.</Help>
+          </div>
+
+          <div className="space-y-1.5">
+            <Label htmlFor="retention">Message log kept for (days)</Label>
+            <Input id="retention" inputMode="numeric" className="w-28" value={retention} onChange={(e) => setRetention(e.target.value)} />
+            <Help>0 keeps every SMS. Older SMS are removed by the database's retention policy.</Help>
+            <FieldError message={retentionProblem} />
+          </div>
+
+          <div className="flex items-center gap-3">
+            <Button type="submit" disabled={!dirty || save.isPending || !!retentionProblem || !!winProblem}>
+              Save
+            </Button>
+            {saved && !dirty && <span className="text-sm text-muted-foreground">Saved.</span>}
+          </div>
+          <ErrorBox error={save.error} />
+        </form>
+      </CardContent>
+    </Card>
+  )
+}
+
+function Settings() {
+  const q = useQuery({ queryKey: ["settings"], queryFn: settingsAPI.get })
+  if (q.isLoading) return <Loading />
+  if (q.error) return <ErrorBox error={q.error} />
+  const s = q.data!
+  return (
+    <div className="space-y-6">
+      <EditableSettings key={s.updated_at ?? "initial"} s={s} />
+      <Card>
+        <CardHeader>
+          <CardTitle>SMSC link</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-2">
+          <DefinitionList
+            items={[["Rate cap for all campaigns", s.smsc_rate_cap_sms_per_sec ? `${s.smsc_rate_cap_sms_per_sec} SMS per second` : "None"]]}
+          />
+          <Help>
+            Changed on the{" "}
+            <Link href="/smsc/" className="text-primary hover:underline">
+              SMSC link
+            </Link>{" "}
+            page.
+          </Help>
+        </CardContent>
+      </Card>
+      <Card>
+        <CardHeader>
+          <CardTitle>Engine</CardTitle>
+          <CardDescription>
+            From the engine&apos;s environment, read at start. Change them in the deployment and restart the engine. Passwords, keys and tokens
+            are not shown.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <DefinitionList
+            items={[
+              ["Product name", s.product_name],
+              ["Instance", s.instance || "—"],
+              ["Version", `${s.version}${s.commit ? ` (${s.commit.slice(0, 12)})` : ""}`],
+              ["Lab system", s.lab ? "Yes" : "No"],
+              ["SIM view", s.sim_view_url || "—"],
+              ["Attempts per card for new campaigns", String(s.default_max_attempts)],
+            ]}
+          />
+          {s.environment.length > 0 && (
+            <div className="max-h-96 overflow-auto rounded-md border">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Variable</TableHead>
+                    <TableHead>Value</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {s.environment.map((e) => (
+                    <TableRow key={e.name}>
+                      <TableCell className="font-mono text-xs">{e.name}</TableCell>
+                      <TableCell className="font-mono text-xs wrap-anywhere">{e.value}</TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+    </div>
+  )
+}
+
+export default function SettingsPage() {
+  return (
+    <div className="max-w-5xl space-y-6">
+      <PageHeader title="Settings" description="Rules for starting and sending campaigns, how long SMS are kept, and the engine's configuration." />
+      <RequirePermission need="admin">
+        <Settings />
+      </RequirePermission>
+    </div>
+  )
+}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"hash/fnv"
@@ -91,6 +92,7 @@ type CardWorker struct {
 	logProducer    MessageLog              // publishes to message-log channel
 	events         EventQueue              // the engine's own events: resends, next steps, timeouts, wake-ups
 	link           *pipeline.LinkGate      // nil: sending is always on
+	windows        *pipeline.SendWindows   // nil: campaigns send at any time
 	throttle       *pipeline.Throttle      // campaign throttles, shared with the planner
 	cardState      CardStateWriter         // writes card state via batched channel writer
 	counterStore   CounterStore            // process-local counter cache (zero DB during execution)
@@ -119,7 +121,25 @@ type CardWorker struct {
 	// scp81 connects SCP81 campaigns (campaign_type scp81) to the admin
 	// server; nil when SCP81 is off.
 	scp81 SCP81Hook
+
+	// rotation builds and confirms the PUT KEY of key_rotation campaigns;
+	// nil: such campaigns fail.
+	rotation KeyRotator
 }
+
+// KeyRotator is the key store side of key_rotation campaigns
+// (internal/keyrotation).
+type KeyRotator interface {
+	// PutKey builds the card's PUT KEY: pending key set toKVN replacing
+	// fromKVN, ciphered with the KIK of key set secureKVN.
+	PutKey(ctx context.Context, cardID string, fromKVN, toKVN, secureKVN byte) ([]byte, error)
+	// Confirm checks the card's answer and activates the new key set;
+	// problem says why the answer does not confirm it.
+	Confirm(ctx context.Context, cardID string, fromKVN, toKVN byte, responseData []byte) (problem string, err error)
+}
+
+// SetKeyRotator enables key_rotation campaigns.
+func (w *CardWorker) SetKeyRotator(r KeyRotator) { w.rotation = r }
 
 // SCP81Hook is the admin server side of SCP81 campaigns. The executor sends
 // the trigger SMS (SCP80, the campaign's application) like any command; the
@@ -142,6 +162,13 @@ func (w *CardWorker) SetSCP81(h SCP81Hook) { w.scp81 = h }
 
 // SetLinkGate makes activations wait while sending on the SMSC link is off.
 func (w *CardWorker) SetLinkGate(g *pipeline.LinkGate) { w.link = g }
+
+// SetSendWindows makes a campaign's activations wait outside its send window.
+func (w *CardWorker) SetSendWindows(s *pipeline.SendWindows) { w.windows = s }
+
+// keyRotationType is the campaign type of a key rotation
+// (keyrotation.CampaignType).
+const keyRotationType = "key_rotation"
 
 // linkRecheck is how often a held activation looks at the link again.
 const linkRecheck = 2 * time.Second
@@ -233,6 +260,13 @@ func (w *CardWorker) HandleCardEvent(ctx context.Context, event *pipeline.CardEv
 	if event.Type == "card.activate" && w.link.Off() {
 		w.events.Push(*event, time.Now().Add(linkRecheck))
 		return nil
+	}
+	// Outside the campaign's send window: the activation waits for it.
+	if event.Type == "card.activate" {
+		if closed, until := w.windows.Closed(event.CampaignID); closed {
+			w.events.Push(*event, until)
+			return nil
+		}
 	}
 
 	var out *outgoingSMS
@@ -415,6 +449,18 @@ func (w *CardWorker) handleActivate(ctx context.Context, event *pipeline.CardEve
 				fmt.Sprintf("cannot build the SCP81 trigger: %v", err))
 		}
 		userData = trig
+	}
+	if campaignParams.CampaignType == keyRotationType {
+		if w.rotation == nil {
+			return nil, w.finish(ctx, event.CampaignID, event.CardID, prev, "failed", event.Step, event.RetryCount, "",
+				"key rotation is not enabled on this engine")
+		}
+		putKey, err := w.rotation.PutKey(ctx, event.CardID, byte(campaignParams.FromKVN), byte(campaignParams.ToKVN), byte(cmd.KIcKeysetID))
+		if err != nil {
+			return nil, w.finish(ctx, event.CampaignID, event.CardID, prev, "failed", event.Step, event.RetryCount, "",
+				fmt.Sprintf("cannot build the PUT KEY: %v", err))
+		}
+		userData = putKey // the key values in it are ciphered with the KIK
 	}
 	secProfile := buildSecProfileFromCache(cmd)
 	var tar [3]byte
@@ -838,6 +884,19 @@ func (w *CardWorker) handleMO(ctx context.Context, event *pipeline.CardEvent) er
 			return w.awaitSession(ctx, event.CampaignID, event.CardID, state)
 		}
 	}
+	if por.OK && campaignCtx.params.CampaignType == keyRotationType && w.rotation != nil {
+		params := campaignCtx.params
+		problem, err := w.rotation.Confirm(ctx, event.CardID, byte(params.FromKVN), byte(params.ToKVN), porResponseData(resp))
+		if err != nil {
+			return fmt.Errorf("confirm key rotation: %w", err)
+		}
+		if problem != "" {
+			return w.finishWith(ctx, event.CampaignID, event.CardID, state, "failed", state.CurrentStep, state.RetryCount, state.LastMsgID,
+				"PUT KEY not confirmed: "+problem, por)
+		}
+		// The card's keys changed: the next command loads them again.
+		w.cardKeyCache.Delete(event.CardID)
+	}
 	if por.OK {
 		return w.advanceOrComplete(ctx, event.CampaignID, event.CardID, state, campaignCtx.commands, por)
 	}
@@ -888,6 +947,14 @@ func decodePoR(resp *gsm0348.ResponsePacket, transport string) *pipeline.PoR {
 	por.ResponseDataHex = hex.EncodeToString(data)
 	por.OK = resp.StatusCode == gsm0348.RespOK && (resp.Remote == nil || resp.Remote.Success())
 	return por
+}
+
+// porResponseData is the data of the card's answer (of the last command).
+func porResponseData(resp *gsm0348.ResponsePacket) []byte {
+	if resp.Remote != nil {
+		return resp.Remote.LastData
+	}
+	return resp.Data
 }
 
 func porErrorText(resp *gsm0348.ResponsePacket) string {
@@ -1342,7 +1409,7 @@ func (w *CardWorker) loadCampaignParamsCached(ctx context.Context, campaignID st
 	}
 	// Cache miss — load from DB.
 	var campaign db.Campaign
-	if err := w.db.WithContext(ctx).Select("max_concat_override", "throttle_sms_per_sec", "max_attempts", "campaign_type").
+	if err := w.db.WithContext(ctx).Select("max_concat_override", "throttle_sms_per_sec", "max_attempts", "campaign_type", "template_params").
 		First(&campaign, "id = ?", campaignID).Error; err != nil {
 		return nil, fmt.Errorf("load campaign params from db: %w", err)
 	}
@@ -1351,6 +1418,16 @@ func (w *CardWorker) loadCampaignParamsCached(ctx context.Context, campaignID st
 		ThrottleSMSPerSec: campaign.ThrottleSMSPerSec,
 		MaxRetries:        campaign.MaxAttempts,
 		CampaignType:      campaign.CampaignType,
+	}
+	if campaign.CampaignType == keyRotationType {
+		var kv struct {
+			FromKVN int `json:"from_kvn"`
+			ToKVN   int `json:"to_kvn"`
+		}
+		if err := json.Unmarshal(campaign.TemplateParams, &kv); err != nil {
+			return nil, fmt.Errorf("key rotation parameters: %w", err)
+		}
+		params.FromKVN, params.ToKVN = kv.FromKVN, kv.ToKVN
 	}
 	_ = w.coord.CacheCampaignParams(ctx, campaignID, params)
 	return params, nil

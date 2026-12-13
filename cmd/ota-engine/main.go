@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
@@ -28,6 +29,7 @@ import (
 	"ota-platform/internal/executor"
 	"ota-platform/internal/geo"
 	"ota-platform/internal/integration"
+	"ota-platform/internal/keyrotation"
 	"ota-platform/internal/keystore"
 	"ota-platform/internal/observability"
 	"ota-platform/internal/pgstore"
@@ -78,11 +80,7 @@ func run(ctx context.Context, logger *zap.Logger) error {
 
 	// 2. Postgres (GORM): the only authoritative store.
 	database := bootstrap.MustGormDB(logger)
-	retention, err := controlplane.MessageRetentionDays()
-	if err != nil {
-		logger.Fatal("message retention", zap.Error(err))
-	}
-	if err := controlplane.ApplyMessageRetention(ctx, database, retention); err != nil {
+	if err := controlplane.ApplyStoredRetention(ctx, database); err != nil {
 		logger.Warn("message retention not applied", zap.Error(err))
 	}
 
@@ -115,6 +113,7 @@ func run(ctx context.Context, logger *zap.Logger) error {
 	smsProducer := pipeline.NewSMSProducer(bus.SendSMSCh)
 	logProducer := pipeline.NewLogProducer(bus.MessageLog)
 	throttle := pipeline.NewThrottle()
+	windows := pipeline.NewSendWindows()
 	stateWriter := pipeline.NewChannelCardStateWriter(bus.CardStateCh)
 	logProducer.RegisterDropMetric()
 
@@ -156,12 +155,15 @@ func run(ctx context.Context, logger *zap.Logger) error {
 			}
 		}()
 	}
+	cardWorker.SetSendWindows(windows)
+	cardWorker.SetKeyRotator(keyrotation.New(keyStore, database))
 	cardWorker.StartCacheSweeper(runCtx)
 	go cardWorker.RunSweeper(runCtx, time.Duration(envInt("ENGINE_SWEEP_INTERVAL_SEC", 3))*time.Second)
 
 	// 8. Planner.
 	preloader := pgstore.NewBatchPreloader(database, counterStore, keyStore, cardWorker, logger.Named("preloader"))
 	plannerSvc := planner.NewService(database, pipeline.NewPlannerPublisher(bus.ActivateCh), preloader, throttle, logger.Named("planner"))
+	plannerSvc.SetSendWindows(windows)
 
 	// 9. In-process SMPP gateway.
 	sourceAddr, sourceTON, sourceNPI, err := transport.SourceAddress(config.GetEnv("SMPP_SOURCE_ADDR", ""),
@@ -190,12 +192,12 @@ func run(ctx context.Context, logger *zap.Logger) error {
 
 	// The engine as a stage of the SMS chain: how full it is (pipeline_stage_*).
 	var rateLimit atomic.Int64
-	go watchThrottles(runCtx, database, throttle, &rateLimit, logger.Named("throttle"))
+	go watchRunningCampaigns(runCtx, database, throttle, windows, &rateLimit, logger.Named("throttle"))
 	// Sending on the SMSC link: the switch in the database, held by the gate.
 	linkGate := pipeline.NewLinkGate()
 	cardWorker.SetLinkGate(linkGate)
 	plannerSvc.SetLinkGate(linkGate)
-	go controlplane.WatchSMSCLink(runCtx, database, linkGate, logger.Named("smsc-link"))
+	go controlplane.WatchSMSCLink(runCtx, database, linkGate, throttle, logger.Named("smsc-link"))
 	queueDepth := func() int64 { return int64(len(bus.SendSMSCh)) + throttle.Queued() }
 	if err := stagemetrics.RegisterFill(otel.Meter("ota-engine-stage"), stagemetrics.Fill{
 		Inflight:   gateway.WindowInUse,
@@ -214,6 +216,8 @@ func run(ctx context.Context, logger *zap.Logger) error {
 	}
 	api.SetChannelStats(bus)
 	api.SetThrottle(throttle)
+	api.SetSendWindows(windows)
+	api.SetCounterEvicter(counterStore)
 	api.SetMetrics(metricsHandler)
 	api.SetSMSCLink(smscLink{gateway}, linkGate, queueDepth)
 	if scpMgr != nil {
@@ -454,26 +458,30 @@ func runCompletionChecker(ctx context.Context, database *gorm.DB, wsHub *control
 	}
 }
 
-// watchThrottles reads the throttles of the running campaigns every 2 s: it
-// hands each to the throttle (so a changed rate applies while the campaign
-// runs, also when another engine changed it) and keeps rate up to date with
-// their combined ceiling (stagemetrics.CombinedRate).
-func watchThrottles(ctx context.Context, database *gorm.DB, throttle *pipeline.Throttle, rate *atomic.Int64, logger *zap.Logger) {
+// watchRunningCampaigns reads the throttles and send windows of the running
+// campaigns every 2 s: it hands them to the throttle and the windows (so a
+// change applies while the campaign runs, also when another engine made it)
+// and keeps rate up to date with their combined ceiling under the link's cap
+// (stagemetrics.CombinedRate).
+func watchRunningCampaigns(ctx context.Context, database *gorm.DB, throttle *pipeline.Throttle, windows *pipeline.SendWindows, rate *atomic.Int64, logger *zap.Logger) {
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 	type row struct {
-		ID       string
-		Throttle sql.NullInt64 `gorm:"column:throttle_sms_per_sec"`
+		ID         string
+		Throttle   sql.NullInt64   `gorm:"column:throttle_sms_per_sec"`
+		SendWindow json.RawMessage `gorm:"column:send_window"`
 	}
+	running := map[string]bool{}
 	for {
 		var rows []row
 		if err := database.WithContext(ctx).Model(&db.Campaign{}).Where("status = ?", "running").
-			Select("id", "throttle_sms_per_sec").Scan(&rows).Error; err != nil {
+			Select("id", "throttle_sms_per_sec", "send_window").Scan(&rows).Error; err != nil {
 			if ctx.Err() == nil {
 				logger.Warn("read the throttles of the running campaigns", zap.Error(err))
 			}
 		} else {
 			throttles := make([]*int, len(rows))
+			now := make(map[string]bool, len(rows))
 			for i, r := range rows {
 				perSec := 0
 				if r.Throttle.Valid {
@@ -481,8 +489,20 @@ func watchThrottles(ctx context.Context, database *gorm.DB, throttle *pipeline.T
 					throttles[i] = &perSec
 				}
 				throttle.Set(r.ID, perSec)
+				w, err := pipeline.ParseSendWindow(r.SendWindow)
+				if err != nil {
+					logger.Warn("campaign send window unreadable, sending at any time", zap.String("campaign_id", r.ID), zap.Error(err))
+				}
+				windows.Set(r.ID, w)
+				now[r.ID] = true
 			}
-			rate.Store(stagemetrics.CombinedRate(throttles))
+			for id := range running {
+				if !now[id] {
+					windows.Forget(id)
+				}
+			}
+			running = now
+			rate.Store(stagemetrics.CappedRate(stagemetrics.CombinedRate(throttles), throttle.Cap()))
 		}
 		select {
 		case <-ticker.C:

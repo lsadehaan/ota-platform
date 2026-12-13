@@ -50,3 +50,9 @@ type ChannelStats interface {
 type CounterReader interface {
 	GetCountersByCard(ctx context.Context, cardID string) ([]store.CardCounterRecord, error)
 }
+
+// CounterEvicter drops the counters of a card cached in this process (the
+// executor's counter store), so the next send reads the stored value.
+type CounterEvicter interface {
+	EvictCard(cardID string)
+}

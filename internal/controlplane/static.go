@@ -21,7 +21,8 @@ type runtimeConfig struct {
 	ProductName string `json:"product_name"`
 	SimViewURL  string `json:"sim_view_url"`
 	Lab         bool   `json:"lab"`
-	// MessageRetentionDays: how long the message log keeps SMS, 0 for ever.
+	// MessageRetentionDays: how long the message log keeps SMS, 0 for ever
+	// (engine settings, read at each request).
 	MessageRetentionDays int `json:"message_retention_days"`
 }
 
@@ -36,13 +37,18 @@ func runtimeConfigFromEnv() runtimeConfig {
 	if v, err := strconv.ParseBool(os.Getenv("OTA_LAB")); err == nil {
 		cfg.Lab = v
 	}
-	cfg.MessageRetentionDays, _ = MessageRetentionDays()
 	return cfg
 }
 
 func (a *API) getRuntimeConfig(c *gin.Context) {
+	cfg := a.runtime
+	if a.db != nil { // nil: a console-only router (tests)
+		if s, err := loadSettings(c.Request.Context(), a.db); err == nil {
+			cfg.MessageRetentionDays = s.MessageRetentionDays
+		}
+	}
 	c.Header("Cache-Control", "no-store")
-	c.JSON(http.StatusOK, a.runtime)
+	c.JSON(http.StatusOK, cfg)
 }
 
 // isAPIPath reports paths that never fall back to the console.

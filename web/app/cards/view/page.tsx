@@ -9,8 +9,8 @@ import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { BackLink, DefinitionList, ErrorBox, FieldError, Help, Loading, NativeSelect, Notice, PageHeader, Pager, StatusPill } from "@/components/common"
+import { CardCounters } from "@/components/card-counters"
 import { CardKeys, CardSCP81 } from "@/components/card-keys-scp81"
 import { MessagesTable } from "@/components/messages-table"
 import { cardsAPI, profilesAPI, type CardWrite } from "@/lib/api"
@@ -127,7 +127,6 @@ function CardView({ id }: { id: string }) {
   const config = useConfig()
   const [page, setPage] = useState(1)
   const card = useQuery({ queryKey: ["card", id], queryFn: () => cardsAPI.get(id), refetchInterval: 5000 })
-  const counters = useQuery({ queryKey: ["card", id, "counters"], queryFn: () => cardsAPI.counters(id), refetchInterval: 5000 })
   const messages = useQuery({
     queryKey: ["card", id, "messages", page],
     queryFn: () => cardsAPI.messages(id, { page, page_size: 20 }),
@@ -208,41 +207,7 @@ function CardView({ id }: { id: string }) {
         </CardContent>
       </Card>
 
-      <Card>
-        <CardHeader>
-          <CardTitle>Counters</CardTitle>
-          <CardDescription>
-            Each application keeps a counter the card checks so old commands cannot be replayed. The engine sends the next value.
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <ErrorBox error={counters.error} />
-          {(counters.data?.length ?? 0) === 0 ? (
-            <Notice>No counters yet: nothing has been sent to this card.</Notice>
-          ) : (
-            <div className="rounded-md border">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Application</TableHead>
-                    <TableHead>TAR</TableHead>
-                    <TableHead>Counter</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {counters.data!.map((k) => (
-                    <TableRow key={k.application_id}>
-                      <TableCell>{k.application_name}</TableCell>
-                      <TableCell className="font-mono text-xs">{k.tar}</TableCell>
-                      <TableCell className="tabular-nums">{k.counter}</TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            </div>
-          )}
-        </CardContent>
-      </Card>
+      <CardCounters id={c.id} />
 
       <CardKeys id={c.id} />
       <CardSCP81 id={c.id} />

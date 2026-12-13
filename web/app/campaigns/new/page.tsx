@@ -25,6 +25,7 @@ import {
 import { CardPicker } from "@/components/card-picker"
 import { RequirePermission } from "@/components/require-permission"
 import { ThrottleField, localZone, throttleError } from "@/components/campaign-settings"
+import { SendWindowFields, type WindowForm, windowBody, windowForm, windowProblem } from "@/components/send-window"
 import {
   initialParamValues,
   paramPayload,
@@ -32,7 +33,7 @@ import {
   TemplateParamsForm,
   type ParamValues,
 } from "@/components/template-form"
-import { campaignsAPI, errorText, profilesAPI, scriptsAPI, templatesAPI } from "@/lib/api"
+import { campaignsAPI, errorText, profilesAPI, scriptsAPI, settingsAPI, templatesAPI } from "@/lib/api"
 import { hexProblem, normalizeHex } from "@/lib/format"
 import { cn } from "@/lib/utils"
 import type { Application, Card as SimCard, CreateCampaignBody, Profile, Template, TemplateBuild } from "@/lib/types"
@@ -320,11 +321,18 @@ function NewCampaign() {
   const [maxAttempts, setMaxAttempts] = useState("1")
   const [throttle, setThrottle] = useState("")
   const [startAt, setStartAt] = useState("") // datetime-local in the browser's time zone; empty: start now
+  const [win, setWin] = useState<WindowForm | null>(null) // null until the engine's default window is known
   const [showProblems, setShowProblems] = useState(false)
 
   const templates = useQuery({ queryKey: ["templates"], queryFn: templatesAPI.list, staleTime: 60_000 })
   const files = useQuery({ queryKey: ["files"], queryFn: templatesAPI.files, staleTime: 60_000 })
   const profiles = useQuery({ queryKey: ["profiles", "all"], queryFn: () => profilesAPI.list() })
+  const settings = useQuery({ queryKey: ["settings"], queryFn: settingsAPI.get, staleTime: 60_000 })
+  // New campaigns start with the engine's default send window.
+  useEffect(() => {
+    if (win === null && (settings.data || settings.error)) setWin(windowForm(settings.data?.default_send_window))
+  }, [settings.data, settings.error, win])
+  const sendWindow = win ?? windowForm(null)
 
   const mode: Mode = choice === RAW_ID ? "raw" : "template"
   const template = templates.data?.find((t) => t.id === choice) ?? null
@@ -408,6 +416,7 @@ function NewCampaign() {
   const nameProblem = name.trim() ? null : "Give the campaign a name."
   const throttleProblem = throttleError(throttle)
   const startAtProblem = startAt && !(new Date(startAt).getTime() > Date.now()) ? "Choose a time in the future." : null
+  const windowError = windowProblem(sendWindow)
 
   const create = useMutation({
     mutationFn: (start: boolean) => {
@@ -419,6 +428,7 @@ function NewCampaign() {
       }
       if (throttle.trim()) body.throttle_sms_per_sec = parseInt(throttle, 10)
       if (startAt && start) body.scheduled_at = new Date(startAt).toISOString()
+      body.send_window = windowBody(sendWindow)
       if (mode === "template" && template) {
         body.template = { id: template.id, params: paramPayload(params, values) }
         body.application_id = applicationId
@@ -435,7 +445,7 @@ function NewCampaign() {
   })
 
   function submit(start: boolean) {
-    if (nameProblem || attemptsProblem || throttleProblem || (start && startAtProblem)) {
+    if (nameProblem || attemptsProblem || throttleProblem || windowError || (start && startAtProblem)) {
       setShowProblems(true)
       return
     }
@@ -599,6 +609,7 @@ function NewCampaign() {
                 </Help>
                 <FieldError message={showProblems ? startAtProblem : null} />
               </div>
+              <SendWindowFields id="window" value={sendWindow} onChange={setWin} showProblem={showProblems} />
               <DefinitionList
                 items={[
                   ["What", mode === "template" ? template?.name : "Raw commands"],

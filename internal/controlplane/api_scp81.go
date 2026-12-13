@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/netip"
+	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -317,12 +318,81 @@ func (a *API) listSCP81Sessions(c *gin.Context) {
 			*q.dst = v
 		}
 	}
-	recs, err := a.scp81.Store().Sessions(c.Request.Context(), f)
+	if v := c.Query("limit"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 || n > 500 {
+			a.fail(c, errBadRequest("limit must be 1–500."))
+			return
+		}
+		f.Limit = n
+	}
+	ctx := c.Request.Context()
+	recs, err := a.scp81.Store().Sessions(ctx, f)
 	if err != nil {
 		a.fail(c, err)
 		return
 	}
-	single(c, http.StatusOK, recs)
+	out, err := a.scp81SessionViews(ctx, recs)
+	if err != nil {
+		a.fail(c, err)
+		return
+	}
+	single(c, http.StatusOK, out)
+}
+
+// scp81SessionView is a session with the card's ICCID and the campaign's
+// name.
+type scp81SessionView struct {
+	scp81.SessionRecord
+	ICCID        string  `json:"iccid"`
+	CampaignName *string `json:"campaign_name"`
+}
+
+func (a *API) scp81SessionViews(ctx context.Context, recs []scp81.SessionRecord) ([]scp81SessionView, error) {
+	cards, camps := map[string]bool{}, map[string]bool{}
+	for _, r := range recs {
+		cards[r.CardID] = true
+		if r.CampaignID != nil {
+			camps[*r.CampaignID] = true
+		}
+	}
+	type pair struct{ ID, Name string }
+	names := func(table, col string, ids map[string]bool) (map[string]string, error) {
+		out := map[string]string{}
+		if len(ids) == 0 {
+			return out, nil
+		}
+		list := make([]string, 0, len(ids))
+		for id := range ids {
+			list = append(list, id)
+		}
+		var rows []pair
+		if err := a.db.WithContext(ctx).Table(table).Select("id::text AS id, "+col+" AS name").Where("id::text IN ?", list).Scan(&rows).Error; err != nil {
+			return nil, err
+		}
+		for _, r := range rows {
+			out[r.ID] = r.Name
+		}
+		return out, nil
+	}
+	iccids, err := names("cards", "iccid", cards)
+	if err != nil {
+		return nil, err
+	}
+	campNames, err := names("campaigns", "name", camps)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]scp81SessionView, len(recs))
+	for i, r := range recs {
+		out[i] = scp81SessionView{SessionRecord: r, ICCID: iccids[r.CardID]}
+		if r.CampaignID != nil {
+			if n, ok := campNames[*r.CampaignID]; ok {
+				out[i].CampaignName = &n
+			}
+		}
+	}
+	return out, nil
 }
 
 // scp81Campaign builds an SCP81 campaign: one command to the trigger

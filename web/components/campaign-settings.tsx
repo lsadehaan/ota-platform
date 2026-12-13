@@ -6,7 +6,8 @@ import { Download } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
-import { ErrorBox, FieldError, Help } from "@/components/common"
+import { ErrorBox, FieldError, Help, StatusPill } from "@/components/common"
+import { SendWindowFields, type WindowForm, windowBody, windowForm, windowProblem, windowText } from "@/components/send-window"
 import { campaignsAPI, download } from "@/lib/api"
 import { useAuth } from "@/lib/auth"
 import { formatDateTime } from "@/lib/format"
@@ -64,7 +65,127 @@ export function ThrottleField({
   )
 }
 
-/** Throttle and start time of an existing campaign, with their change forms. */
+/** The signed-in person's name as the engine records it (created_by, approved_by). */
+function actorName(kind: string, name: string): string {
+  return kind === "key" ? `key:${name}` : kind === "console" ? `console:${name}` : name
+}
+
+/** Send window of an existing campaign: when it may send, open or closed now, and its change form. */
+function SendWindowSetting({ campaign, done }: { campaign: Campaign; done: () => void }) {
+  const { can } = useAuth()
+  const [form, setForm] = useState<WindowForm | null>(null)
+  const save = useMutation({
+    mutationFn: (f: WindowForm) => campaignsAPI.setSendWindow(campaign.id, windowBody(f)),
+    onSuccess: () => {
+      setForm(null)
+      done()
+    },
+  })
+  const s = campaign.status
+  const open = can("operate") && (s === "draft" || s === "scheduled" || s === "running" || s === "paused")
+  const w = campaign.send_window
+  return (
+    <div className="space-y-2 rounded-md border p-3">
+      <div className="flex items-center justify-between gap-2">
+        <div>
+          <p className="text-xs text-muted-foreground">Send window</p>
+          <p className="text-sm font-medium">
+            {windowText(w)}
+            {w && campaign.send_window_open !== null && (
+              <StatusPill tone={campaign.send_window_open ? "success" : "warning"} className="ml-2">
+                {campaign.send_window_open ? "Open" : "Closed"}
+              </StatusPill>
+            )}
+          </p>
+          {w && campaign.send_window_changes_at && (
+            <p className="text-xs text-muted-foreground">
+              {campaign.send_window_open ? "Closes" : "Opens"} {formatDateTime(campaign.send_window_changes_at)}
+            </p>
+          )}
+        </div>
+        {open && !form && (
+          <Button variant="outline" size="sm" onClick={() => setForm(windowForm(w))}>
+            Change
+          </Button>
+        )}
+      </div>
+      {form && (
+        <form
+          className="space-y-2"
+          onSubmit={(e) => {
+            e.preventDefault()
+            if (!windowProblem(form)) save.mutate(form)
+          }}
+        >
+          <SendWindowFields id="window-edit" value={form} onChange={setForm} showProblem />
+          {s === "running" && <Help>A running campaign follows the new window within 2 seconds.</Help>}
+          <div className="flex gap-2">
+            <Button type="submit" size="sm" disabled={save.isPending || !!windowProblem(form)}>
+              Save
+            </Button>
+            <Button type="button" variant="ghost" size="sm" onClick={() => setForm(null)}>
+              Cancel
+            </Button>
+          </div>
+        </form>
+      )}
+      <ErrorBox error={save.error} />
+    </div>
+  )
+}
+
+/** Second-person approval, when the engine asks for one before this campaign starts. */
+function Approval({ campaign, done }: { campaign: Campaign; done: () => void }) {
+  const { can, me } = useAuth()
+  const approve = useMutation({ mutationFn: () => campaignsAPI.approve(campaign.id), onSuccess: done })
+  if (!campaign.approval_required && !campaign.approved_by) return null
+  const s = campaign.status
+  const mine = !!me && actorName(me.kind, me.name).replace(/^console:/, "") === (campaign.created_by ?? "").replace(/^console:/, "")
+  const canApprove = can("operate") && me?.kind !== "key" && !mine && !campaign.approved_by && (s === "draft" || s === "scheduled")
+  return (
+    <div className="space-y-2 rounded-md border p-3">
+      <div className="flex items-center justify-between gap-2">
+        <div>
+          <p className="text-xs text-muted-foreground">Approval</p>
+          {campaign.approved_by ? (
+            <p className="text-sm font-medium">
+              Approved by {campaign.approved_by}
+              {campaign.approved_at ? ` ${formatDateTime(campaign.approved_at)}` : ""}
+            </p>
+          ) : (
+            <p className="text-sm font-medium">
+              <StatusPill tone="warning">Needs approval</StatusPill>
+            </p>
+          )}
+        </div>
+        {canApprove && (
+          <Button
+            size="sm"
+            disabled={approve.isPending}
+            onClick={() => {
+              if (window.confirm(`Approve "${campaign.name}"? It can then be started${s === "scheduled" ? " and starts at its scheduled time" : ""}.`))
+                approve.mutate()
+            }}
+          >
+            Approve
+          </Button>
+        )}
+      </div>
+      {!campaign.approved_by && (
+        <Help>
+          {mine
+            ? "A second person has to approve this campaign before it starts. You created it, so you cannot approve it."
+            : me?.kind === "key"
+              ? "A person who signed in has to approve this campaign; an API key cannot."
+              : `The engine asks for a second person's approval before this campaign starts. ${campaign.created_by ? `It was created by ${campaign.created_by}.` : ""}`}
+        </Help>
+      )}
+      <ErrorBox error={approve.error} />
+    </div>
+  )
+}
+
+/** Throttle, start time, send window and approval of an existing campaign, with their change forms. */
 export function CampaignSettings({ campaign }: { campaign: Campaign }) {
   const { can } = useAuth()
   const qc = useQueryClient()
@@ -199,6 +320,8 @@ export function CampaignSettings({ campaign }: { campaign: Campaign }) {
         )}
         <ErrorBox error={saveStart.error} />
       </div>
+      <SendWindowSetting campaign={campaign} done={done} />
+      <Approval campaign={campaign} done={done} />
     </div>
   )
 }

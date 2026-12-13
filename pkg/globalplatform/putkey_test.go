@@ -102,7 +102,7 @@ func TestPutKeyRejects(t *testing.T) {
 		{FirstKID: 1, DEK: dek},
 		{FirstKID: 0, DEK: dek, Keys: []PutKeyComponent{{Type: KeyTypeAES, Value: dek}}},
 		{FirstKID: 1, DEK: dek[:5], Keys: []PutKeyComponent{{Type: KeyTypeAES, Value: dek}}},
-		{FirstKID: 1, DEK: dek, Keys: []PutKeyComponent{{Type: 0x80, Value: dek}}},
+		{FirstKID: 1, DEK: dek, Keys: []PutKeyComponent{{Type: 0xA1, Value: dek}}},
 		{FirstKID: 1, DEK: dek, Keys: []PutKeyComponent{{Type: KeyTypeAES, Value: dek[:10]}}},
 	} {
 		if _, err := BuildPutKey(r); err == nil {
@@ -111,5 +111,60 @@ func TestPutKeyRejects(t *testing.T) {
 	}
 	if _, err := ParsePutKey(hx(t, "80D80081 05 41 85 11 10 00")); err == nil {
 		t.Error("truncated PUT KEY parsed")
+	}
+}
+
+// A DES key set under a DES DEK (the SCP80 KIK): '80' L E(DEK, key) '03' KCV,
+// ECB, the KCV over 8 zero bytes (GPCS 11.8.2.3).
+func TestPutKeyDES(t *testing.T) {
+	gpKey := hx(t, "404142434445464748494A4B4C4D4E4F")
+	if kcv, err := KCVDES(gpKey); err != nil || !bytes.Equal(kcv, hx(t, "8BAF47")) {
+		t.Fatalf("KCV of the GP test key: % X %v", kcv, err)
+	}
+	dek := hx(t, "000102030405060708090A0B0C0D0E0F")
+	enc, err := CipherDES3ECB(dek)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := [][]byte{gpKey, hx(t, "11111111111111112222222222222222"), hx(t, "333333333333333344444444444444445555555555555555")}
+	a, err := BuildPutKey(&PutKeyRequest{OldKVN: 0x01, NewKVN: 0x02, FirstKID: 0x01, Cipher: enc, Keys: []PutKeyComponent{
+		{Type: KeyTypeDES, Value: keys[0]}, {Type: KeyTypeDES, Value: keys[1]}, {Type: KeyTypeDES, Value: keys[2]}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.HasPrefix(a, hx(t, "80D80181")) {
+		t.Fatalf("header % X", a[:4])
+	}
+	p, err := ParsePutKey(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.OldKVN != 1 || p.NewKVN != 2 || len(p.Keys) != 3 {
+		t.Fatalf("parsed %+v", p)
+	}
+	b, err := des3(dek)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, e := range p.Keys {
+		if e.Type != KeyTypeDES || e.KeyLength != len(keys[i]) {
+			t.Fatalf("key %d: %+v", i, e)
+		}
+		clearKey := make([]byte, len(e.Ciphered))
+		for j := 0; j < len(clearKey); j += 8 {
+			b.Decrypt(clearKey[j:], e.Ciphered[j:j+8])
+		}
+		want, _ := KCVDES(keys[i])
+		if !bytes.Equal(clearKey, keys[i]) || !bytes.Equal(e.KCV, want) {
+			t.Fatalf("key %d does not decipher to the clear key or has KCV % X", i, e.KCV)
+		}
+	}
+	// An AES DEK cannot cipher a 24-byte DES key.
+	if _, err := BuildPutKey(&PutKeyRequest{NewKVN: 2, FirstKID: 1, DEK: hx(t, "000102030405060708090A0B0C0D0E0F"),
+		Keys: []PutKeyComponent{{Type: KeyTypeDES, Value: keys[2]}}}); err == nil {
+		t.Fatal("24-byte DES key under an AES DEK accepted")
+	}
+	if _, err := CipherDES3ECB(hx(t, "0011")); err == nil {
+		t.Fatal("short DEK accepted")
 	}
 }

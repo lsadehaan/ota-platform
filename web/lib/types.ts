@@ -167,7 +167,49 @@ export interface CardCounter {
   application_id: string
   application_name: string
   tar: string
+  counter_mode: string
+  /** the last counter the engine used; the next command uses a higher one */
   counter: number
+  counter_hex: string
+  last_por: { counter: string; status_code: number; status_text: string; at: string } | null
+  /** the card's last answer refused the counter */
+  out_of_step: boolean
+}
+
+/** GET /cards/:id/counters: one entry per application, with the card-level facts. */
+export interface CardCounters {
+  data: CardCounter[]
+  /** ENGINE_COUNTER_FLOOR=unix_time: new counters are at least the unix time */
+  time_floor: boolean
+  /** a running or paused campaign the card is in; no resync until it ends */
+  busy: string
+}
+
+/** When a campaign may send: between start and end (HH:MM) in time_zone, on days (1 Monday … 7 Sunday; none: every day). */
+export interface SendWindow {
+  start: string
+  end: string
+  time_zone: string
+  days?: number[]
+}
+
+export type StartApproval = "off" | "key_changes" | "all"
+
+export interface EngineSettings {
+  start_approval: StartApproval
+  default_send_window: SendWindow | null
+  message_retention_days: number
+  updated_by: string | null
+  updated_at: string | null
+  smsc_rate_cap_sms_per_sec: number | null
+  product_name: string
+  sim_view_url: string
+  lab: boolean
+  instance: string
+  version: string
+  commit: string
+  default_max_attempts: number
+  environment: { name: string; value: string }[]
 }
 
 export interface CardGroupRule {
@@ -281,6 +323,12 @@ export interface Campaign {
   created_at: string
   updated_at: string
   created_by: string | null
+  send_window: SendWindow | null
+  send_window_open: boolean | null
+  send_window_changes_at: string | null
+  approval_required: boolean
+  approved_by: string | null
+  approved_at: string | null
   stats: CampaignStats
   commands?: CampaignCommand[]
 }
@@ -296,6 +344,23 @@ export interface CreateCampaignBody {
   max_attempts?: number
   throttle_sms_per_sec?: number
   scheduled_at?: string | null
+  send_window?: SendWindow | null
+  start: boolean
+}
+
+export interface CreateKeyRotationBody {
+  name: string
+  application_id: string
+  from_kvn: number
+  to_kvn: number
+  new_keys: "generated" | "imported"
+  card_ids?: string[]
+  card_group_id?: string
+  profile_ids?: string[]
+  max_attempts?: number
+  throttle_sms_per_sec?: number
+  scheduled_at?: string | null
+  send_window?: SendWindow | null
   start: boolean
 }
 
@@ -553,6 +618,8 @@ export interface SCP81Session {
   error: string | null
   created_at: string
   finished_at: string | null
+  iccid?: string
+  campaign_name?: string | null
 }
 
 export interface KeyImportBatch {
@@ -614,4 +681,5 @@ export interface SMSCLink {
   reason: string
   changed_by: string | null
   changed_at: string | null
+  rate_cap_sms_per_sec: number | null
 }
