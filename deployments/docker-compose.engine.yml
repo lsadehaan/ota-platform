@@ -102,7 +102,7 @@ services:
     restart: unless-stopped
 
   cadvisor:
-    image: gcr.io/cadvisor/cadvisor:v0.49.1
+    image: ghcr.io/google/cadvisor:0.61.1
     privileged: true
     devices:
       - /dev/kmsg:/dev/kmsg
@@ -137,7 +137,7 @@ services:
         condition: service_healthy
 
   prometheus-config:
-    image: docker:27-cli
+    image: docker:29-cli
     user: "0:0"
     entrypoint: ["/bin/sh", "/scripts/generate-config.sh"]
     environment:
