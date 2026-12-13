@@ -52,10 +52,16 @@ var buildInfo = sync.OnceValues(func() (version, commit string) {
 	return
 })
 
-// getManifest serves /.well-known/idnteq.json, without sign-in.
+// getManifest serves /.well-known/idnteq.json, without sign-in. An engine without the
+// web app (no OTA_WEB_DIR) has no pages and no widgets to offer.
 func (a *API) getManifest(c *gin.Context) {
 	version, commit := buildInfo()
-	caps := []string{"metrics", "widgets", "embed"}
+	caps := []string{"metrics"}
+	pages, widgets := []integration.Page{}, []integration.Widget{}
+	if a.webDir != "" {
+		caps = append(caps, "widgets", "embed")
+		pages, widgets = manifestPages, manifestWidgets
+	}
 	if a.identity.Enabled() {
 		caps = append(caps, "identity")
 	}
@@ -69,7 +75,7 @@ func (a *API) getManifest(c *gin.Context) {
 		Instance:     a.instance,
 		Stages:       []string{stagemetrics.Stage},
 		Capabilities: caps,
-		Pages:        manifestPages,
-		Widgets:      manifestWidgets,
+		Pages:        pages,
+		Widgets:      widgets,
 	})
 }

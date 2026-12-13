@@ -46,8 +46,9 @@ contract, version 1). Without a console none of it is needed.
 }
 ```
 
-`pages` lists every page of the web app's navigation (shortened above). `identity` is listed
-only when `OTA_IDENTITY_SECRET` is set. `version` and `commit` come from the build.
+`pages` lists every page of the web app's navigation (shortened above). An engine without
+the web app (`OTA_WEB_DIR` unset) lists no pages and no widgets, and its only capabilities
+are `metrics` and, with `OTA_IDENTITY_SECRET` set, `identity`. `version` and `commit` come from the build.
 
 ## Metrics
 
