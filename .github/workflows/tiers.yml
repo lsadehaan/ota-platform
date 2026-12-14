@@ -123,7 +123,7 @@ jobs:
   release-build:
     name: Release build (not published)
     needs: tier
-    if: github.event_name == 'push'
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -180,7 +180,7 @@ jobs:
         run: |
           echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
           # Skipped is fine only where the tier does not use the job (fuzzing
-          # in alpha, the release build and the lab wait outside tag runs);
+          # in alpha, the release build in nightly runs and the lab wait outside tag runs);
           # then nothing upstream failed.
           bad=$(echo "$NEEDS" | jq -r '[to_entries[] | select(.value.result != "success" and .value.result != "skipped") | .key] | join(" ")')
           if [[ -n $bad ]]; then
