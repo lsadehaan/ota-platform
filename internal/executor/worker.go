@@ -122,23 +122,35 @@ type CardWorker struct {
 	// server; nil when SCP81 is off.
 	scp81 SCP81Hook
 
-	// rotation builds and confirms the PUT KEY of key_rotation campaigns;
-	// nil: such campaigns fail.
+	// rotation builds and confirms the PUT KEY of key_rotation campaigns and
+	// records the key checks; nil: key_rotation and key_check campaigns fail.
 	rotation KeyRotator
 }
 
-// KeyRotator is the key store side of key_rotation campaigns
+// KeyRotator is the key store side of key_rotation and key_check campaigns
 // (internal/keyrotation).
 type KeyRotator interface {
-	// PutKey builds the card's PUT KEY: pending key set toKVN replacing
-	// fromKVN, ciphered with the KIK of key set secureKVN.
-	PutKey(ctx context.Context, cardID string, fromKVN, toKVN, secureKVN byte) ([]byte, error)
+	// PutKey builds the card's PUT KEY: pending key set toKVN replacing the
+	// card's set fromKVN, ciphered with the KIK of fromKVN.
+	PutKey(ctx context.Context, cardID string, fromKVN, toKVN byte) ([]byte, error)
 	// Confirm checks the card's answer and activates the new key set;
 	// problem says why the answer does not confirm it.
-	Confirm(ctx context.Context, cardID string, fromKVN, toKVN byte, responseData []byte) (problem string, err error)
+	Confirm(ctx context.Context, cardID string, toKVN byte, responseData []byte) (problem string, err error)
+	// PendingKVN is the card's pending key set (kvn, or any when 0), if it
+	// has one.
+	PendingKVN(ctx context.Context, cardID string, kvn byte) (pending byte, ok bool, err error)
+	// ProbeKeys are the KIc and KID of the card's pending set kvn.
+	ProbeKeys(ctx context.Context, cardID string, kvn byte) (kic, kid []byte, err error)
+	// Activate makes the pending set kvn the card's key set.
+	Activate(ctx context.Context, cardID string, kvn byte, why string) error
+	// KeepCurrent: the card's current keys work (rotation not applied when
+	// it has a pending set).
+	KeepCurrent(ctx context.Context, cardID string, pending bool, why string) error
+	// NeedsAttention: neither the current nor the new keys work.
+	NeedsAttention(ctx context.Context, cardID, why string) error
 }
 
-// SetKeyRotator enables key_rotation campaigns.
+// SetKeyRotator enables key_rotation and key_check campaigns.
 func (w *CardWorker) SetKeyRotator(r KeyRotator) { w.rotation = r }
 
 // SCP81Hook is the admin server side of SCP81 campaigns. The executor sends
@@ -166,9 +178,39 @@ func (w *CardWorker) SetLinkGate(g *pipeline.LinkGate) { w.link = g }
 // SetSendWindows makes a campaign's activations wait outside its send window.
 func (w *CardWorker) SetSendWindows(s *pipeline.SendWindows) { w.windows = s }
 
-// keyRotationType is the campaign type of a key rotation
-// (keyrotation.CampaignType).
-const keyRotationType = "key_rotation"
+// keyRotationType and keyCheckType are the campaign types of a key rotation
+// and a key check (keyrotation.CampaignType, keyrotation.CheckType).
+const (
+	keyRotationType = "key_rotation"
+	keyCheckType    = "key_check"
+)
+
+// checkScript is the harmless command of a key check: SELECT MF without
+// response data. Whatever status word the card answers, a PoR with status 00
+// shows that the card verified the command with the keys it was secured with.
+var checkScript = []byte{0x00, 0xA4, 0x00, 0x0C, 0x02, 0x3F, 0x00}
+
+// withCheckSteps adds the key check steps to the commands of a key_rotation
+// campaign (PUT KEY, then a check with the new keys, then with the current
+// ones) and a key_check campaign (its one command becomes the check with the
+// new keys, then the current ones).
+func withCheckSteps(commands []execstate.CampaignCommandCache, campaignType string) []execstate.CampaignCommandCache {
+	if len(commands) == 0 || campaignType != keyRotationType && campaignType != keyCheckType {
+		return commands
+	}
+	base := commands[0]
+	base.Script, base.ExpectResponse = checkScript, true
+	out := []execstate.CampaignCommandCache{commands[0]}
+	if campaignType == keyCheckType {
+		out = nil
+	}
+	for _, check := range []string{execstate.CheckNew, execstate.CheckCurrent} {
+		c := base
+		c.Sequence, c.Check = len(out)+1, check
+		out = append(out, c)
+	}
+	return out
+}
 
 // linkRecheck is how often a held activation looks at the link again.
 const linkRecheck = 2 * time.Second
@@ -416,6 +458,25 @@ func (w *CardWorker) handleActivate(ctx context.Context, event *pipeline.CardEve
 		return nil, fmt.Errorf("get card keys: %w", err)
 	}
 
+	// 5b. Key rotations and checks need the key store side. A check with
+	// the new keys needs a pending key set; without one the card goes on to
+	// the check with its current keys.
+	if (campaignCtx.params.CampaignType == keyRotationType || campaignCtx.params.CampaignType == keyCheckType) && w.rotation == nil {
+		return nil, w.finish(ctx, event.CampaignID, event.CardID, prev, "failed", event.Step, event.RetryCount, "",
+			"key rotation is not enabled on this engine")
+	}
+	kvn := cardKeys.KVN
+	if cmd.Check == execstate.CheckNew {
+		pending, ok, err := w.checkKVN(ctx, campaignCtx.params, event.CardID)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			return nil, w.toStep(ctx, event.CampaignID, event.CardID, prev, event.Step+1, "no new keys to check; checking the current ones")
+		}
+		kvn = pending
+	}
+
 	// 6. Counter value. The first send of a step takes the next one. A resend
 	// keeps it and so is the same packet: a card that already processed it
 	// refuses it (TS 102 225 5.1.4) instead of running the command twice. An
@@ -450,19 +511,15 @@ func (w *CardWorker) handleActivate(ctx context.Context, event *pipeline.CardEve
 		}
 		userData = trig
 	}
-	if campaignParams.CampaignType == keyRotationType {
-		if w.rotation == nil {
-			return nil, w.finish(ctx, event.CampaignID, event.CardID, prev, "failed", event.Step, event.RetryCount, "",
-				"key rotation is not enabled on this engine")
-		}
-		putKey, err := w.rotation.PutKey(ctx, event.CardID, byte(campaignParams.FromKVN), byte(campaignParams.ToKVN), byte(cmd.KIcKeysetID))
+	if campaignParams.CampaignType == keyRotationType && cmd.Check == "" {
+		putKey, err := w.rotation.PutKey(ctx, event.CardID, cardKeys.KVN, byte(campaignParams.ToKVN))
 		if err != nil {
 			return nil, w.finish(ctx, event.CampaignID, event.CardID, prev, "failed", event.Step, event.RetryCount, "",
 				fmt.Sprintf("cannot build the PUT KEY: %v", err))
 		}
 		userData = putKey // the key values in it are ciphered with the KIK
 	}
-	secProfile := buildSecProfileFromCache(cmd)
+	secProfile := buildSecProfile(cmd, kvn)
 	var tar [3]byte
 	copy(tar[:], cmd.TAR)
 	input := &gsm0348.CommandPacketInput{TAR: tar, Counter: counter, UserData: userData}
@@ -470,10 +527,11 @@ func (w *CardWorker) handleActivate(ctx context.Context, event *pipeline.CardEve
 		input.CryptoProvider = w.cryptoProvider
 		input.CardID = event.CardID
 	} else {
-		kic, kid, err := cardKeys.SCP80(byte(cmd.KIcKeysetID), byte(cmd.KIdKeysetID))
+		kic, kid, wipe, err := w.stepKeys(ctx, cmd, event.CardID, cardKeys, kvn)
 		if err != nil {
 			return nil, w.finish(ctx, event.CampaignID, event.CardID, prev, "failed", event.Step, event.RetryCount, "", err.Error())
 		}
+		defer wipe()
 		input.CipheringKey = kic
 		input.SigningKey = kid
 	}
@@ -805,12 +863,23 @@ func (w *CardWorker) handleMO(ctx context.Context, event *pipeline.CardEvent) er
 		return fmt.Errorf("get card keys: %w", err)
 	}
 
-	kic, kid, err := cardKeys.SCP80(byte(cmd.KIcKeysetID), byte(cmd.KIdKeysetID))
+	kvn := cardKeys.KVN
+	if cmd.Check == execstate.CheckNew {
+		pending, ok, err := w.checkKVN(ctx, campaignCtx.params, event.CardID)
+		if err != nil {
+			return err
+		}
+		if ok {
+			kvn = pending
+		}
+	}
+	kic, kid, wipe, err := w.stepKeys(ctx, cmd, event.CardID, cardKeys, kvn)
 	if err != nil {
 		return w.finish(ctx, event.CampaignID, event.CardID, state, "failed", state.CurrentStep, state.RetryCount, state.LastMsgID, err.Error())
 	}
+	defer wipe()
 	opStart := time.Now()
-	resp, err := buildSecProfileFromCache(cmd).ParseResponsePacket(payload, kic, kid)
+	resp, err := buildSecProfile(cmd, kvn).ParseResponsePacket(payload, kic, kid)
 	w.telemetry.recordOp(ctx, "mo", "parse_response", time.Since(opStart))
 	// The answer to an earlier attempt of this step counts: the attempts are
 	// the same packet, and the answer repeats its counter. The answer to
@@ -884,18 +953,26 @@ func (w *CardWorker) handleMO(ctx context.Context, event *pipeline.CardEvent) er
 			return w.awaitSession(ctx, event.CampaignID, event.CardID, state)
 		}
 	}
+	if cmd.Check != "" {
+		// A key check: status 00 shows the keys work, whatever the command's
+		// status word.
+		return w.checkAnswered(ctx, campaignCtx, cmd, event.CampaignID, event.CardID, state, kvn, resp.StatusCode == gsm0348.RespOK, errText, por)
+	}
 	if por.OK && campaignCtx.params.CampaignType == keyRotationType && w.rotation != nil {
 		params := campaignCtx.params
-		problem, err := w.rotation.Confirm(ctx, event.CardID, byte(params.FromKVN), byte(params.ToKVN), porResponseData(resp))
+		problem, err := w.rotation.Confirm(ctx, event.CardID, byte(params.ToKVN), porResponseData(resp))
 		if err != nil {
 			return fmt.Errorf("confirm key rotation: %w", err)
 		}
-		if problem != "" {
-			return w.finishWith(ctx, event.CampaignID, event.CardID, state, "failed", state.CurrentStep, state.RetryCount, state.LastMsgID,
-				"PUT KEY not confirmed: "+problem, por)
-		}
-		// The card's keys changed: the next command loads them again.
+		// The card's keys may have changed: the next command loads them again.
 		w.cardKeyCache.Delete(event.CardID)
+		if problem != "" {
+			// The answer does not say what the card has now: check it.
+			return w.toStep(ctx, event.CampaignID, event.CardID, state, state.CurrentStep+1,
+				"PUT KEY not confirmed: "+problem+"; checking which keys the card has")
+		}
+		return w.finishWith(ctx, event.CampaignID, event.CardID, state, "completed", state.CurrentStep, state.RetryCount, state.LastMsgID,
+			fmt.Sprintf("new key set %02X active", params.ToKVN), por)
 	}
 	if por.OK {
 		return w.advanceOrComplete(ctx, event.CampaignID, event.CardID, state, campaignCtx.commands, por)
@@ -1067,12 +1144,19 @@ func (w *CardWorker) advanceOrComplete(ctx context.Context, campaignID, cardID s
 	if nextStep == -1 {
 		return w.finishWith(ctx, campaignID, cardID, state, "completed", state.CurrentStep, state.RetryCount, state.LastMsgID, "", por)
 	}
-	next := *state
-	next.Status = "pending"
-	next.CurrentStep = nextStep
+	return w.toStep(ctx, campaignID, cardID, state, nextStep, "")
+}
+
+// toStep moves the card to step and activates it; note goes with the state.
+func (w *CardWorker) toStep(ctx context.Context, campaignID, cardID string, state *execstate.CardState, step int, note string) error {
+	next := execstate.CardState{Status: "pending", CurrentStep: step}
+	if state != nil {
+		next = *state
+		next.Status, next.CurrentStep = "pending", step
+	}
 	next.RetryCount = 0
 	next.Counter, next.MayHaveRun = 0, nil
-	if err := w.transition(ctx, campaignID, cardID, state, next, "", time.Now(), nil); err != nil {
+	if err := w.transition(ctx, campaignID, cardID, state, next, note, time.Now(), nil); err != nil {
 		return err
 	}
 	w.queueActivation(ctx, pipeline.CardEvent{
@@ -1080,7 +1164,7 @@ func (w *CardWorker) advanceOrComplete(ctx context.Context, campaignID, cardID s
 		EventID:    uuid.New().String(),
 		CardID:     cardID,
 		CampaignID: campaignID,
-		Step:       nextStep,
+		Step:       step,
 		Timestamp:  time.Now(),
 	})
 	return nil
@@ -1115,6 +1199,16 @@ func (w *CardWorker) finishWith(ctx context.Context, campaignID, cardID string, 
 	if status == "failed" && por == nil && prev != nil && len(prev.MayHaveRun) > 0 {
 		status = "unknown"
 	}
+	if status == "failed" || status == "unknown" {
+		if handled, err := w.checkInstead(ctx, campaignID, cardID, prev, status, step, errText); handled || err != nil {
+			return err
+		}
+	}
+	return w.end(ctx, campaignID, cardID, prev, status, step, retryCount, lastMsgID, errText, por)
+}
+
+// end puts the card in its final state (finishWith without the key checks).
+func (w *CardWorker) end(ctx context.Context, campaignID, cardID string, prev *execstate.CardState, status string, step, retryCount int, lastMsgID, errText string, por *pipeline.PoR) error {
 	if err := w.transition(ctx, campaignID, cardID, prev, execstate.CardState{
 		CurrentStep: step,
 		Status:      status,
@@ -1421,13 +1515,12 @@ func (w *CardWorker) loadCampaignParamsCached(ctx context.Context, campaignID st
 	}
 	if campaign.CampaignType == keyRotationType {
 		var kv struct {
-			FromKVN int `json:"from_kvn"`
-			ToKVN   int `json:"to_kvn"`
+			ToKVN int `json:"to_kvn"`
 		}
 		if err := json.Unmarshal(campaign.TemplateParams, &kv); err != nil {
 			return nil, fmt.Errorf("key rotation parameters: %w", err)
 		}
-		params.FromKVN, params.ToKVN = kv.FromKVN, kv.ToKVN
+		params.ToKVN = kv.ToKVN
 	}
 	_ = w.coord.CacheCampaignParams(ctx, campaignID, params)
 	return params, nil
@@ -1463,10 +1556,8 @@ func (w *CardWorker) loadCampaignCommands(ctx context.Context, campaignID string
 			TAR:            dc.Application.TAR,
 			KIcAlgo:        dc.Application.KIcAlgo,
 			KIcMode:        dc.Application.KIcMode,
-			KIcKeysetID:    int(dc.Application.KIcKeysetID),
 			KIdAlgo:        dc.Application.KIdAlgo,
 			KIdMode:        dc.Application.KIdMode,
-			KIdKeysetID:    int(dc.Application.KIdKeysetID),
 			CertMode:       dc.Application.CertificationMode,
 			Ciphered:       dc.Application.Ciphered,
 			CounterMode:    dc.Application.CounterMode,
@@ -1543,6 +1634,7 @@ func (w *CardWorker) loadCampaignContext(ctx context.Context, campaignID string)
 			return nil, err
 		}
 
+		commands = withCheckSteps(commands, params.CampaignType)
 		commandByStep := make(map[int]*execstate.CampaignCommandCache, len(commands))
 		for i := range commands {
 			commandByStep[commands[i].Sequence] = &commands[i]
@@ -1629,13 +1721,14 @@ func (w *CardWorker) StartCacheSweeper(ctx context.Context) {
 }
 
 // SecurityProfileOf is the packet builder's profile of an application's
-// settings; the API validates applications on save with it.
+// settings (key set 1); the API validates applications on save with it.
 func SecurityProfileOf(cmd *execstate.CampaignCommandCache) *gsm0348.SecurityProfile {
-	return buildSecProfileFromCache(cmd)
+	return buildSecProfile(cmd, 1)
 }
 
-// buildSecProfileFromCache converts a CampaignCommandCache to a gsm0348.SecurityProfile.
-func buildSecProfileFromCache(cmd *execstate.CampaignCommandCache) *gsm0348.SecurityProfile {
+// buildSecProfile converts a CampaignCommandCache to a gsm0348.SecurityProfile
+// over the card's key set kvn.
+func buildSecProfile(cmd *execstate.CampaignCommandCache, kvn byte) *gsm0348.SecurityProfile {
 	return &gsm0348.SecurityProfile{
 		CertMode:    parseCertificationMode(cmd.CertMode),
 		Ciphered:    cmd.Ciphered,
@@ -1647,11 +1740,11 @@ func buildSecProfileFromCache(cmd *execstate.CampaignCommandCache) *gsm0348.Secu
 
 		KIcAlgo:     parseAlgo(cmd.KIcAlgo),
 		KIcMode:     parseCipherMode(cmd.KIcMode),
-		KIcKeysetID: byte(cmd.KIcKeysetID),
+		KIcKeysetID: kvn,
 
 		KIDAlgo:     parseAlgo(cmd.KIdAlgo),
 		KIDMode:     parseCipherMode(cmd.KIdMode),
-		KIDKeysetID: byte(cmd.KIdKeysetID),
+		KIDKeysetID: kvn,
 	}
 }
 

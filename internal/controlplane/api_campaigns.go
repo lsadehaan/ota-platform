@@ -397,8 +397,10 @@ type createCampaignRequest struct {
 	MaxAttempts       *int     `json:"max_attempts"`
 	ThrottleSMSPerSec *int     `json:"throttle_sms_per_sec"`
 	createCampaignTiming
-	// keyRotation is set by POST /key-rotations, never from the JSON.
+	// keyRotation is set by POST /key-rotations, keyCheck by POST
+	// /cards/:id/check-keys, never from the JSON.
 	keyRotation *keyrotation.Params
+	keyCheck    bool
 }
 
 // createCampaignTiming: when a new campaign sends.
@@ -566,8 +568,16 @@ func (a *API) campaignFromRequest(ctx context.Context, req createCampaignRequest
 			return camp, nil, nil, err
 		}
 		return camp, cmds, []db.Application{app}, nil
+	case req.keyCheck:
+		cmds, app, err := a.keyCheckCampaign(ctx, &camp, req)
+		if err != nil {
+			return camp, nil, nil, err
+		}
+		return camp, cmds, []db.Application{app}, nil
 	case req.Template != nil && req.Template.ID == keyrotation.CampaignType:
 		return camp, nil, nil, errInvalid("Key rotations are created with POST /api/v1/key-rotations, by a key custodian or an admin.")
+	case req.Template != nil && req.Template.ID == keyrotation.CheckType:
+		return camp, nil, nil, errInvalid("Key checks are started with POST /api/v1/cards/{id}/check-keys, by a key custodian or an admin.")
 	case req.Template != nil && len(req.Commands) > 0:
 		return camp, nil, nil, errInvalid("Send either template (with application_id) or commands, not both.")
 	case req.Template != nil:

@@ -176,9 +176,9 @@ was received or computed), the status (`active`, `pending` for a key set loaded
 ahead of a PUT KEY rotation, `retired`) and the provenance: import batch, source
 file and line.
 
-The executor picks a command's KIc from key set `kic_keyset_id` and its KID from
-key set `kid_keyset_id` of the application, so a card can hold several SCP80 key
-sets.
+The executor secures every command with the KIc and KID of the card's own key
+set (`cards.kvn`), so cards of one profile can be on different key sets, and a
+card can hold several (an old one retired, a new one pending).
 
 ### Encryption at rest
 

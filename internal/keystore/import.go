@@ -334,6 +334,9 @@ func (s *Store) ImportCards(ctx context.Context, b ImportBatch, o ImportOptions)
 		if err := writeRows(ctx, tx, rows, o.Mode == ModeUpsert); err != nil {
 			return err
 		}
+		if err := followKeysets(tx, cards); err != nil {
+			return err
+		}
 		if len(pskCards) > 0 {
 			if err := s.runPSKHooks(ctx, tx, pskCards); err != nil {
 				return err
@@ -396,4 +399,29 @@ func pgTextArray(ss []string) string {
 	}
 	b.WriteByte('}')
 	return b.String()
+}
+
+// followKeysets moves each imported card that has no active KIc and KID in
+// its own key set (cards.kvn) to its lowest set that has both, so a card
+// whose keys arrive in another set than 1 can be reached right away. A card
+// that works with its set keeps it: moving it is a key rotation.
+func followKeysets(tx *gorm.DB, cards []*pendingCard) error {
+	ids := make([]string, 0, len(cards))
+	for _, pc := range cards {
+		if pc.id != uuid.Nil && !pc.dup {
+			ids = append(ids, pc.id.String())
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	return tx.Exec(`WITH complete AS (
+			SELECT card_id, kvn FROM card_keys
+			WHERE card_id = ANY(?::uuid[]) AND status = 'active' AND kvn BETWEEN 1 AND 15 AND key_type IN ('scp80_kic', 'scp80_kid')
+			GROUP BY card_id, kvn HAVING count(DISTINCT key_type) = 2
+		), lowest AS (SELECT card_id, min(kvn) AS kvn FROM complete GROUP BY card_id)
+		UPDATE cards c SET kvn = lowest.kvn FROM lowest
+		WHERE c.id = lowest.card_id AND c.kvn <> lowest.kvn
+		  AND NOT EXISTS (SELECT 1 FROM complete WHERE complete.card_id = c.id AND complete.kvn = c.kvn)`,
+		"{"+strings.Join(ids, ",")+"}").Error
 }

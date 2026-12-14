@@ -267,7 +267,7 @@ func (c *memCoord) GetCampaignCommands(context.Context, string) ([]execstate.Cam
 	script, _ := hex.DecodeString("00a4000c026f7b00b000000c")
 	return []execstate.CampaignCommandCache{{
 		Sequence: 1, ApplicationID: "app", Script: script, ExpectResponse: true, TAR: []byte{0xb0, 0x00, 0x12},
-		KIcAlgo: "AES", KIcMode: "AES_CBC", KIcKeysetID: 3, KIdAlgo: "AES", KIdMode: "AES_CMAC", KIdKeysetID: 3,
+		KIcAlgo: "AES", KIcMode: "AES_CBC", KIdAlgo: "AES", KIdMode: "AES_CMAC",
 		CertMode: "CC", Ciphered: true, CounterMode: "COUNTER_MUST_BE_HIGHER",
 		PORMode: "REPLY_ALWAYS", PORProtocol: "SMS_DELIVER_REPORT", PORCertMode: "NO_SECURITY",
 	}}, nil
@@ -282,7 +282,7 @@ type memKeys struct{}
 func (memKeys) GetKeys(_ context.Context, cardID string) (*keystore.CardKeyMaterial, error) {
 	// Placeholder test keys (not any real card's).
 	k, _ := hex.DecodeString("000102030405060708090a0b0c0d0e0f")
-	return &keystore.CardKeyMaterial{Keysets: map[byte]*keystore.SCP80Keyset{3: {KIc: k, KID: k}}, ProfileID: "p1", MSISDN: "msisdn-" + cardID}, nil
+	return &keystore.CardKeyMaterial{Keysets: map[byte]*keystore.SCP80Keyset{3: {KIc: k, KID: k}}, KVN: 3, ProfileID: "p1", MSISDN: "msisdn-" + cardID}, nil
 }
 
 type memCounters struct {

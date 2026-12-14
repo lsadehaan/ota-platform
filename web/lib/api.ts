@@ -264,6 +264,8 @@ export interface CardWrite {
   imsi?: string
   msisdn?: string
   profile_id?: string
+  /** The card's SCP80 key set, 1 to 15. */
+  kvn?: number
   kic?: string
   kid?: string
   kek?: string
@@ -283,6 +285,8 @@ export const cardsAPI = {
   resyncCounter: (id: string, appId: string, counter: string) =>
     one<unknown>(`${V1}/cards/${id}/counters/${appId}`, { method: "PUT", body: { counter } }),
   keys: (id: string) => many<CardKeyInfo>(`${V1}/cards/${id}/keys`),
+  /** Starts a key check campaign for the card. */
+  checkKeys: (id: string) => post<Campaign>(`${V1}/cards/${id}/check-keys`),
   scp81: (id: string) => one<CardSCP81>(`${V1}/cards/${id}/scp81`),
   messages: (id: string, params?: Params) => list<Message>(`${V1}/cards/${id}/messages`, params),
   import: (file: File) => {

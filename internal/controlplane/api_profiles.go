@@ -33,10 +33,8 @@ type applicationView struct {
 	TAR               string    `json:"tar"`
 	KIcAlgo           string    `json:"kic_algo"`
 	KIcMode           string    `json:"kic_mode"`
-	KIcKeysetID       int       `json:"kic_keyset_id"`
 	KIdAlgo           string    `json:"kid_algo"`
 	KIdMode           string    `json:"kid_mode"`
-	KIdKeysetID       int       `json:"kid_keyset_id"`
 	CertificationMode string    `json:"certification_mode"`
 	Ciphered          bool      `json:"ciphered"`
 	CounterMode       string    `json:"counter_mode"`
@@ -49,8 +47,8 @@ type applicationView struct {
 func appView(app db.Application) applicationView {
 	return applicationView{
 		ID: app.ID, ProfileID: app.ProfileID, Name: app.Name, TAR: lowerHex(app.TAR),
-		KIcAlgo: app.KIcAlgo, KIcMode: app.KIcMode, KIcKeysetID: int(app.KIcKeysetID),
-		KIdAlgo: app.KIdAlgo, KIdMode: app.KIdMode, KIdKeysetID: int(app.KIdKeysetID),
+		KIcAlgo: app.KIcAlgo, KIcMode: app.KIcMode,
+		KIdAlgo: app.KIdAlgo, KIdMode: app.KIdMode,
 		CertificationMode: app.CertificationMode, Ciphered: app.Ciphered, CounterMode: app.CounterMode,
 		PORMode: app.PORMode, PORProtocol: app.PORProtocol, PORCiphered: app.PORCiphered, PORCertMode: app.PORCertMode,
 	}
@@ -83,10 +81,8 @@ type applicationFields struct {
 	TAR               *string `json:"tar"`
 	KIcAlgo           *string `json:"kic_algo"`
 	KIcMode           *string `json:"kic_mode"`
-	KIcKeysetID       *int    `json:"kic_keyset_id"`
 	KIdAlgo           *string `json:"kid_algo"`
 	KIdMode           *string `json:"kid_mode"`
-	KIdKeysetID       *int    `json:"kid_keyset_id"`
 	CertificationMode *string `json:"certification_mode"`
 	Ciphered          *bool   `json:"ciphered"`
 	CounterMode       *string `json:"counter_mode"`
@@ -154,17 +150,6 @@ func setEnum(dst *string, v *string, field string, allowed []string) error {
 	return nil
 }
 
-func setKeyset(dst *int16, v *int, field string) error {
-	if v == nil {
-		return nil
-	}
-	if *v < 1 || *v > 15 {
-		return errInvalid("%s must be 1–15.", field)
-	}
-	*dst = int16(*v)
-	return nil
-}
-
 // parseTAR accepts 6 hex digits in either case (spaces ignored).
 func parseTAR(s string) ([]byte, error) {
 	b, err := parseHex(s)
@@ -183,8 +168,8 @@ func applyApplication(app *db.Application, f applicationFields, create bool) err
 			missing bool
 		}{
 			{"name", f.Name == nil}, {"tar", f.TAR == nil},
-			{"kic_algo", f.KIcAlgo == nil}, {"kic_mode", f.KIcMode == nil}, {"kic_keyset_id", f.KIcKeysetID == nil},
-			{"kid_algo", f.KIdAlgo == nil}, {"kid_mode", f.KIdMode == nil}, {"kid_keyset_id", f.KIdKeysetID == nil},
+			{"kic_algo", f.KIcAlgo == nil}, {"kic_mode", f.KIcMode == nil},
+			{"kid_algo", f.KIdAlgo == nil}, {"kid_mode", f.KIdMode == nil},
 			{"certification_mode", f.CertificationMode == nil}, {"counter_mode", f.CounterMode == nil},
 			{"por_mode", f.PORMode == nil}, {"por_protocol", f.PORProtocol == nil}, {"por_cert_mode", f.PORCertMode == nil},
 		}
@@ -210,10 +195,8 @@ func applyApplication(app *db.Application, f applicationFields, create bool) err
 	for _, step := range []error{
 		setEnum(&app.KIcAlgo, f.KIcAlgo, "kic_algo", algos),
 		setEnum(&app.KIcMode, f.KIcMode, "kic_mode", append(slices.Clone(desKicModes), "AES_CBC")),
-		setKeyset(&app.KIcKeysetID, f.KIcKeysetID, "kic_keyset_id"),
 		setEnum(&app.KIdAlgo, f.KIdAlgo, "kid_algo", algos),
 		setEnum(&app.KIdMode, f.KIdMode, "kid_mode", append(slices.Clone(desKicModes), "AES_CMAC")),
-		setKeyset(&app.KIdKeysetID, f.KIdKeysetID, "kid_keyset_id"),
 		setEnum(&app.CertificationMode, f.CertificationMode, "certification_mode", certModes),
 		setEnum(&app.CounterMode, f.CounterMode, "counter_mode", counterMode),
 		setEnum(&app.PORMode, f.PORMode, "por_mode", porModes),
@@ -242,8 +225,8 @@ func applyApplication(app *db.Application, f applicationFields, create bool) err
 	sp := executor.SecurityProfileOf(&execstate.CampaignCommandCache{
 		CertMode: app.CertificationMode, Ciphered: app.Ciphered, CounterMode: app.CounterMode,
 		PORMode: app.PORMode, PORCertMode: app.PORCertMode, PORCiphered: app.PORCiphered, PORProtocol: app.PORProtocol,
-		KIcAlgo: app.KIcAlgo, KIcMode: app.KIcMode, KIcKeysetID: int(app.KIcKeysetID),
-		KIdAlgo: app.KIdAlgo, KIdMode: app.KIdMode, KIdKeysetID: int(app.KIdKeysetID),
+		KIcAlgo: app.KIcAlgo, KIcMode: app.KIcMode,
+		KIdAlgo: app.KIdAlgo, KIdMode: app.KIdMode,
 	})
 	if err := sp.Validate(); err != nil {
 		return errInvalid("%s.", profileRuleText(err))
@@ -609,10 +592,8 @@ type presetApplication struct {
 	TAR               string `json:"tar"`
 	KIcAlgo           string `json:"kic_algo"`
 	KIcMode           string `json:"kic_mode"`
-	KIcKeysetID       int    `json:"kic_keyset_id"`
 	KIdAlgo           string `json:"kid_algo"`
 	KIdMode           string `json:"kid_mode"`
-	KIdKeysetID       int    `json:"kid_keyset_id"`
 	CertificationMode string `json:"certification_mode"`
 	Ciphered          bool   `json:"ciphered"`
 	CounterMode       string `json:"counter_mode"`
@@ -631,16 +612,17 @@ type preset struct {
 }
 
 // The lab's software SIM (onomondo-uicc): SMS-PP data download framing
-// (PID 7F, DCS F6, one SMS) and USIM RFM TARs with AES keyset 3, CC +
-// ciphering, PoR CC + ciphered in the SMS-DELIVER-REPORT. Same values as the
+// (PID 7F, DCS F6, one SMS) and USIM RFM TARs with AES keys, CC +
+// ciphering, PoR CC + ciphered in the SMS-DELIVER-REPORT (the lab's cards use
+// key set 3: their kvn). Same values as the
 // lab's ota/tools/ota_api.py registers.
 var labProfile = presetProfile{Name: "telco-lab onomondo-uicc", PID: 0x7F, DCS: 0xF6, BufferSize: 140, MaxConcatSMS: 1}
 
 func labApplication(tar string) presetApplication {
 	return presetApplication{
 		Name: "USIM RFM " + tar, TAR: tar,
-		KIcAlgo: "AES", KIcMode: "AES_CBC", KIcKeysetID: 3,
-		KIdAlgo: "AES", KIdMode: "AES_CMAC", KIdKeysetID: 3,
+		KIcAlgo: "AES", KIcMode: "AES_CBC",
+		KIdAlgo: "AES", KIdMode: "AES_CMAC",
 		CertificationMode: "CC", Ciphered: true, CounterMode: "COUNTER_MUST_BE_HIGHER",
 		PORMode: "REPLY_ALWAYS", PORProtocol: "SMS_DELIVER_REPORT", PORCiphered: true, PORCertMode: "CC",
 	}
@@ -650,7 +632,7 @@ var presets = []preset{
 	{
 		ID:          "lab-onomondo",
 		Name:        "Lab software SIM (onomondo-uicc)",
-		Description: "AES keyset 3, CC and ciphering, PoR in the delivery report; USIM RFM TAR b00011",
+		Description: "AES with CC and ciphering, PoR in the delivery report; USIM RFM TAR b00011",
 		Profile:     labProfile,
 		Application: labApplication("b00011"),
 	},

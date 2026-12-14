@@ -190,6 +190,7 @@ func (a *API) SetupRouter() *gin.Engine {
 		v1.GET("/cards/:id/keys", read, a.getCardKeys)
 		v1.GET("/cards/:id/scp81", read, a.getCardSCP81)
 		v1.PUT("/cards/:id/scp81", keys, a.putCardSCP81)
+		v1.POST("/cards/:id/check-keys", keys, a.checkCardKeys)
 		v1.PUT("/card-groups/:id/scp81-endpoint", operate, a.putGroupSCP81Endpoint)
 		v1.DELETE("/card-groups/:id/scp81-endpoint", operate, a.deleteGroupSCP81Endpoint)
 		v1.GET("/scp81", read, a.getSCP81)

@@ -55,6 +55,8 @@ func TestEncryptCardKeys(t *testing.T) {
 			}
 		}
 		must(tx.Exec(`ALTER TABLE cards ADD COLUMN enc_key BYTEA, ADD COLUMN auth_key BYTEA, ADD COLUMN kek BYTEA`).Error)
+		// Applications named their key sets until migration 014.
+		must(tx.Exec(`ALTER TABLE applications ADD COLUMN kic_keyset_id SMALLINT NOT NULL DEFAULT 1, ADD COLUMN kid_keyset_id SMALLINT NOT NULL DEFAULT 1`).Error)
 		var pid, cardA, cardB string
 		must(tx.Raw(`INSERT INTO profiles (name) VALUES ('mig-step') RETURNING id::text`).Scan(&pid).Error)
 		// Applications cipher with key set 2 and sign with key set 3.
@@ -95,9 +97,8 @@ func TestEncryptCardKeys(t *testing.T) {
 		}
 		m, err := ks.LoadMany(ctx, []string{cardA, cardB})
 		must(err)
-		c, d, err := m[cardA].SCP80(2, 3)
-		if err != nil || !bytes.Equal(c, kic) || !bytes.Equal(d, kid) || !bytes.Equal(m[cardA].Keysets[2].KIK, kek) {
-			t.Fatalf("round trip %v", err)
+		if sets := m[cardA].Keysets; !bytes.Equal(sets[2].KIc, kic) || !bytes.Equal(sets[3].KID, kid) || !bytes.Equal(sets[2].KIK, kek) {
+			t.Fatal("round trip")
 		}
 		if len(m[cardB].Keysets) != 0 {
 			t.Fatal("keys for a card without any")

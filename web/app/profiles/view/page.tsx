@@ -232,7 +232,6 @@ function ProfileView({ id }: { id: string }) {
                   <TableRow>
                     <TableHead>Name</TableHead>
                     <TableHead>TAR</TableHead>
-                    <TableHead>Key sets (KIc/KID)</TableHead>
                     <TableHead>Settings</TableHead>
                     <TableHead />
                   </TableRow>
@@ -242,9 +241,6 @@ function ProfileView({ id }: { id: string }) {
                     <TableRow key={a.id}>
                       <TableCell className="font-medium">{a.name}</TableCell>
                       <TableCell className="font-mono text-xs">{a.tar}</TableCell>
-                      <TableCell className="tabular-nums">
-                        {a.kic_keyset_id} / {a.kid_keyset_id}
-                      </TableCell>
                       <TableCell className="text-xs text-muted-foreground">{applicationSummary(a)}</TableCell>
                       <TableCell className="whitespace-nowrap text-right">
                         {can("admin") && (

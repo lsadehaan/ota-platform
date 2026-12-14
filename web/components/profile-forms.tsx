@@ -23,10 +23,8 @@ export const DEFAULT_APPLICATION: ApplicationFields = {
   tar: "",
   kic_algo: "DES",
   kic_mode: "TRIPLE_DES_CBC_2_KEYS",
-  kic_keyset_id: 1,
   kid_algo: "DES",
   kid_mode: "TRIPLE_DES_CBC_2_KEYS",
-  kid_keyset_id: 1,
   certification_mode: "CC",
   ciphered: true,
   counter_mode: "COUNTER_MUST_BE_HIGHER",
@@ -76,10 +74,6 @@ export function applicationProblems(a: ApplicationFields): Record<string, string
   const e: Record<string, string> = {}
   if (!a.name.trim()) e.name = "Give the application a name."
   if (!/^[0-9a-fA-F]{6}$/.test(a.tar.replace(/\s/g, ""))) e.tar = "A TAR is 6 hex digits, e.g. b00010."
-  for (const k of ["kic_keyset_id", "kid_keyset_id"] as const) {
-    const v = Number(a[k])
-    if (!Number.isInteger(v) || v < 1 || v > 15) e[k] = "Enter 1 to 15."
-  }
   if (a.kic_algo === "AES" && a.kic_mode !== "AES_CBC") e.kic_mode = "With AES, KIc mode is AES CBC."
   if (a.kic_algo === "DES" && a.kic_mode === "AES_CBC") e.kic_mode = "AES CBC needs the AES algorithm."
   if (a.kid_algo === "AES" && a.kid_mode !== "AES_CMAC") e.kid_mode = "With AES, KID mode is AES CMAC."
@@ -193,7 +187,7 @@ export function ApplicationFieldsForm({
 
       <fieldset className="space-y-3">
         <legend className="text-sm font-semibold">Encryption (KIc)</legend>
-        <div className="grid gap-4 md:grid-cols-3">
+        <div className="grid gap-4 md:grid-cols-2">
           <Field id={id("kic-algo")} label="Algorithm">
             <EnumSelect
               id={id("kic-algo")}
@@ -205,9 +199,6 @@ export function ApplicationFieldsForm({
           <Field id={id("kic-mode")} label="Mode" error={errors.kic_mode}>
             <EnumSelect id={id("kic-mode")} value={value.kic_mode} options={KIC_MODES} onChange={(v) => set("kic_mode", v)} />
           </Field>
-          <Field id={id("kic-ks")} label="Key set (1–15)" error={errors.kic_keyset_id}>
-            <Input id={id("kic-ks")} inputMode="numeric" value={String(value.kic_keyset_id)} onChange={(e) => set("kic_keyset_id", Number(e.target.value))} />
-          </Field>
         </div>
         <label className="flex items-center gap-2 text-sm">
           <input type="checkbox" className="h-4 w-4" checked={value.ciphered} onChange={(e) => set("ciphered", e.target.checked)} />
@@ -217,7 +208,7 @@ export function ApplicationFieldsForm({
 
       <fieldset className="space-y-3">
         <legend className="text-sm font-semibold">Integrity (KID)</legend>
-        <div className="grid gap-4 md:grid-cols-3">
+        <div className="grid gap-4 md:grid-cols-2">
           <Field id={id("kid-algo")} label="Algorithm">
             <EnumSelect
               id={id("kid-algo")}
@@ -228,9 +219,6 @@ export function ApplicationFieldsForm({
           </Field>
           <Field id={id("kid-mode")} label="Mode" error={errors.kid_mode}>
             <EnumSelect id={id("kid-mode")} value={value.kid_mode} options={KID_MODES} onChange={(v) => set("kid_mode", v)} />
-          </Field>
-          <Field id={id("kid-ks")} label="Key set (1–15)" error={errors.kid_keyset_id}>
-            <Input id={id("kid-ks")} inputMode="numeric" value={String(value.kid_keyset_id)} onChange={(e) => set("kid_keyset_id", Number(e.target.value))} />
           </Field>
         </div>
         <div className="grid gap-4 md:grid-cols-2">
@@ -273,5 +261,5 @@ export function applicationSummary(a: ApplicationFields): string {
 }
 
 export function normalizeApplication(a: ApplicationFields): ApplicationFields {
-  return { ...a, name: a.name.trim(), tar: a.tar.replace(/\s/g, "").toLowerCase(), kic_keyset_id: Number(a.kic_keyset_id), kid_keyset_id: Number(a.kid_keyset_id) }
+  return { ...a, name: a.name.trim(), tar: a.tar.replace(/\s/g, "").toLowerCase() }
 }
