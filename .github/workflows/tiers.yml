@@ -8,7 +8,12 @@
 # GitHub runs the parts that need no lab. The lab parts run on the lab box
 # from a poller (telco-lab docs/ci-lab-runs.md), which posts the commit status
 # lab/<tier>. For a tag, the gate job passes only when the GitHub jobs and
-# that status are green. Anything published from a tag must need the gate.
+# that status are green.
+#
+# A tag builds and tests the release; it publishes nothing: no GitHub
+# release, no image, no package (owner decision, 2026-12-13). Every job has
+# read-only contents and no packages permission; the release build keeps its
+# binaries and images on the runner.
 name: Tiers
 
 on:
@@ -115,6 +120,39 @@ jobs:
           name: fuzz-${{ matrix.target.name }}
           path: ${{ matrix.target.pkg }}/testdata/fuzz
 
+  release-build:
+    name: Release build (not published)
+    needs: tier
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Engine and migration binaries, linux amd64 and arm64
+        run: |
+          for arch in amd64 arm64; do
+            CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -buildvcs=true -o "dist/$arch/" ./cmd/ota-engine ./cmd/db-migrate
+          done
+          ls -l dist/*
+      - name: SCP81 terminator
+        run: sudo apt-get update -q && sudo apt-get install -y -q libssl-dev && make -C cmd/scp81-tlsd scp81-tlsd
+      - name: Web app and widgets
+        working-directory: web
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+          test -f out/index.html && test -f out/ui/widgets.js
+      - name: Docker images (built, not pushed)
+        run: OTA_KEYSTORE_MASTER_KEY=$(openssl rand -hex 32) API_KEY=build-check docker compose -f deployments/docker-compose.engine.yml build
+
   lab:
     name: Lab (lab/${{ needs.tier.outputs.tier }})
     needs: tier
@@ -132,7 +170,7 @@ jobs:
 
   gate:
     name: Tier passed
-    needs: [tier, fast, fuzz-targets, fuzz, lab]
+    needs: [tier, fast, fuzz-targets, fuzz, release-build, lab]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -142,7 +180,8 @@ jobs:
         run: |
           echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
           # Skipped is fine only where the tier does not use the job (fuzzing
-          # in alpha, the lab wait outside tag runs); then nothing upstream failed.
+          # in alpha, the release build in nightly runs and the lab wait outside tag runs);
+          # then nothing upstream failed.
           bad=$(echo "$NEEDS" | jq -r '[to_entries[] | select(.value.result != "success" and .value.result != "skipped") | .key] | join(" ")')
           if [[ -n $bad ]]; then
             echo "::error::failed: $bad"

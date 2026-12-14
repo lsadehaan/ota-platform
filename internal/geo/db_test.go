@@ -27,6 +27,33 @@ func sqlDB(t *testing.T) *sql.DB {
 	return d
 }
 
+// turnOn and turnOff switch the globe as the settings do.
+func turnOn(t *testing.T, db *sql.DB)  { t.Helper(); switchGlobe(t, db, true) }
+func turnOff(t *testing.T, db *sql.DB) { t.Helper(); switchGlobe(t, db, false) }
+
+func switchGlobe(t *testing.T, db *sql.DB, on bool) {
+	t.Helper()
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.Exec("UPDATE engine_settings SET campaign_globe = $1", on); err != nil {
+		t.Fatal(err)
+	}
+	if on {
+		err = TurnOn(context.Background(), tx)
+	} else {
+		err = TurnOff(context.Background(), tx)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func mustExec(t *testing.T, db *sql.DB, q string, args ...any) {
 	t.Helper()
 	if _, err := db.Exec(q, args...); err != nil {
@@ -40,6 +67,8 @@ func TestProjector(t *testing.T) {
 	db := sqlDB(t)
 	ctx := context.Background()
 	svc := NewService(db, zaptest.NewLogger(t))
+	turnOn(t, db)
+	defer turnOff(t, db)
 
 	profile, camp := uuid.NewString(), uuid.NewString()
 	mustExec(t, db, "INSERT INTO profiles (id, name) VALUES ($1, 'Card type X')", profile)
@@ -277,5 +306,79 @@ func TestSimulation(t *testing.T) {
 	_ = db.QueryRow("SELECT count(*) FROM simulation_sims WHERE campaign_id = $1", s.ID).Scan(&left)
 	if left != 0 {
 		t.Fatalf("%d SIM rows left after delete", left)
+	}
+}
+
+// Off, changed card states queue nothing; turning the globe on queues every
+// card of every campaign again, so the projector rebuilds the totals, and the
+// service follows the stored switch.
+func TestSwitch(t *testing.T) {
+	db := sqlDB(t)
+	ctx := context.Background()
+	svc := NewService(db, zaptest.NewLogger(t))
+	queued := func() int {
+		t.Helper()
+		var n int
+		if err := db.QueryRow("SELECT count(*) FROM campaign_geo_queue").Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+
+	profile, camp := uuid.NewString(), uuid.NewString()
+	mustExec(t, db, "INSERT INTO profiles (id, name) VALUES ($1, 'Card type S')", profile)
+	mustExec(t, db, "INSERT INTO campaigns (id, name, status) VALUES ($1, 'switch test', 'running')", camp)
+	for i := range 3 {
+		card := uuid.NewString()
+		mustExec(t, db, "INSERT INTO cards (id, iccid, imsi, msisdn, profile_id) VALUES ($1, $2, $3, $4, $5)",
+			card, fmt.Sprintf("89000000000000009%02d", i), fmt.Sprintf("0010100000009%02d", i), fmt.Sprintf("99900009%02d", i), profile)
+		for seq := 1; seq <= 2; seq++ {
+			mustExec(t, db, `INSERT INTO card_execution_states (card_id, campaign_id, status, transition_seq, updated_at)
+				VALUES ($1, $2, $3, $4, now())`, card, camp, []string{"pending", "completed"}[seq-1], seq)
+		}
+	}
+	if n := queued(); n != 0 {
+		t.Fatalf("globe off: %d cards queued", n)
+	}
+
+	runCtx, stop := context.WithCancel(ctx)
+	defer stop()
+	go svc.Run(runCtx)
+	waitFor := func(want bool) {
+		t.Helper()
+		for deadline := time.Now().Add(10 * time.Second); svc.Enabled() != want; {
+			if time.Now().After(deadline) {
+				t.Fatalf("the service did not follow the switch to %v", want)
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	waitFor(false)
+
+	turnOn(t, db)
+	svc.Changed(true)
+	waitFor(true)
+	// The running projector works the rebuilt queue off.
+	for deadline := time.Now().Add(10 * time.Second); ; {
+		loc, unloc, _, err := svc.store.Totals(ctx, Real, camp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if unloc[Done] == 3 && loc.Total() == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("rebuilt totals: located %v unlocated %v", loc, unloc)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	turnOff(t, db)
+	svc.Changed(false)
+	waitFor(false)
+	mustExec(t, db, `INSERT INTO card_execution_states (card_id, campaign_id, status, transition_seq, updated_at)
+		SELECT card_id, campaign_id, 'pending', 3, now() FROM card_execution_states WHERE campaign_id = $1 LIMIT 1`, camp)
+	if n := queued(); n != 0 {
+		t.Fatalf("globe off again: %d cards queued", n)
 	}
 }

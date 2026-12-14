@@ -2,6 +2,7 @@
 // engine is, HTML escaping, the Authorization property and the summary view
 // (progress ring and outcomes) that the globe and the overview both show.
 
+import { ApiFailure } from "./client"
 import { duration, fmt, FAILURES, O, OUTCOME_COLOR, OUTCOME_LABEL, total, type GlobeSummary, type Outcome } from "./model"
 
 export const esc = (s: unknown) =>
@@ -115,3 +116,26 @@ export function legendHTML(s: GlobeSummary, title = "Colour by outcome"): string
 }
 
 export const SIMULATED_BAND = `<div class="band" role="status"><b>Simulated</b><span>Made-up SIMs and outcomes, kept apart from real campaigns.</span></div>`
+
+/**
+ * The campaign globe is optional (the engine's settings): while it is off the
+ * engine answers its requests with 409 and campaign_globe "off". Returns
+ * whether the caller may turn it on, or null for any other failure.
+ */
+export function globeOff(e: unknown): { canTurnOn: boolean } | null {
+  if (e instanceof ApiFailure && e.status === 409 && e.body?.campaign_globe === "off") return { canTurnOn: e.body.can_turn_on === true }
+  return null
+}
+
+/** The off state: a plain line, and for an admin the way to the settings (`settings-link`, default <base>settings/). */
+export function globeOffHTML(el: Element, canTurnOn: boolean): string {
+  const link = el.getAttribute("settings-link") || new URL("settings/", productBase(el)).href
+  return `<div class="off" role="status"><div>The campaign globe is off.</div>${
+    canTurnOn ? `<a href="${esc(link)}">Turn it on in Settings</a>` : ""
+  }</div>`
+}
+
+export const OFF_CSS = `
+.off { display: flex; flex-direction: column; gap: 6px; align-items: center; color: var(--c-text-2, #93a7c2); }
+.off a { pointer-events: auto; color: var(--c-accent-2, #9bebff); }
+`

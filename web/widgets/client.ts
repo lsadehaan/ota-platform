@@ -4,6 +4,13 @@
 
 import type { CellSIM, CellsResult, GlobeSummary, IssuesResult, Outcome } from "./model"
 
+export interface CampaignWithStats {
+  id: string
+  name: string
+  status: string
+  stats: { total: number; pending: number; queued: number; in_progress: number; completed: number; failed: number; unknown: number; skipped: number }
+}
+
 export interface GlobeSource {
   kind: "campaign" | "simulation"
   id: string
@@ -12,7 +19,8 @@ export interface GlobeSource {
 export class ApiFailure extends Error {
   constructor(
     readonly status: number,
-    message: string
+    message: string,
+    readonly body: any = null
   ) {
     super(message)
   }
@@ -43,7 +51,7 @@ export class GlobeClient {
     } catch {
       // not JSON
     }
-    if (!res.ok) throw new ApiFailure(res.status, json?.error || `Request failed (${res.status}).`)
+    if (!res.ok) throw new ApiFailure(res.status, json?.error || `Request failed (${res.status}).`, json)
     return json as T
   }
 
@@ -75,6 +83,11 @@ export class GlobeClient {
     const recent = await this.get<{ data: C[] }>("campaigns", { page_size: "20" })
     const list = recent.data ?? []
     return list.find((c) => c.status !== "draft" && c.status !== "scheduled") ?? list[0] ?? null
+  }
+
+  /** A campaign with its card counts (GET campaigns/:id), for when the globe is off. */
+  campaign(id: string) {
+    return this.get<{ data: CampaignWithStats }>(`campaigns/${encodeURIComponent(id)}`).then((r) => r.data)
   }
 
   issues(s: GlobeSource) {

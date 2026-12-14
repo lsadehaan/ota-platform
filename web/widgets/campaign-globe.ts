@@ -17,6 +17,8 @@
 //                         shows <idnteq-ota-campaign-overview> beside it
 //   sim-link              link of a SIM in a real campaign, {id} is replaced
 //                         by the card id (no link when absent)
+//   settings-link         link to the engine's settings, shown to admins while
+//                         the globe is off; default <base>settings/
 //   cell-px               smallest cell width in pixels before the next finer
 //                         level is asked for (default 4.5; smaller = more cells)
 // Properties
@@ -29,7 +31,8 @@
 //   globe-summary  detail: GlobeSummary          on every summary
 //   globe-issues   detail: IssuesResult          on every issue search
 //   globe-cell     detail: {token, lat, lon, level, counts}  a cell opened
-//   globe-error    detail: {status, message}
+//   globe-error    detail: {status, message, off}  off: the globe is turned
+//                  off in the engine's settings (the element says so)
 //
 // The look comes only from the shared lab tokens (--c-*, --f-*, --fs-*, ...)
 // set by the host page; the fallbacks are the same values.
@@ -39,7 +42,7 @@ import type { GeoPermissibleObjects } from "d3-geo"
 import land110 from "world-atlas/land-110m.json"
 import { GlobeRenderer, type CellPoint, type View } from "./renderer"
 import { ApiFailure, GlobeClient, type GlobeSource } from "./client"
-import { apiBase, esc, legendHTML, ringHTML, SIMULATED_BAND, SUMMARY_CSS, takeEarlyProperty } from "./common"
+import { apiBase, esc, globeOff, globeOffHTML, legendHTML, OFF_CSS, ringHTML, SIMULATED_BAND, SUMMARY_CSS, takeEarlyProperty } from "./common"
 import {
   ago,
   baselineRates,
@@ -127,7 +130,8 @@ td { padding: 4px 6px; border-bottom: 1px solid var(--c-line, #1a2740); vertical
 .pager { display: flex; gap: 8px; align-items: center; }
 .sims { max-height: 300px; overflow: auto; }
 td.num { white-space: nowrap; }
-${SUMMARY_CSS}`
+${SUMMARY_CSS}
+${OFF_CSS}`
 
 /** The finest level whose cells are still at least minPx wide. */
 function levelFor(radiusPx: number, minPx: number): number {
@@ -190,6 +194,7 @@ export class CampaignGlobe extends HTMLElement {
   private cellPage = 1
   private cellSIMs: { data: CellSIM[]; total: number; total_pages: number } | null = null
   private error: string | null = null
+  private off = false // the engine has the globe turned off
   private drag: { x: number; y: number; lat: number; lon: number; moved: boolean } | null = null
   private resize: ResizeObserver | null = null
   private generation = 0
@@ -350,6 +355,7 @@ export class CampaignGlobe extends HTMLElement {
     this.cell = null
     this.cellSIMs = null
     this.error = null
+    this.off = false
     this.renderer?.setCells([])
     this.renderAll()
     const gen = this.generation
@@ -409,8 +415,15 @@ export class CampaignGlobe extends HTMLElement {
   private fail(e: unknown) {
     const status = e instanceof ApiFailure ? e.status : 0
     const message = e instanceof Error ? e.message : String(e)
-    this.error = message
-    this.dispatchEvent(new CustomEvent("globe-error", { detail: { status, message }, bubbles: true, composed: true }))
+    const off = globeOff(e)
+    if (off) {
+      // keep asking for the summary (cheap), so the globe appears once it is turned on
+      this.off = true
+      this.error = null
+      this.el.msg.hidden = false
+      this.el.msg.innerHTML = globeOffHTML(this, off.canTurnOn)
+    } else this.error = message
+    this.dispatchEvent(new CustomEvent("globe-error", { detail: { status, message, off: !!off }, bubbles: true, composed: true }))
     this.renderTop()
   }
 
@@ -422,6 +435,11 @@ export class CampaignGlobe extends HTMLElement {
       const was = this.summary
       this.summary = s
       this.error = null
+      if (this.off) {
+        this.off = false
+        this.showMessage(null)
+        this.scheduleCells()
+      }
       this.renderTop()
       this.renderStatus()
       this.dispatchEvent(new CustomEvent("globe-summary", { detail: s, bubbles: true, composed: true }))
@@ -433,7 +451,7 @@ export class CampaignGlobe extends HTMLElement {
   }
 
   private async loadIssues(gen: number) {
-    if (!this.client || !this.source) return
+    if (!this.client || !this.source || this.off) return
     try {
       const res = await this.client.issues(this.source)
       if (gen !== this.generation) return
@@ -457,7 +475,7 @@ export class CampaignGlobe extends HTMLElement {
   /** A full answer when the view or level changed, otherwise the changes since the cursor. */
   private async loadCells(full: boolean, gen: number) {
     const r = this.renderer
-    if (!r || !this.client || !this.source || this.el.stage.clientWidth === 0) return
+    if (!r || !this.client || !this.source || this.off || this.el.stage.clientWidth === 0) return
     if (this.loading) {
       // the view changed while an answer was on its way: ask again when it is in
       this.reloadPending ||= full
