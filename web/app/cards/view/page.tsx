@@ -4,7 +4,7 @@ import React, { Suspense, useState } from "react"
 import Link from "next/link"
 import { useRouter, useSearchParams } from "next/navigation"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { Cpu, Trash2 } from "lucide-react"
+import { Cpu, KeyRound, Trash2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
@@ -20,6 +20,21 @@ import { formatDateTime, hexProblem, msisdnProblem, normalizeHex } from "@/lib/f
 import { simViewAPI } from "@/lib/simview"
 import type { Card as SimCard } from "@/lib/types"
 
+const hex2 = (n: number) => n.toString(16).toUpperCase().padStart(2, "0")
+
+const KEY_STATE: Record<NonNullable<SimCard["key_state"]>, { label: string; tone: "warning" | "danger"; help: string }> = {
+  rotation_not_applied: {
+    label: "Rotation not applied",
+    tone: "warning",
+    help: "The card still works with its current keys; the new ones were not loaded.",
+  },
+  needs_attention: {
+    label: "Needs attention",
+    tone: "danger",
+    help: "The card answered neither with its current keys nor with new ones. Its keys were not changed.",
+  },
+}
+
 function EditCard({ card }: { card: SimCard }) {
   const qc = useQueryClient()
   const { can } = useAuth()
@@ -28,6 +43,7 @@ function EditCard({ card }: { card: SimCard }) {
   const [msisdn, setMsisdn] = useState(card.msisdn)
   const [status, setStatus] = useState(card.status)
   const [profileId, setProfileId] = useState(card.profile_id)
+  const [kvn, setKvn] = useState(String(card.kvn))
   const [kic, setKic] = useState("")
   const [kid, setKid] = useState("")
   const [tried, setTried] = useState(false)
@@ -35,6 +51,7 @@ function EditCard({ card }: { card: SimCard }) {
 
   const problems = {
     msisdn: msisdnProblem(msisdn),
+    kvn: /^\d+$/.test(kvn.trim()) && Number(kvn) >= 1 && Number(kvn) <= 15 ? null : "Enter a key set 1 to 15.",
     kic: kic.trim() ? hexProblem(kic, { exactBytes: [8, 16, 24, 32], label: "KIc" }) : null,
     kid: kid.trim() ? hexProblem(kid, { exactBytes: [8, 16, 24, 32], label: "KID" }) : null,
   }
@@ -44,6 +61,7 @@ function EditCard({ card }: { card: SimCard }) {
       if (msisdn !== card.msisdn) body.msisdn = msisdn
       if (status !== card.status) body.status = status
       if (profileId !== card.profile_id) body.profile_id = profileId
+      if (withKeys && Number(kvn) !== card.kvn) body.kvn = Number(kvn)
       if (kic.trim()) body.kic = normalizeHex(kic)
       if (kid.trim()) body.kid = normalizeHex(kid)
       return cardsAPI.update(card.id, body)
@@ -92,7 +110,12 @@ function EditCard({ card }: { card: SimCard }) {
         </div>
       </div>
       {withKeys && (
-      <div className="grid gap-4 md:grid-cols-2">
+      <div className="grid gap-4 md:grid-cols-3">
+        <div className="space-y-1.5">
+          <Label htmlFor="kvn">Key set</Label>
+          <Input id="kvn" inputMode="numeric" className="w-24 font-mono" value={kvn} onChange={(e) => setKvn(e.target.value)} />
+          <FieldError message={tried ? problems.kvn : null} />
+        </div>
         <div className="space-y-1.5">
           <Label htmlFor="kic">New KIc</Label>
           <Input id="kic" autoComplete="off" spellCheck={false} className="font-mono" value={kic} onChange={(e) => setKic(e.target.value)} />
@@ -107,7 +130,7 @@ function EditCard({ card }: { card: SimCard }) {
       )}
       <Help>
         {withKeys
-          ? "Leave the key fields empty to keep the stored keys. Keys are never shown."
+          ? "The card's OTA messages are secured with the keys of its key set. New keys go into that set; leave the key fields empty to keep the stored keys. Keys are never shown."
           : "Keys are changed by a key custodian or admin."}
       </Help>
       <ErrorBox error={save.error} />
@@ -140,6 +163,7 @@ function CardView({ id }: { id: string }) {
     retry: false,
   })
   const del = useMutation({ mutationFn: () => cardsAPI.delete(id), onSuccess: () => router.push("/cards/") })
+  const check = useMutation({ mutationFn: () => cardsAPI.checkKeys(id), onSuccess: (camp) => router.push(`/campaigns/view/?id=${camp.id}`) })
 
   if (card.isLoading) return <Loading />
   if (card.error) return <ErrorBox error={card.error} />
@@ -162,6 +186,16 @@ function CardView({ id }: { id: string }) {
                 </Link>
               </Button>
             )}
+            {can("keys") && (
+              <Button
+                variant="outline"
+                disabled={check.isPending}
+                title="Sends the card a harmless command to see which of its key sets works"
+                onClick={() => check.mutate()}
+              >
+                <KeyRound className="mr-2 h-4 w-4" /> Check card keys
+              </Button>
+            )}
             {can("operate") && (
               <Button
                 variant="outline"
@@ -177,6 +211,7 @@ function CardView({ id }: { id: string }) {
         }
       />
       <ErrorBox error={del.error} />
+      <ErrorBox error={check.error} />
       <Card>
         <CardContent className="pt-6">
           <DefinitionList
@@ -191,6 +226,21 @@ function CardView({ id }: { id: string }) {
                 </Link>,
               ],
               ["Status", c.status],
+              ["OTA key set", <span key="k" className="font-mono">{hex2(c.kvn)}</span>],
+              ...(c.key_state
+                ? [
+                    [
+                      "Keys",
+                      <span key="ks" className="space-y-1">
+                        <StatusPill tone={KEY_STATE[c.key_state].tone}>{KEY_STATE[c.key_state].label}</StatusPill>
+                        <span className="block text-xs text-muted-foreground">
+                          {KEY_STATE[c.key_state].help}
+                          {c.key_state_at ? ` Since ${formatDateTime(c.key_state_at)}.` : ""}
+                        </span>
+                      </span>,
+                    ] as [string, React.ReactNode],
+                  ]
+                : []),
               [
                 "Now",
                 c.busy_campaign_id ? (

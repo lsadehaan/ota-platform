@@ -81,7 +81,7 @@ details, remote_addr}`. Actions: `campaign.create|start|pause|resume|abort|retry
 `created_by` columns (campaigns, CAP files, key imports, users, API keys, simulations)
 hold the actor: the user name, `key:<name>` or `console:<name>`.
 
-## Profiles and applications (keysets and TARs)
+## Profiles and applications (TARs and security)
 
 A **profile** describes a card type: SMS framing and its OTA applications. An
 **application** is one TAR on the card with its security settings (SPI, KIc, KID).
@@ -92,9 +92,9 @@ counter mode "higher" or "one higher".
 
 Profile: `{id, name, pid, dcs, buffer_size, max_concat_sms, created_at, card_count, applications: [Application]}`
 
-Application: `{id, profile_id, name, tar, kic_algo, kic_mode, kic_keyset_id, kid_algo,
-kid_mode, kid_keyset_id, certification_mode, ciphered, counter_mode, por_mode,
-por_protocol, por_ciphered, por_cert_mode}`
+Application: `{id, profile_id, name, tar, kic_algo, kic_mode, kid_algo, kid_mode,
+certification_mode, ciphered, counter_mode, por_mode, por_protocol, por_ciphered,
+por_cert_mode}`. The key set is the card's own (`kvn` of the card), not the application's.
 
 | Field | Values |
 |---|---|
@@ -102,7 +102,6 @@ por_protocol, por_ciphered, por_cert_mode}`
 | `kic_algo`, `kid_algo` | `DES`, `AES` |
 | `kic_mode` | `DES_CBC`, `TRIPLE_DES_CBC_2_KEYS`, `TRIPLE_DES_CBC_3_KEYS`, `AES_CBC` |
 | `kid_mode` | `DES_CBC`, `TRIPLE_DES_CBC_2_KEYS`, `TRIPLE_DES_CBC_3_KEYS`, `AES_CMAC` |
-| `kic_keyset_id`, `kid_keyset_id` | 1–15 |
 | `certification_mode`, `por_cert_mode` | `NO_SECURITY`, `RC`, `CC` |
 | `counter_mode` | `NO_COUNTER`, `COUNTER_NO_REPLAY`, `COUNTER_MUST_BE_HIGHER`, `COUNTER_MUST_BE_ONE_HIGHER` |
 | `por_mode` | `NO_REPLY`, `REPLY_ALWAYS`, `REPLY_ON_ERROR` |
@@ -118,24 +117,33 @@ por_protocol, por_ciphered, por_cert_mode}`
 
 ## Cards
 
-Card: `{id, iccid, imsi, msisdn, profile_id, profile_name, status, created_at, busy_campaign_id}`.
-`busy_campaign_id` is the campaign currently exchanging with the card, or null.
+Card: `{id, iccid, imsi, msisdn, profile_id, profile_name, status, kvn, key_state, key_state_at,
+created_at, busy_campaign_id}`. `busy_campaign_id` is the campaign currently exchanging with the
+card, or null.
+
+`kvn` (1–15) is the card's SCP80 key set: every OTA SMS to the card is ciphered with its KIc
+and signed with its KID. A key rotation moves the card to its new set as soon as the card
+confirms the new keys. `key_state` is null, `rotation_not_applied` (a check found that the
+card still works with its current keys; the new ones were not loaded) or `needs_attention`
+(the card answered neither with its current keys nor with new ones; its keys were not
+changed); `key_state_at` is when it was set.
 Keys are write-only: they go to the key store (see Card keys), which lists them by key
 check value, never by value.
 
 | Method and path | Permission | Notes |
 |---|---|---|
 | `GET /cards?q=&profile_id=&status=` | read | `q` matches ICCID, IMSI or MSISDN |
-| `POST /cards` `{iccid, imsi, msisdn, profile_id, kic?, kid?, kek?, status?}` | operate, or keys with any key | 201; 409 if the ICCID or MSISDN exists; 422 on bad digits/keys. `kic`/`kid` are the card's KIc/KID key values in hex (16, 24 or 32 bytes for AES, 8, 16 or 24 for DES, checked against the algorithms of the profile's applications). ICCID 18–20 digits (a trailing F is allowed), IMSI 6–15 digits (not unique), MSISDN 1–15 digits without +. The keys are stored in every SCP80 key set the profile's applications use (`kic`, `kek` in each `kic_keyset_id`, `kid` in each `kid_keyset_id`; key set 1 if the profile has none) |
+| `POST /cards` `{iccid, imsi, msisdn, profile_id, kvn?, kic?, kid?, kek?, status?}` | operate, or keys with any key | 201; 409 if the ICCID or MSISDN exists; 422 on bad digits/keys. `kic`/`kid` are the card's KIc/KID key values in hex (16, 24 or 32 bytes for AES, 8, 16 or 24 for DES, checked against the algorithms of the profile's applications). ICCID 18–20 digits (a trailing F is allowed), IMSI 6–15 digits (not unique), MSISDN 1–15 digits without +. `kvn` is the card's key set (default 1); the keys are stored there at key identifiers 1, 2, 3 |
 | `GET /cards/:id` | read | |
-| `PUT /cards/:id` (same fields, all optional) | operate, or keys with any key | a given key replaces that key in the profile's key sets; `kek: ""` removes the KIK |
+| `PUT /cards/:id` (same fields, all optional) | operate, or keys with any key or a new `kvn` | a given key replaces that key in the card's key set; `kek: ""` removes the KIK. A new `kvn` moves the card to that key set, which must then hold an active KIc and KID (422 otherwise) |
+| `POST /cards/:id/check-keys` | keys | 201 with a started `key_check` campaign (never waits for an approval): the engine sends the card SELECT MF secured with its pending key set, if it has one, then with its own set, and records which works (see Key rotation). 422 when the card's profile has no ciphered application with `por_mode` `REPLY_ALWAYS` |
 | `DELETE /cards/:id` | operate | 409 while a campaign exchanges with the card or a running, paused or scheduled campaign targets it |
 | `GET /cards/:id/counters` | read | `{data: [{application_id, application_name, tar, counter_mode, counter, counter_hex, last_por, out_of_step}], time_floor, busy}`, one entry per application of the card's profile. `counter` is the last value the engine used (the next command uses a higher one); `last_por` `{counter, status_code, status_text, at}` is the card's last answer on that TAR, and `out_of_step` is true when it refused the counter (PoR status 02 counter low, 03 counter high, 04 counter blocked). `time_floor`: `ENGINE_COUNTER_FLOOR=unix_time`, new counters are at least the unix time. `busy`: the name of a running or paused campaign the card is in |
 | `PUT /cards/:id/counters/:appId` | operate | `{counter: <number> \| "<10 hex digits>"}`, 0 to 2^40−1: the last counter the card has seen for the application; the next command uses one more. 409 while the card is in a running or paused campaign. Answers like the GET. Audited with the old and new value |
 | `GET /cards/:id/messages` | read | paginated Message list for this card, newest first |
 | `GET /cards/:id/keys` | read | `[{kvn, kid, type, usage, algorithm, length, kcv, kcv_method, kcv_source, status, import_batch_id, source_file, source_line, updated_at}]`, no values |
-| `POST /cards/import` (multipart `file`, CSV `iccid,imsi,msisdn,profile_name,kic,kid`, optional `kek`) | operate | `{data: {created, skipped, errors, details: [string]}}`; `skipped` = ICCID or MSISDN already exists. The keys of the created cards are stored as key import batches with source `cards-import` |
-| `GET /cards/export` | read | CSV without keys |
+| `POST /cards/import` (multipart `file`, CSV `iccid,imsi,msisdn,profile_name,kic,kid`, optional `kek` and `kvn`) | operate | `{data: {created, skipped, errors, details: [string]}}`; `skipped` = ICCID or MSISDN already exists. The keys of the created cards are stored in their key set (`kvn`, default 1) as key import batches with source `cards-import` |
+| `GET /cards/export` | read | CSV without keys (`iccid,imsi,msisdn,profile_name,kvn,status,created_at`) |
 
 Card groups: `GET/POST /card-groups` (`{id, name, description, rule, created_at, member_count}`, 409 on a
 duplicate name), `GET /card-groups/:id` (the same plus `members: [Card]`, at most 1000), `PUT/DELETE /card-groups/:id`,
@@ -291,7 +299,7 @@ script_hex, expect_response}]}`
   `completed` (every card done, none failed), `completed_with_errors`, `failed` (all
   failed), `aborted`.
 - `campaign_type`: `rfm` (from a template), `script` (raw commands), `scp81` (an SCP81
-  template) or `key_rotation` (see [Key rotation](#key-rotation)).
+  template), `key_rotation` or `key_check` (see [Key rotation](#key-rotation)).
 - `send_window`: `{start, end, time_zone, days?}` or null (any time). The campaign sends
   only from `start` to `end` (HH:MM, an end before the start runs over midnight) in
   `time_zone` (IANA, e.g. `Europe/Lisbon`), on `days` (1 Monday to 7 Sunday; none: every
@@ -533,24 +541,38 @@ etc., `GET /caps` etc. (CAP upload and inspection), `GET /debug/...` (admin): en
 changes the SCP80 key set of its cards with PUT KEY (GlobalPlatform 11.8.2):
 
 ```json
-{"name": "Key set 04", "application_id": "<application>", "from_kvn": 3, "to_kvn": 4,
+{"name": "Key set 04", "application_id": "<application>", "to_kvn": 4,
  "new_keys": "generated", "card_ids": ["..."], "card_group_id": "...", "profile_ids": ["..."],
  "max_attempts": 1, "throttle_sms_per_sec": 10, "scheduled_at": null, "send_window": null, "start": false}
 ```
 
-- The application must cipher its commands, answer with `por_mode` `REPLY_ALWAYS`, and use
-  key set `from_kvn` now. Every card needs an active KIc, KID and KIK at key identifiers
-  1, 2, 3 of `from_kvn`, and no active keys at `to_kvn` (422 naming the card otherwise).
+- The application must cipher its commands and answer with `por_mode` `REPLY_ALWAYS`.
+  `to_kvn` is the new key set, 1–15. Every card needs an active KIc, KID and KIK at key
+  identifiers 1, 2, 3 of its own key set (`kvn`), another key set than `to_kvn`, and no
+  active keys at `to_kvn` (422 naming the card otherwise).
 - `new_keys`: `generated` (default; the engine makes random keys of the same algorithm and
   length as the current ones and stores them pending at `to_kvn`; refused when the card
   already has pending keys there) or `imported` (a key import stored them as pending).
-- Per card the engine builds `80 D8 <from_kvn> 81 <to_kvn> <KIc> <KID> <KIK>` with each key
-  ciphered under the card's KIK of the key set that secures the command (3DES-ECB for a
-  DES KIK, AES-CBC for an AES KIK) and its check value. The card's answer must carry
-  `to_kvn` and the three check values; then the new keys become active and `from_kvn` is
-  retired. Another answer fails the card and changes no key.
-- After every card has confirmed, change the application's `kic_keyset_id` and
-  `kid_keyset_id` to `to_kvn`.
+- Per card the engine builds `80 D8 <kvn> 81 <to_kvn> <KIc> <KID> <KIK>` with each key
+  ciphered under the KIK of the card's key set, which also secures the command (3DES-ECB
+  for a DES KIK, AES-CBC for an AES KIK), and its check value. When the card's answer
+  carries `to_kvn` and the three check values, the new keys become active at once, the old
+  set is retired and the card's `kvn` becomes `to_kvn`. An answer that refuses the command
+  fails the card and changes no key.
+- When the outcome is unknown (no answer, or an answer that does not confirm the keys) the
+  engine checks before it changes anything: it sends the card SELECT MF secured with the new
+  keys. If the card answers with PoR status 00 (whatever the status word), the new keys
+  become active as above. Otherwise it sends the same with the card's current keys: if
+  that works the card keeps them and its `key_state` becomes `rotation_not_applied` (the
+  card ends failed; the pending keys stay for another rotation with `new_keys`
+  `imported`). If neither works, `key_state` becomes `needs_attention` and nothing else
+  changes. The engine writes every activation and key state to the audit log
+  (`card.keys_activated`, `card.keys_not_applied`, `card.keys_need_attention`), without
+  key values.
+- `POST /cards/:id/check-keys` runs the same check on its own as a `key_check` campaign.
+  With the new keys working it activates them; with only the current ones working it
+  keeps them (`rotation_not_applied` if the card has pending keys, else the key state is
+  cleared).
 
 WebSocket `/ws?token=`: `{"type": "card_status", "campaign_id", "card_id", "data": {"status", ...}}`
 `{"type": "campaign_status", "campaign_id", "data": {"status"}}` (start, pause, resume, abort, retry)

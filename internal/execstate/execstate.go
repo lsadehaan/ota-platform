@@ -34,7 +34,8 @@ func IsFinalStatus(status string) bool {
 }
 
 // CampaignCommandCache holds a single command within a campaign, including
-// the security profile fields from the associated Application.
+// the security profile fields from the associated Application. The key set
+// is the card's own (cards.kvn).
 type CampaignCommandCache struct {
 	Sequence       int    `json:"sequence"`
 	ApplicationID  string `json:"application_id"`
@@ -43,10 +44,8 @@ type CampaignCommandCache struct {
 	TAR            []byte `json:"tar"`
 	KIcAlgo        string `json:"kic_algo"`
 	KIcMode        string `json:"kic_mode"`
-	KIcKeysetID    int    `json:"kic_keyset_id"`
 	KIdAlgo        string `json:"kid_algo"`
 	KIdMode        string `json:"kid_mode"`
-	KIdKeysetID    int    `json:"kid_keyset_id"`
 	CertMode       string `json:"cert_mode"`
 	Ciphered       bool   `json:"ciphered"`
 	CounterMode    string `json:"counter_mode"`
@@ -54,7 +53,17 @@ type CampaignCommandCache struct {
 	PORProtocol    string `json:"por_protocol"`
 	PORCiphered    bool   `json:"por_ciphered"`
 	PORCertMode    string `json:"por_cert_mode"`
+	// Check: a step the engine adds to key_rotation and key_check campaigns
+	// that sends a harmless command to learn which key set the card has:
+	// CheckNew with its pending set, CheckCurrent with its own set.
+	Check string `json:"check,omitempty"`
 }
+
+// Key check steps (CampaignCommandCache.Check).
+const (
+	CheckNew     = "new"
+	CheckCurrent = "current"
+)
 
 // CampaignParams holds the campaign-level parameters needed during card processing.
 type CampaignParams struct {
@@ -64,10 +73,9 @@ type CampaignParams struct {
 	// CampaignType is the campaign's type; "scp81" campaigns send a trigger
 	// built per card by the SCP81 hook.
 	CampaignType string `json:"campaign_type,omitempty"`
-	// FromKVN and ToKVN: the key sets of a "key_rotation" campaign, whose
-	// PUT KEY is built per card.
-	FromKVN int `json:"from_kvn,omitempty"`
-	ToKVN   int `json:"to_kvn,omitempty"`
+	// ToKVN: the new key set of a "key_rotation" campaign, whose PUT KEY is
+	// built per card.
+	ToKVN int `json:"to_kvn,omitempty"`
 }
 
 // SMPPMapping stores the correlation between an SMPP message ID and the

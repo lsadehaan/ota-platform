@@ -1,13 +1,20 @@
 // Package keyrotation changes the SCP80 key set of cards over SMS: a
 // key_rotation campaign sends each card a PUT KEY (GlobalPlatform 11.8) that
-// replaces key set FromKVN with the card's pending key set ToKVN (KIc, KID,
-// KIK at key identifiers 1, 2, 3). The key values are ciphered with the KIK
-// of the key set that secures the command. When the card's answer carries
-// the new key version and the check value of every key, the pending set
-// becomes active and the old one retired.
+// replaces the card's own key set (cards.kvn) with its pending key set ToKVN
+// (KIc, KID, KIK at key identifiers 1, 2, 3). The key values are ciphered
+// with the KIK of the card's current set, which also secures the command.
+// When the card's answer carries the new key version and the check value of
+// every key, the pending set becomes active, the old one retired and the card
+// uses the new set from then on.
 //
-// Key values are only read here to build the command and to compute check
-// values; they are never logged or returned.
+// When the outcome is unknown (no answer, or one that does not confirm the
+// keys) nothing changes until a check: the engine sends the card a harmless
+// command secured with the new set, then, if that fails, with the current
+// one. Activate, KeepCurrent and NeedsAttention record what the check found;
+// a key_check campaign runs the same check on its own.
+//
+// Key values are only read here to build commands and to compute check
+// values; they are never logged or returned outside the engine.
 package keyrotation
 
 import (
@@ -28,15 +35,28 @@ import (
 // CampaignType is the campaign type and template ID of a key rotation.
 const CampaignType = "key_rotation"
 
+// CheckType is the campaign type and template ID of a key check.
+const CheckType = "key_check"
+
+// MaxKVN is the highest SCP80 key set: the KIc and KID bytes of a secured
+// packet name the set in 4 bits (TS 102 225 5.1.2).
+const MaxKVN = 15
+
+// Key states of a card (cards.key_state).
+const (
+	StateNotApplied     = "rotation_not_applied"
+	StateNeedsAttention = "needs_attention"
+)
+
 // Where the new keys come from.
 const (
 	KeysGenerated = "generated" // made by the engine when the campaign was created
 	KeysImported  = "imported"  // imported as a pending key set (key imports)
 )
 
-// Params are a key rotation's template parameters.
+// Params are a key rotation's template parameters. Each card's current set
+// is its own (cards.kvn).
 type Params struct {
-	FromKVN int    `json:"from_kvn"`
 	ToKVN   int    `json:"to_kvn"`
 	NewKeys string `json:"new_keys"`
 }
@@ -52,11 +72,8 @@ func ParseParams(raw json.RawMessage) (Params, error) {
 
 // Check validates the parameters.
 func (p Params) Check() error {
-	if p.FromKVN < 1 || p.FromKVN > 0x7F || p.ToKVN < 1 || p.ToKVN > 0x7F {
-		return fmt.Errorf("from_kvn and to_kvn are key versions 1–127")
-	}
-	if p.FromKVN == p.ToKVN {
-		return fmt.Errorf("to_kvn must differ from from_kvn: the new keys are loaded as a new key version")
+	if p.ToKVN < 1 || p.ToKVN > MaxKVN {
+		return fmt.Errorf("to_kvn is the new key set, 1–%d", MaxKVN)
 	}
 	if p.NewKeys != KeysGenerated && p.NewKeys != KeysImported {
 		return fmt.Errorf("new_keys must be generated or imported")
@@ -70,7 +87,7 @@ func (p Params) Summary() string {
 	if p.NewKeys == KeysImported {
 		how = "imported keys"
 	}
-	return fmt.Sprintf("PUT KEY: key set %02X → %02X (%s)", p.FromKVN, p.ToKVN, how)
+	return fmt.Sprintf("PUT KEY: new key set %02X (%s)", p.ToKVN, how)
 }
 
 // setTypes are the key types of an SCP80 key set, by key identifier 1, 2, 3.
@@ -132,10 +149,11 @@ func (r *Rotator) pendingSet(ctx context.Context, tx *gorm.DB, cardID uuid.UUID,
 	return keys, nil
 }
 
-// PutKey builds the card's PUT KEY: pending key set p.ToKVN replacing
-// p.FromKVN, the values ciphered with the KIK of key set secureKVN (the set
+// PutKey builds the card's PUT KEY: pending key set toKVN replacing the
+// card's set fromKVN, the values ciphered with the KIK of fromKVN (the set
 // the command is secured with).
-func (r *Rotator) PutKey(ctx context.Context, cardID string, fromKVN, toKVN, secureKVN byte) ([]byte, error) {
+func (r *Rotator) PutKey(ctx context.Context, cardID string, fromKVN, toKVN byte) ([]byte, error) {
+	secureKVN := fromKVN
 	id, err := uuid.Parse(cardID)
 	if err != nil {
 		return nil, err
@@ -176,16 +194,17 @@ func (r *Rotator) PutKey(ctx context.Context, cardID string, fromKVN, toKVN, sec
 
 // Confirm checks the card's answer to PUT KEY (response data: the new key
 // version and the check value of every key, GPCS 11.8.3) against the pending
-// set and, when they match, makes it the card's active set and retires
-// fromKVN. problem says why the answer does not confirm the keys; err is a
-// failure of the engine (nothing was changed).
-func (r *Rotator) Confirm(ctx context.Context, cardID string, fromKVN, toKVN byte, responseData []byte) (problem string, err error) {
+// set and, when they match, activates it (see Activate). problem says why the
+// answer does not confirm the keys; err is a failure of the engine (nothing
+// was changed).
+func (r *Rotator) Confirm(ctx context.Context, cardID string, toKVN byte, responseData []byte) (problem string, err error) {
 	id, err := uuid.Parse(cardID)
 	if err != nil {
 		return "", err
 	}
 	err = r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Exec(`SELECT 1 FROM card_keys WHERE card_id = ? AND kvn IN (?, ?) FOR UPDATE`, id, int(fromKVN), int(toKVN)).Error; err != nil {
+		from, err := lockCard(tx, id)
+		if err != nil {
 			return err
 		}
 		keys, err := r.pendingSet(ctx, tx, id, toKVN)
@@ -207,18 +226,145 @@ func (r *Rotator) Confirm(ctx context.Context, cardID string, fromKVN, toKVN byt
 				hexOrNothing(responseData), toKVN)
 			return nil
 		}
-		res := tx.Exec(`UPDATE card_keys SET status = 'active', updated_at = now()
-			WHERE card_id = ? AND kvn = ? AND status = 'pending' AND kid IN (1, 2, 3)`, id, int(toKVN))
-		if res.Error != nil {
-			return res.Error
-		}
-		if res.RowsAffected != 3 {
-			return fmt.Errorf("activating key set %02X changed %d keys, not 3", toKVN, res.RowsAffected)
-		}
-		return tx.Exec(`UPDATE card_keys SET status = 'retired', updated_at = now() WHERE card_id = ? AND kvn = ? AND status = 'active'`,
-			id, int(fromKVN)).Error
+		return activate(tx, id, from, toKVN, fmt.Sprintf("the card confirmed its new key set %02X", toKVN))
 	})
 	return problem, err
+}
+
+// lockCard locks the card's row and returns its key set.
+func lockCard(tx *gorm.DB, id uuid.UUID) (byte, error) {
+	var kvn []int
+	if err := tx.Raw(`SELECT kvn FROM cards WHERE id = ? FOR UPDATE`, id).Scan(&kvn).Error; err != nil {
+		return 0, err
+	}
+	if len(kvn) == 0 {
+		return 0, fmt.Errorf("no card %s", id)
+	}
+	return byte(kvn[0]), nil
+}
+
+// activate makes the pending set toKVN the card's active set and its key set,
+// retires the set it used (from) and clears its key state.
+func activate(tx *gorm.DB, id uuid.UUID, from, toKVN byte, why string) error {
+	res := tx.Exec(`UPDATE card_keys SET status = 'active', updated_at = now()
+		WHERE card_id = ? AND kvn = ? AND status = 'pending' AND kid IN (1, 2, 3)`, id, int(toKVN))
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected != 3 {
+		return fmt.Errorf("activating key set %02X changed %d keys, not 3", toKVN, res.RowsAffected)
+	}
+	if from != toKVN {
+		if err := tx.Exec(`UPDATE card_keys SET status = 'retired', updated_at = now()
+			WHERE card_id = ? AND kvn = ? AND status = 'active' AND key_type IN ('scp80_kic', 'scp80_kid', 'scp80_kik')`,
+			id, int(from)).Error; err != nil {
+			return err
+		}
+	}
+	if err := tx.Exec(`UPDATE cards SET kvn = ?, key_state = NULL, key_state_at = NULL WHERE id = ?`, int(toKVN), id).Error; err != nil {
+		return err
+	}
+	return audit(tx, "card.keys_activated", id, fmt.Sprintf("Key set %02X → %02X: %s", from, toKVN, why))
+}
+
+// audit records a change of the card's keys by the engine (audit_events).
+func audit(tx *gorm.DB, action string, id uuid.UUID, summary string) error {
+	return tx.Exec(`INSERT INTO audit_events (actor_kind, actor_name, action, object_type, object_id, outcome, summary)
+		VALUES ('engine', 'engine', ?, 'card', ?, 'ok', ?)`, action, id.String(), summary).Error
+}
+
+// PendingKVN returns the card's key set kvn (with kvn 0 its lowest one) if it
+// is pending as a complete SCP80 set: the new keys of a rotation not
+// confirmed yet. ok is false when the card has none.
+func (r *Rotator) PendingKVN(ctx context.Context, cardID string, kvn byte) (pending byte, ok bool, err error) {
+	id, err := uuid.Parse(cardID)
+	if err != nil {
+		return 0, false, err
+	}
+	var sets []int
+	if err := r.db.WithContext(ctx).Raw(`SELECT kvn FROM card_keys
+		WHERE card_id = ? AND status = 'pending' AND kvn BETWEEN 1 AND ? AND (? = 0 OR kvn = ?)
+		  AND kid IN (1, 2, 3) AND key_type IN ('scp80_kic', 'scp80_kid', 'scp80_kik')
+		GROUP BY kvn HAVING count(*) = 3 ORDER BY kvn LIMIT 1`, id, MaxKVN, int(kvn), int(kvn)).Scan(&sets).Error; err != nil {
+		return 0, false, err
+	}
+	if len(sets) == 0 {
+		return 0, false, nil
+	}
+	return byte(sets[0]), true, nil
+}
+
+// ProbeKeys returns the KIc and KID of the card's pending key set kvn, to
+// secure a check with the new keys. The caller zeroizes them.
+func (r *Rotator) ProbeKeys(ctx context.Context, cardID string, kvn byte) (kic, kid []byte, err error) {
+	id, err := uuid.Parse(cardID)
+	if err != nil {
+		return nil, nil, err
+	}
+	keys, err := r.pendingSet(ctx, r.db, id, kvn)
+	if err != nil {
+		return nil, nil, err
+	}
+	clear(keys[2].Value) // the KIK is not needed
+	return keys[0].Value, keys[1].Value, nil
+}
+
+// Activate makes the card's pending set kvn its key set after a check with
+// those keys worked.
+func (r *Rotator) Activate(ctx context.Context, cardID string, kvn byte, why string) error {
+	id, err := uuid.Parse(cardID)
+	if err != nil {
+		return err
+	}
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		from, err := lockCard(tx, id)
+		if err != nil {
+			return err
+		}
+		if from == kvn {
+			return nil // already active
+		}
+		return activate(tx, id, from, kvn, why)
+	})
+}
+
+// KeepCurrent records that a check with the card's current keys worked. With
+// a pending set the card did not take the new keys: its key state becomes
+// rotation_not_applied (the pending keys stay for another rotation with
+// new_keys imported). Without one the key state is cleared.
+func (r *Rotator) KeepCurrent(ctx context.Context, cardID string, pending bool, why string) error {
+	id, err := uuid.Parse(cardID)
+	if err != nil {
+		return err
+	}
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if !pending {
+			res := tx.Exec(`UPDATE cards SET key_state = NULL, key_state_at = NULL WHERE id = ? AND key_state IS NOT NULL`, id)
+			if res.Error != nil || res.RowsAffected == 0 {
+				return res.Error
+			}
+			return audit(tx, "card.keys_checked", id, "The card's current keys work: "+why)
+		}
+		if err := tx.Exec(`UPDATE cards SET key_state = ?, key_state_at = now() WHERE id = ?`, StateNotApplied, id).Error; err != nil {
+			return err
+		}
+		return audit(tx, "card.keys_not_applied", id, "Rotation not applied: "+why)
+	})
+}
+
+// NeedsAttention records that the card answered neither with its current
+// keys nor with new ones. Its keys stay as they are.
+func (r *Rotator) NeedsAttention(ctx context.Context, cardID, why string) error {
+	id, err := uuid.Parse(cardID)
+	if err != nil {
+		return err
+	}
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec(`UPDATE cards SET key_state = ?, key_state_at = now() WHERE id = ?`, StateNeedsAttention, id).Error; err != nil {
+			return err
+		}
+		return audit(tx, "card.keys_need_attention", id, "Needs attention: "+why)
+	})
 }
 
 func hexOrNothing(b []byte) string {
@@ -229,8 +375,8 @@ func hexOrNothing(b []byte) string {
 }
 
 // Prepare readies the target cards of a key rotation campaign inside tx:
-// every card needs an active SCP80 key set p.FromKVN with its KIK and no
-// active keys at p.ToKVN. With generated keys the engine makes a new pending
+// every card needs an active SCP80 key set at its own KVN with its KIK, and
+// no active keys at p.ToKVN. With generated keys the engine makes a new pending
 // set p.ToKVN for each card (same algorithms and lengths as the old set);
 // with imported keys each card must already have one. Retired keys at
 // p.ToKVN are replaced. It returns the number
@@ -239,13 +385,17 @@ func (r *Rotator) Prepare(ctx context.Context, tx *gorm.DB, campaignID uuid.UUID
 	type cardRow struct {
 		ID    uuid.UUID `gorm:"column:id"`
 		ICCID string    `gorm:"column:iccid"`
+		KVN   int       `gorm:"column:kvn"`
 	}
 	var cards []cardRow
-	if err := tx.WithContext(ctx).Raw(`SELECT c.id, c.iccid FROM campaign_targets t JOIN cards c ON c.id = t.card_id
+	if err := tx.WithContext(ctx).Raw(`SELECT c.id, c.iccid, c.kvn FROM campaign_targets t JOIN cards c ON c.id = t.card_id
 		WHERE t.campaign_id = ? ORDER BY c.iccid`, campaignID).Scan(&cards).Error; err != nil {
 		return 0, err
 	}
 	for _, c := range cards {
+		if c.KVN == p.ToKVN {
+			return 0, &CardError{ICCID: c.ICCID, Problem: fmt.Sprintf("already uses key set %02X", p.ToKVN)}
+		}
 		infos, err := r.keys.Infos(ctx, tx, c.ID)
 		if err != nil {
 			return 0, err
@@ -260,13 +410,13 @@ func (r *Rotator) Prepare(ctx context.Context, tx *gorm.DB, campaignID uuid.UUID
 			if k.KVN == p.ToKVN && k.Status == keystore.StatusPending && p.NewKeys == KeysGenerated {
 				return 0, &CardError{ICCID: c.ICCID, Problem: fmt.Sprintf("has pending keys in key set %02X already (use them with new_keys imported)", p.ToKVN)}
 			}
-			if k.KVN == p.FromKVN && k.Status == keystore.StatusActive {
+			if k.KVN == c.KVN && k.Status == keystore.StatusActive {
 				old[k.KID] = k
 			}
 		}
 		for i, typ := range setTypes {
 			if k, ok := old[i+1]; !ok || k.Type != typ {
-				return 0, &CardError{ICCID: c.ICCID, Problem: fmt.Sprintf("has no active %s at key identifier %d of key set %02X", typ, i+1, p.FromKVN)}
+				return 0, &CardError{ICCID: c.ICCID, Problem: fmt.Sprintf("has no active %s at key identifier %d of its key set %02X", typ, i+1, c.KVN)}
 			}
 		}
 		if p.NewKeys == KeysImported {

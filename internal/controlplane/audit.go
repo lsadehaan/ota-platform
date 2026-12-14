@@ -46,6 +46,7 @@ var auditActions = map[string]auditAction{
 	"PUT /api/v1/cards/:id":                         {"card.update", "card"},
 	"DELETE /api/v1/cards/:id":                      {"card.delete", "card"},
 	"PUT /api/v1/cards/:id/scp81":                   {"card.scp81_keys", "card"},
+	"POST /api/v1/cards/:id/check-keys":             {"card.check_keys", "card"},
 	"PUT /api/v1/cards/:id/counters/:appId":         {"card.counter_resync", "card"},
 	"PUT /api/v1/card-groups/:id/scp81-endpoint":    {"card_group.scp81_endpoint", "card_group"},
 	"DELETE /api/v1/card-groups/:id/scp81-endpoint": {"card_group.scp81_endpoint_delete", "card_group"},

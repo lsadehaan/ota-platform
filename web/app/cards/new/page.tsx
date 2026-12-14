@@ -119,6 +119,7 @@ function RegisterCard() {
   const [kic, setKic] = useState("")
   const [kid, setKid] = useState("")
   const [kek, setKek] = useState("")
+  const [kvn, setKvn] = useState("1")
   const [tried, setTried] = useState(false)
 
   const profiles = useQuery({ queryKey: ["profiles", "all"], queryFn: () => profilesAPI.list() })
@@ -144,6 +145,7 @@ function RegisterCard() {
       kic: hexProblem(kic, { exactBytes: kicLens, label: "KIc" }),
       kid: hexProblem(kid, { exactBytes: kidLens, label: "KID" }),
       kek: kek.trim() ? hexProblem(kek, { exactBytes: [16, 24, 32], label: "KEK" }) : null,
+      kvn: /^\d+$/.test(kvn.trim()) && Number(kvn) >= 1 && Number(kvn) <= 15 ? null : "Enter a key set 1 to 15.",
     },
   }
   const stepOk = (n: number) => Object.values(problems[n] ?? {}).every((v) => !v)
@@ -156,7 +158,7 @@ function RegisterCard() {
         imsi: digits(imsi),
         msisdn: digits(msisdn),
         profile_id: profileId,
-        ...(withKeys ? { kic: normalizeHex(kic), kid: normalizeHex(kid) } : {}),
+        ...(withKeys ? { kvn: Number(kvn), kic: normalizeHex(kic), kid: normalizeHex(kid) } : {}),
         ...(withKeys && kek.trim() ? { kek: normalizeHex(kek) } : {}),
       }),
     onSuccess: (c) => router.push(`/cards/view/?id=${c.id}`),
@@ -280,6 +282,12 @@ function RegisterCard() {
           </CardHeader>
           <CardContent className="space-y-4">
             <div className="space-y-1.5">
+              <Label htmlFor="kvn">Key set</Label>
+              <Input id="kvn" inputMode="numeric" className="w-24 font-mono" value={kvn} onChange={(e) => setKvn(e.target.value)} aria-describedby="kvn-help" aria-invalid={show(3, "kvn") ? true : undefined} />
+              <Help id="kvn-help">The key set (KVN 1 to 15) the card holds these keys in. Every OTA message to the card uses it.</Help>
+              <FieldError message={show(3, "kvn")} />
+            </div>
+            <div className="space-y-1.5">
               <Label htmlFor="kic">KIc</Label>
               <Input id="kic" autoComplete="off" spellCheck={false} className="font-mono" value={kic} onChange={(e) => setKic(e.target.value)} aria-describedby="kic-help" aria-invalid={show(3, "kic") ? true : undefined} />
               <Help id="kic-help">
@@ -321,6 +329,7 @@ function RegisterCard() {
                 ["MSISDN", <span key="s" className="font-mono">{digits(msisdn)}</span>],
                 ["Profile", profile?.name ?? "—"],
                 ["Applications", profile?.applications.map((a) => `${a.name} (TAR ${a.tar})`).join(", ") || "—"],
+                ["Key set", withKeys ? kvn : "1"],
                 ["KIc", withKeys ? `${normalizeHex(kic).length / 2} bytes` : "loaded later"],
                 ["KID", withKeys ? `${normalizeHex(kid).length / 2} bytes` : "loaded later"],
                 ["KEK", withKeys && kek.trim() ? `${normalizeHex(kek).length / 2} bytes` : "none"],

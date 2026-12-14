@@ -71,7 +71,8 @@ function ImportCards() {
         <CardHeader>
           <CardTitle>CSV file</CardTitle>
           <CardDescription>
-            A header line with the columns <code className="font-mono">{COLUMNS.join(",")}</code>. The profile is named, not its id. Keys are hex.
+            A header line with the columns <code className="font-mono">{COLUMNS.join(",")}</code>. The profile is named, not its id. Keys are hex. Optional columns: <code className="font-mono">kek</code> and{" "}
+            <code className="font-mono">kvn</code> (the card&apos;s key set, 1 to 15; 1 when left out).
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">

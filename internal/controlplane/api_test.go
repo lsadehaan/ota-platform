@@ -131,7 +131,7 @@ func TestProfileValidation(t *testing.T) {
 	}
 	for field, value := range map[string]any{
 		"tar": "b0001", "kic_algo": "RSA", "kic_mode": "AES_CMAC", "kid_mode": "AES_CBC",
-		"kic_keyset_id": 16, "counter_mode": "COUNTER_REPLAY_OR_CHECK", "por_protocol": "USSD", "por_cert_mode": "DS",
+		"counter_mode": "COUNTER_REPLAY_OR_CHECK", "por_protocol": "USSD", "por_cert_mode": "DS",
 	} {
 		a := labApplication("b00012")
 		a[field] = value
@@ -169,8 +169,8 @@ func TestProfileValidation(t *testing.T) {
 		t.Fatalf("plain application: %v", a3)
 	}
 	e.must(200, "DELETE", "/api/v1/profiles/"+pid+"/applications/"+a3["id"].(string), nil)
-	upd := e.must(200, "PUT", "/api/v1/profiles/"+pid+"/applications/"+a2["id"].(string), map[string]any{"kic_keyset_id": 2}).data()
-	if upd["kic_keyset_id"].(float64) != 2 || upd["tar"] != "b00012" {
+	upd := e.must(200, "PUT", "/api/v1/profiles/"+pid+"/applications/"+a2["id"].(string), map[string]any{"name": "second"}).data()
+	if upd["name"] != "second" || upd["tar"] != "b00012" || upd["kic_keyset_id"] != nil {
 		t.Fatalf("update application: %v", upd)
 	}
 	dup := base()
@@ -192,7 +192,7 @@ func TestProfileValidation(t *testing.T) {
 	lab := presets[0].(map[string]any)
 	prof, papp := lab["profile"].(map[string]any), lab["application"].(map[string]any)
 	if lab["id"] != "lab-onomondo" || prof["pid"].(float64) != 127 || prof["dcs"].(float64) != 246 ||
-		papp["tar"] != "b00011" || papp["kic_keyset_id"].(float64) != 3 || len(presets) != 2 ||
+		papp["tar"] != "b00011" || papp["kic_keyset_id"] != nil || len(presets) != 2 ||
 		presets[1].(map[string]any)["application"].(map[string]any)["tar"] != "b00012" {
 		t.Fatalf("presets: %v", presets)
 	}

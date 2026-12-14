@@ -182,8 +182,8 @@ func (e *env) uploadForm(path, key, filename, content string, fields map[string]
 func labApplication(tar string) map[string]any {
 	return map[string]any{
 		"name": "USIM RFM " + tar, "tar": tar,
-		"kic_algo": "AES", "kic_mode": "AES_CBC", "kic_keyset_id": 3,
-		"kid_algo": "AES", "kid_mode": "AES_CMAC", "kid_keyset_id": 3,
+		"kic_algo": "AES", "kic_mode": "AES_CBC",
+		"kid_algo": "AES", "kid_mode": "AES_CMAC",
 		"certification_mode": "CC", "ciphered": true, "counter_mode": "COUNTER_MUST_BE_HIGHER",
 		"por_mode": "REPLY_ALWAYS", "por_protocol": "SMS_DELIVER_REPORT", "por_ciphered": true, "por_cert_mode": "CC",
 	}
@@ -210,7 +210,8 @@ func (e *env) fixture(name string, cards int) fixture {
 	return f
 }
 
-// cardBody builds a valid card; seed makes ICCID and MSISDN unique.
+// cardBody builds a valid card on key set 3 (as the lab's cards); seed makes
+// ICCID and MSISDN unique.
 func (e *env) cardBody(profileID string, seed int, tag string) map[string]any {
 	n := len(tag)*1000 + seed
 	return map[string]any{
@@ -218,6 +219,7 @@ func (e *env) cardBody(profileID string, seed int, tag string) map[string]any {
 		"imsi":       "001010000000001",
 		"msisdn":     fmt.Sprintf("88200%06d", n),
 		"profile_id": profileID,
+		"kvn":        3,
 		"kic":        strings.Repeat("11", 16),
 		"kid":        strings.Repeat("22", 16),
 	}

@@ -220,7 +220,7 @@ func TestImportThousandsOfCards(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	gotKIc, _, err := m.SCP80(1, 1)
+	gotKIc, _, err := m.SCP80()
 	if err != nil || !bytes.Equal(gotKIc, kic) {
 		t.Fatalf("round trip: %v", err)
 	}
@@ -358,14 +358,14 @@ func TestAADSwapDetected(t *testing.T) {
 	}
 }
 
-func TestSCP80KeysOverProfileSets(t *testing.T) {
-	kic, kid, kek := make([]byte, 16), make([]byte, 16), make([]byte, 16)
-	keys := keystore.SCP80Keys([]keystore.ProfileKeyset{{KVN: 1, KIcAlg: "aes"}, {KVN: 2, KIDAlg: "des"}}, kic, kid, kek)
+func TestSCP80Set(t *testing.T) {
+	kic, kid, kek := make([]byte, 16), make([]byte, 16), make([]byte, 32)
+	keys := keystore.SCP80Set(4, "aes", "", kic, kid, kek)
 	got := map[string]bool{}
 	for _, k := range keys {
 		got[fmt.Sprintf("%d/%d/%s/%s", k.KVN, k.KID, k.Type, k.Algorithm)] = true
 	}
-	for _, w := range []string{"1/1/scp80_kic/aes", "1/3/scp80_kik/aes", "2/2/scp80_kid/des"} {
+	for _, w := range []string{"4/1/scp80_kic/aes", "4/3/scp80_kik/aes", "4/2/scp80_kid/des"} {
 		if !got[w] {
 			t.Errorf("missing %s in %v", w, got)
 		}

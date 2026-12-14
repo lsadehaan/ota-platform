@@ -74,7 +74,7 @@ func keyChangeCampaign(campaignType string, templateID *string) bool {
 func approvalRequired(policy, campaignType string, templateID *string) bool {
 	switch policy {
 	case approvalAll:
-		return true
+		return campaignType != keyrotation.CheckType // a key check loads no keys
 	case approvalKeyChanges:
 		return keyChangeCampaign(campaignType, templateID)
 	}
@@ -86,7 +86,7 @@ func approvalRequired(policy, campaignType string, templateID *string) bool {
 func approvalPendingSQL(policy string) string {
 	switch policy {
 	case approvalAll:
-		return "approved_at IS NULL"
+		return "approved_at IS NULL AND campaign_type <> '" + keyrotation.CheckType + "'"
 	case approvalKeyChanges:
 		return "approved_at IS NULL AND (campaign_type = '" + keyrotation.CampaignType + "' OR template_id = 'scp81_rotate_psk')"
 	}

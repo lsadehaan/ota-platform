@@ -16,13 +16,11 @@ import { keyRotationsAPI, profilesAPI, settingsAPI } from "@/lib/api"
 import { CAMPAIGN_STATUS_LABEL, campaignTone, formatDateTime } from "@/lib/format"
 import type { Card as SimCard, CampaignStatus } from "@/lib/types"
 
-const hex2 = (n: number) => n.toString(16).toUpperCase().padStart(2, "0")
-
-/** A key version entered as hex (e.g. 0A) or decimal; null when not 1 to 127. */
+/** A key set entered as hex (e.g. 0x0A) or decimal; null when not 1 to 15. */
 function kvnValue(v: string): number | null {
   const t = v.trim()
   const n = /^0x[0-9a-f]+$/i.test(t) ? parseInt(t, 16) : /^\d+$/.test(t) ? parseInt(t, 10) : NaN
-  return n >= 1 && n <= 127 ? n : null
+  return n >= 1 && n <= 15 ? n : null
 }
 
 function NewRotation() {
@@ -39,23 +37,21 @@ function NewRotation() {
 
   const profile = profiles.data?.data.find((p) => p.id === profileId)
   const app = profile?.applications.find((a) => a.id === appId)
-  const fromKvn = app?.kic_keyset_id ?? null
   const to = kvnValue(toKvn)
   const problems = useMemo(
     () => ({
-      app: app ? null : "Choose the application whose key set changes.",
-      to: to === null ? "Enter a key version 1 to 127 (hex as 0x0A)." : to === fromKvn ? "The new key version must differ from the current one." : null,
+      app: app ? null : "Choose the application the PUT KEY goes to.",
+      to: to === null ? "Enter a key set 1 to 15 (hex as 0x0A)." : null,
       name: name.trim() ? null : "Give the rotation a name.",
       cards: selected.size > 0 ? null : "Choose at least one card.",
     }),
-    [app, to, fromKvn, name, selected.size]
+    [app, to, name, selected.size]
   )
   const create = useMutation({
     mutationFn: () =>
       keyRotationsAPI.create({
         name: name.trim(),
         application_id: appId,
-        from_kvn: fromKvn!,
         to_kvn: to!,
         new_keys: newKeys,
         card_ids: Array.from(selected.keys()),
@@ -72,8 +68,9 @@ function NewRotation() {
       <CardHeader>
         <CardTitle>New key rotation</CardTitle>
         <CardDescription>
-          Sends each card a PUT KEY that loads a new KIc, KID and KIK under a new key version. The keys are ciphered with the card&apos;s
-          current KIK. A card counts as done when its answer carries the check values of the new keys; then they become its active keys.
+          Sends each card a PUT KEY that loads a new KIc, KID and KIK as a new key set, ciphered with the KIK of the card&apos;s own key set.
+          When the card&apos;s answer carries the check values of the new keys, the card uses the new set from then on. When the answer is
+          missing or does not confirm them, the engine first checks which keys the card answers to and changes nothing until one set works.
         </CardDescription>
       </CardHeader>
       <CardContent>
@@ -115,16 +112,12 @@ function NewRotation() {
                 id="rot-app"
                 value={appId}
                 disabled={!profile}
-                onChange={(e) => {
-                  setAppId(e.target.value)
-                  const a = profile?.applications.find((x) => x.id === e.target.value)
-                  if (a && !toKvn) setToKvn(String(a.kic_keyset_id + 1))
-                }}
+                onChange={(e) => setAppId(e.target.value)}
               >
                 <option value="">Choose an application</option>
                 {profile?.applications.map((a) => (
                   <option key={a.id} value={a.id}>
-                    {a.name} (TAR {a.tar}, key set {hex2(a.kic_keyset_id)})
+                    {a.name} (TAR {a.tar})
                   </option>
                 ))}
               </NativeSelect>
@@ -137,13 +130,9 @@ function NewRotation() {
               application that ciphers and always answers, so the card can confirm the new keys.
             </Notice>
           )}
-          <div className="grid gap-4 md:grid-cols-3">
+          <div className="grid gap-4 md:grid-cols-2">
             <div className="space-y-1.5">
-              <Label>Current key version</Label>
-              <p className="h-9 py-1.5 font-mono text-sm">{fromKvn === null ? "—" : `${hex2(fromKvn)} (${fromKvn})`}</p>
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="rot-to">New key version</Label>
+              <Label htmlFor="rot-to">New key set</Label>
               <Input id="rot-to" className="w-32 font-mono" value={toKvn} onChange={(e) => setToKvn(e.target.value)} placeholder="e.g. 4" />
               <FieldError message={showProblems ? problems.to : null} />
             </div>
@@ -161,7 +150,7 @@ function NewRotation() {
           </div>
           <Help>
             Generated keys are random, of the same type and length as the current ones, and stay in the key store. Imported keys come from a key
-            import with status pending at the new key version.
+            import with status pending in the new key set.
           </Help>
           <div className="space-y-1.5">
             <Label>Cards</Label>
@@ -179,8 +168,7 @@ function NewRotation() {
           </div>
           <Help>
             The rotation is saved as a draft campaign with the default send window. Start it from the campaign page
-            {needsApproval ? " once a second person has approved it" : ""}. When every card has confirmed, set the application&apos;s key set to
-            the new version on the profile page.
+            {needsApproval ? " once a second person has approved it" : ""}.
           </Help>
           <Button type="submit" disabled={create.isPending}>
             Create key rotation

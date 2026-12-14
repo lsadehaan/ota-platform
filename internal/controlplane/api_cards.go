@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	"gorm.io/gorm"
 
 	"ota-platform/internal/db"
+	"ota-platform/internal/keyrotation"
 	"ota-platform/internal/keystore"
 	"ota-platform/internal/store"
 )
@@ -38,13 +40,16 @@ type cardView struct {
 	ProfileID      uuid.UUID  `json:"profile_id"`
 	ProfileName    string     `json:"profile_name"`
 	Status         string     `json:"status"`
+	KVN            int        `json:"kvn" gorm:"column:kvn"`
+	KeyState       *string    `json:"key_state"`
+	KeyStateAt     *time.Time `json:"key_state_at"`
 	CreatedAt      time.Time  `json:"created_at"`
 	BusyCampaignID *uuid.UUID `json:"busy_campaign_id"`
 }
 
 const cardViewSelect = `
 	SELECT c.id, c.iccid, c.imsi, c.msisdn, c.profile_id, p.name AS profile_name, c.status,
-	       c.created_at, l.campaign_id AS busy_campaign_id
+	       c.kvn, c.key_state, c.key_state_at, c.created_at, l.campaign_id AS busy_campaign_id
 	FROM cards c
 	JOIN profiles p ON p.id = c.profile_id
 	LEFT JOIN card_leases l ON l.card_id = c.id`
@@ -56,6 +61,10 @@ func (a *API) cardViews(ctx context.Context, where string, args ...any) ([]cardV
 	}
 	for i := range out {
 		out[i].CreatedAt = out[i].CreatedAt.UTC()
+		if out[i].KeyStateAt != nil {
+			t := out[i].KeyStateAt.UTC()
+			out[i].KeyStateAt = &t
+		}
 	}
 	return out, nil
 }
@@ -148,19 +157,24 @@ type cardFields struct {
 	IMSI      *string `json:"imsi"`
 	MSISDN    *string `json:"msisdn"`
 	ProfileID *string `json:"profile_id"`
+	KVN       *int    `json:"kvn"`
 	KIc       *string `json:"kic"`
 	KID       *string `json:"kid"`
 	KEK       *string `json:"kek"`
 	Status    *string `json:"status"`
 }
 
-// cardKeyInput are the SCP80 keys given with a card write (nil = not given).
+// cardKeyInput are the SCP80 keys given with a card write (nil = not given);
+// newKVN: the write changes the card's key set.
 type cardKeyInput struct {
 	kic, kid, kek []byte
 	clearKEK      bool
+	newKVN        bool
 }
 
-func (k *cardKeyInput) any() bool { return k.kic != nil || k.kid != nil || k.kek != nil || k.clearKEK }
+func (k *cardKeyInput) any() bool {
+	return k.kic != nil || k.kid != nil || k.kek != nil || k.clearKEK || k.newKVN
+}
 
 func (k *cardKeyInput) wipe() {
 	clear(k.kic)
@@ -195,6 +209,7 @@ func (a *API) applyCardFields(ctx context.Context, card *db.Card, f cardFields, 
 			}
 		}
 		card.Status = "active"
+		card.KVN = 1
 	}
 	var err error
 	if f.ICCID != nil {
@@ -225,6 +240,13 @@ func (a *API) applyCardFields(ctx context.Context, card *db.Card, f cardFields, 
 			return errInvalid("No profile with ID %s.", pid)
 		}
 		card.ProfileID = pid
+	}
+	if f.KVN != nil {
+		if *f.KVN < 1 || *f.KVN > keyrotation.MaxKVN {
+			return errInvalid("kvn is the card's OTA key set, 1–%d.", keyrotation.MaxKVN)
+		}
+		keys.newKVN = !create && int(card.KVN) != *f.KVN
+		card.KVN = int16(*f.KVN)
 	}
 	if f.KIc != nil {
 		if keys.kic, err = parseKey("kic", *f.KIc); err != nil {
@@ -270,23 +292,33 @@ func (a *API) applyCardFields(ctx context.Context, card *db.Card, f cardFields, 
 	return nil
 }
 
-// writeCardKeys stores the given SCP80 keys in the key store, inside tx,
-// over the key sets the card's profile uses; a cleared KEK is removed.
+// writeCardKeys stores the given SCP80 keys in the key store, inside tx, in
+// the card's key set; a cleared KEK is removed. A card moved to another key
+// set must have its KIc and KID there.
 func (a *API) writeCardKeys(ctx context.Context, tx *gorm.DB, card db.Card, keys *cardKeyInput) error {
 	if keys.clearKEK {
 		if err := a.keys.DeleteKeys(ctx, tx, card.ID, keystore.TypeKIK); err != nil {
 			return err
 		}
 	}
-	if keys.kic == nil && keys.kid == nil && keys.kek == nil {
-		return nil
+	if keys.kic != nil || keys.kid != nil || keys.kek != nil {
+		kicAlg, kidAlg, err := keystore.ProfileAlgorithms(ctx, tx, card.ProfileID)
+		if err != nil {
+			return err
+		}
+		if err := a.keys.PutKeys(ctx, tx, card.ID, "api:cards", keystore.SCP80Set(byte(card.KVN), kicAlg, kidAlg, keys.kic, keys.kid, keys.kek)); err != nil {
+			return errInvalid("%s", strings.TrimPrefix(err.Error(), "keystore: "))
+		}
 	}
-	sets, err := keystore.ProfileKeysets(ctx, tx, card.ProfileID)
-	if err != nil {
-		return err
-	}
-	if err := a.keys.PutKeys(ctx, tx, card.ID, "api:cards", keystore.SCP80Keys(sets, keys.kic, keys.kid, keys.kek)); err != nil {
-		return errInvalid("%s", strings.TrimPrefix(err.Error(), "keystore: "))
+	if keys.newKVN {
+		var n int64
+		if err := tx.WithContext(ctx).Raw(`SELECT count(DISTINCT key_type) FROM card_keys WHERE card_id = ? AND kvn = ? AND status = 'active'
+			AND key_type IN ('scp80_kic', 'scp80_kid')`, card.ID, int(card.KVN)).Scan(&n).Error; err != nil {
+			return err
+		}
+		if n != 2 {
+			return errInvalid("The card has no active KIc and KID in key set %02X; give them with the change.", card.KVN)
+		}
 	}
 	return nil
 }
@@ -454,6 +486,7 @@ func (a *API) updateCard(c *gin.Context) {
 	if err := a.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Model(&db.Card{}).Where("id = ?", id).Updates(map[string]any{
 			"iccid": card.ICCID, "imsi": card.IMSI, "msisdn": card.MSISDN, "profile_id": card.ProfileID, "status": card.Status,
+			"kvn": card.KVN,
 		}).Error; err != nil {
 			return cardWriteError(err, card)
 		}
@@ -556,9 +589,9 @@ func (a *API) importCards(c *gin.Context) {
 	}
 
 	type profileInfo struct {
-		id       uuid.UUID
-		kic, kid []string
-		sets     []keystore.ProfileKeyset
+		id             uuid.UUID
+		kic, kid       []string
+		kicAlg, kidAlg string
 	}
 	profiles := map[string]*profileInfo{}
 	lookupProfile := func(name string) (*profileInfo, error) {
@@ -577,11 +610,11 @@ func (a *API) importCards(c *gin.Context) {
 		if err != nil {
 			return nil, err
 		}
-		sets, err := keystore.ProfileKeysets(ctx, a.db, prof.ID)
+		kicAlg, kidAlg, err := keystore.ProfileAlgorithms(ctx, a.db, prof.ID)
 		if err != nil {
 			return nil, err
 		}
-		profiles[name] = &profileInfo{id: prof.ID, kic: kic, kid: kid, sets: sets}
+		profiles[name] = &profileInfo{id: prof.ID, kic: kic, kid: kid, kicAlg: kicAlg, kidAlg: kidAlg}
 		return profiles[name], nil
 	}
 
@@ -712,7 +745,15 @@ func (a *API) importCards(c *gin.Context) {
 			addDetail(line, err.Error())
 			continue
 		}
-		card := db.Card{ID: uuid.New(), ICCID: iccid, IMSI: imsi, MSISDN: msisdn, ProfileID: prof.id, Status: "active"}
+		kvn := 1
+		if _, ok := col["kvn"]; ok && field(rec, "kvn") != "" {
+			kvn, err = strconv.Atoi(field(rec, "kvn"))
+			if err != nil || kvn < 1 || kvn > keyrotation.MaxKVN {
+				addDetail(line, fmt.Sprintf("kvn must be the card's OTA key set, 1–%d", keyrotation.MaxKVN))
+				continue
+			}
+		}
+		card := db.Card{ID: uuid.New(), ICCID: iccid, IMSI: imsi, MSISDN: msisdn, ProfileID: prof.id, Status: "active", KVN: int16(kvn)}
 		var kek []byte
 		if _, ok := col["kek"]; ok && field(rec, "kek") != "" {
 			if kek, err = parseKey("kek", field(rec, "kek")); err == nil {
@@ -724,7 +765,7 @@ func (a *API) importCards(c *gin.Context) {
 			}
 		}
 		batch = append(batch, card)
-		batchKeys = append(batchKeys, keystore.CardKeys{ICCID: iccid, Line: line, Keysets: importKeysets(keystore.SCP80Keys(prof.sets, kic, kid, kek))})
+		batchKeys = append(batchKeys, keystore.CardKeys{ICCID: iccid, Line: line, Keysets: importKeysets(keystore.SCP80Set(byte(kvn), prof.kicAlg, prof.kidAlg, kic, kid, kek))})
 		if len(batch) >= batchSize {
 			if err := flush(); err != nil {
 				a.fail(c, err)
@@ -748,7 +789,7 @@ func (a *API) exportCards(c *gin.Context) {
 	c.Header("Content-Disposition", "attachment; filename=cards.csv")
 	w := csv.NewWriter(c.Writer)
 	defer w.Flush()
-	if err := w.Write([]string{"iccid", "imsi", "msisdn", "profile_name", "status", "created_at"}); err != nil {
+	if err := w.Write([]string{"iccid", "imsi", "msisdn", "profile_name", "kvn", "status", "created_at"}); err != nil {
 		return
 	}
 	var last time.Time
@@ -760,7 +801,7 @@ func (a *API) exportCards(c *gin.Context) {
 			return
 		}
 		for _, v := range views {
-			if err := w.Write([]string{v.ICCID, v.IMSI, v.MSISDN, v.ProfileName, v.Status, v.CreatedAt.Format(time.RFC3339)}); err != nil {
+			if err := w.Write([]string{v.ICCID, v.IMSI, v.MSISDN, v.ProfileName, strconv.Itoa(v.KVN), v.Status, v.CreatedAt.Format(time.RFC3339)}); err != nil {
 				return
 			}
 		}

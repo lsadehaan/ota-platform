@@ -108,10 +108,8 @@ export interface ApplicationFields {
   tar: string
   kic_algo: Algo
   kic_mode: (typeof KIC_MODES)[number]
-  kic_keyset_id: number
   kid_algo: Algo
   kid_mode: (typeof KID_MODES)[number]
-  kid_keyset_id: number
   certification_mode: (typeof CERT_MODES)[number]
   ciphered: boolean
   counter_mode: (typeof COUNTER_MODES)[number]
@@ -159,6 +157,10 @@ export interface Card {
   profile_id: string
   profile_name: string
   status: string
+  /** The SCP80 key set the card's OTA SMS are secured with. */
+  kvn: number
+  key_state: "rotation_not_applied" | "needs_attention" | null
+  key_state_at: string | null
   created_at: string
   busy_campaign_id: string | null
 }
@@ -352,7 +354,6 @@ export interface CreateCampaignBody {
 export interface CreateKeyRotationBody {
   name: string
   application_id: string
-  from_kvn: number
   to_kvn: number
   new_keys: "generated" | "imported"
   card_ids?: string[]

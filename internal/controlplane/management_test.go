@@ -340,11 +340,22 @@ func (e *env) putKeySet(cardID string, kvn byte, seed byte) {
 func TestKeyRotation(t *testing.T) {
 	e := newEnv(t)
 	f := e.fixture("rot", 2)
+	op, kc := e.key("ops", "operator"), e.key("custodian", "key_custodian")
+	// Each card uses its own key set (3 here). Moving a card to another set
+	// is a key custodian's change and needs keys there.
+	if r := e.request("PUT", "/api/v1/cards/"+f.cardIDs[0], op, map[string]any{"kvn": 5}); r.Status != http.StatusForbidden {
+		t.Fatalf("operator moves the key set: %d", r.Status)
+	}
+	if r := e.request("PUT", "/api/v1/cards/"+f.cardIDs[0], kc, map[string]any{"kvn": 5}); r.Status != 422 || !strings.Contains(r.errText(), "key set 05") {
+		t.Fatalf("move to an empty key set: %d %s", r.Status, r.Raw)
+	}
 	for i, c := range f.cardIDs {
 		e.putKeySet(c, 3, byte(0x10*(i+1)))
+		if v := e.must(200, "GET", "/api/v1/cards/"+c, nil).data(); v["kvn"].(float64) != 3 || v["key_state"] != nil {
+			t.Fatalf("card: %v", v)
+		}
 	}
-	op, kc := e.key("ops", "operator"), e.key("custodian", "key_custodian")
-	body := map[string]any{"name": "rotate", "application_id": f.appID, "from_kvn": 3, "to_kvn": 4, "card_ids": f.cardIDs}
+	body := map[string]any{"name": "rotate", "application_id": f.appID, "to_kvn": 4, "card_ids": f.cardIDs}
 
 	if r := e.request("POST", "/api/v1/key-rotations", op, body); r.Status != http.StatusForbidden {
 		t.Fatalf("operator: %d", r.Status)
@@ -354,11 +365,10 @@ func TestKeyRotation(t *testing.T) {
 		t.Fatalf("key rotation through /campaigns: %d", r.Status)
 	}
 	for _, bad := range []map[string]any{
-		{"from_kvn": 3, "to_kvn": 3},
-		{"from_kvn": 3, "to_kvn": 200},
-		{"from_kvn": 2, "to_kvn": 4},                            // not the application's key set
-		{"from_kvn": 3, "to_kvn": 4, "new_keys": "imported"},    // no pending keys
-		{"from_kvn": 3, "to_kvn": 4, "new_keys": "handwritten"}, // unknown source
+		{"to_kvn": 3},                            // the cards' own set
+		{"to_kvn": 16},                           // SCP80 key sets are 1–15
+		{"to_kvn": 4, "new_keys": "imported"},    // no pending keys
+		{"to_kvn": 4, "new_keys": "handwritten"}, // unknown source
 	} {
 		b := map[string]any{"name": "bad", "application_id": f.appID, "card_ids": f.cardIDs}
 		for k, v := range bad {
@@ -378,7 +388,7 @@ func TestKeyRotation(t *testing.T) {
 	}
 	v := r.data()
 	id := v["id"].(string)
-	if v["campaign_type"] != "key_rotation" || !strings.Contains(v["summary"].(string), "03 → 04") || v["created_by"] != "key:custodian" {
+	if v["campaign_type"] != "key_rotation" || !strings.Contains(v["summary"].(string), "new key set 04") || v["created_by"] != "key:custodian" {
 		t.Fatalf("campaign: %v", v)
 	}
 	if n := e.count("SELECT count(*) FROM card_keys WHERE kvn = 4 AND status = 'pending'"); n != 6 {
@@ -407,7 +417,7 @@ func TestKeyRotation(t *testing.T) {
 	ctx := context.Background()
 	rot := keyrotation.New(e.ks, e.db)
 	card := f.cardIDs[0]
-	apdu, err := rot.PutKey(ctx, card, 3, 4, 3)
+	apdu, err := rot.PutKey(ctx, card, 3, 4)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -430,13 +440,13 @@ func TestKeyRotation(t *testing.T) {
 		}
 		answer = append(answer, k.KCV...)
 	}
-	if problem, err := rot.Confirm(ctx, card, 3, 4, answer[:7]); err != nil || problem == "" {
+	if problem, err := rot.Confirm(ctx, card, 4, answer[:7]); err != nil || problem == "" {
 		t.Fatalf("short answer confirmed: %q %v", problem, err)
 	}
 	if n := e.count("SELECT count(*) FROM card_keys WHERE card_id = ? AND kvn = 4 AND status = 'active'", card); n != 0 {
 		t.Fatalf("keys activated on a wrong answer: %d", n)
 	}
-	if problem, err := rot.Confirm(ctx, card, 3, 4, answer); err != nil || problem != "" {
+	if problem, err := rot.Confirm(ctx, card, 4, answer); err != nil || problem != "" {
 		t.Fatalf("confirm: %q %v", problem, err)
 	}
 	var states []string
@@ -444,7 +454,87 @@ func TestKeyRotation(t *testing.T) {
 	if fmt.Sprint(states) != "[3:retired 3:retired 3:retired 4:active 4:active 4:active]" {
 		t.Fatalf("key states: %v", states)
 	}
-	if n := e.count("SELECT count(*) FROM card_keys WHERE card_id = ? AND status = 'pending'", f.cardIDs[1]); n != 3 {
+	if n := e.count("SELECT count(*) FROM cards WHERE id = ? AND kvn = 4 AND key_state IS NULL", card); n != 1 {
+		t.Fatal("the card does not use its new key set")
+	}
+	if n := e.count("SELECT count(*) FROM audit_events WHERE action = 'card.keys_activated' AND object_id = ? AND actor_kind = 'engine'", card); n != 1 {
+		t.Fatalf("activation audit: %d", n)
+	}
+	other := f.cardIDs[1]
+	if n := e.count("SELECT count(*) FROM card_keys WHERE card_id = ? AND status = 'pending'", other); n != 3 {
 		t.Fatalf("other card changed: %d", n)
+	}
+
+	// The other card's outcome is unknown: what the checks record.
+	if kvn, ok, err := rot.PendingKVN(ctx, other, 0); err != nil || !ok || kvn != 4 {
+		t.Fatalf("pending set %d %v %v", kvn, ok, err)
+	}
+	if _, ok, _ := rot.PendingKVN(ctx, other, 5); ok {
+		t.Fatal("pending set 5")
+	}
+	kic, kid, err := rot.ProbeKeys(ctx, other, 4)
+	if err != nil || len(kic) != 16 || len(kid) != 16 {
+		t.Fatalf("probe keys %d %d %v", len(kic), len(kid), err)
+	}
+	cardState := func() string {
+		var st []string
+		e.db.Raw(`SELECT kvn || ':' || coalesce(key_state, '-') FROM cards WHERE id = ?`, other).Scan(&st)
+		return fmt.Sprint(st)
+	}
+	if err := rot.KeepCurrent(ctx, other, true, "test"); err != nil || cardState() != "[3:rotation_not_applied]" {
+		t.Fatalf("keep current: %s %v", cardState(), err)
+	}
+	if err := rot.NeedsAttention(ctx, other, "test"); err != nil || cardState() != "[3:needs_attention]" {
+		t.Fatalf("needs attention: %s %v", cardState(), err)
+	}
+	if v := e.must(200, "GET", "/api/v1/cards/"+other, nil).data(); v["key_state"] != "needs_attention" || v["key_state_at"] == nil {
+		t.Fatalf("card view: %v", v)
+	}
+	if n := e.count("SELECT count(*) FROM card_keys WHERE card_id = ? AND kvn = 3 AND status = 'active'", other); n != 3 {
+		t.Fatalf("keys changed by a failed check: %d", n)
+	}
+	if err := rot.Activate(ctx, other, 4, "test"); err != nil || cardState() != "[4:-]" {
+		t.Fatalf("activate: %s %v", cardState(), err)
+	}
+	states = nil
+	e.db.Raw(`SELECT kvn || ':' || status FROM card_keys WHERE card_id = ? ORDER BY kvn, kid`, other).Scan(&states)
+	if fmt.Sprint(states) != "[3:retired 3:retired 3:retired 4:active 4:active 4:active]" {
+		t.Fatalf("key states after the check: %v", states)
+	}
+	if err := rot.KeepCurrent(ctx, other, false, "test"); err != nil || cardState() != "[4:-]" {
+		t.Fatalf("keys checked: %s %v", cardState(), err)
+	}
+}
+
+// Check card keys: a key_check campaign for one card, by a key custodian or
+// an admin, never waiting for an approval.
+func TestCheckCardKeys(t *testing.T) {
+	e := newEnv(t)
+	f := e.fixture("chk", 1)
+	card := f.cardIDs[0]
+	op, kc := e.key("ops", "operator"), e.key("custodian", "key_custodian")
+	e.must(200, "PUT", "/api/v1/settings", map[string]any{"start_approval": "all"})
+	if r := e.request("POST", "/api/v1/cards/"+card+"/check-keys", op, nil); r.Status != http.StatusForbidden {
+		t.Fatalf("operator: %d", r.Status)
+	}
+	r := e.request("POST", "/api/v1/cards/"+card+"/check-keys", kc, nil)
+	if r.Status != http.StatusCreated {
+		t.Fatalf("check: %d %s", r.Status, r.Raw)
+	}
+	v := r.data()
+	if v["campaign_type"] != "key_check" || v["approval_required"] != false || v["status"] == "draft" {
+		t.Fatalf("campaign: %v", v)
+	}
+	if n := e.count("SELECT count(*) FROM audit_events WHERE action = 'card.check_keys' AND object_id = ? AND outcome = 'ok'", v["id"]); n != 1 {
+		t.Fatalf("audit: %d", n)
+	}
+	if r := e.admin("POST", "/api/v1/campaigns", map[string]any{"name": "x", "application_id": f.appID,
+		"template": map[string]any{"id": "key_check"}, "card_ids": f.cardIDs}); r.Status != 422 {
+		t.Fatalf("key check through /campaigns: %d", r.Status)
+	}
+	// A profile without an application that answers cannot be checked.
+	e.exec(`UPDATE applications SET por_mode = 'NO_REPLY' WHERE id = ?`, f.appID)
+	if r := e.request("POST", "/api/v1/cards/"+card+"/check-keys", kc, nil); r.Status != 422 {
+		t.Fatalf("no suitable application: %d %s", r.Status, r.Raw)
 	}
 }

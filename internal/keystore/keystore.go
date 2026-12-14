@@ -18,25 +18,22 @@ type SCP80Keyset struct {
 }
 
 // CardKeyMaterial holds a card's active SCP80 key sets by KVN and the card
-// data the executor needs with them.
+// data the executor needs with them. KVN is the card's own key set (cards.kvn):
+// every OTA SMS to the card is secured with it.
 type CardKeyMaterial struct {
 	Keysets   map[byte]*SCP80Keyset
+	KVN       byte
 	ProfileID string
 	MSISDN    string
 }
 
-// SCP80 returns the KIc of key set kicSet and the KID of key set kidSet
-// (an application's kic_keyset_id and kid_keyset_id).
-func (m *CardKeyMaterial) SCP80(kicSet, kidSet byte) (kic, kid []byte, err error) {
-	ks, ok := m.Keysets[kicSet]
-	if !ok || len(ks.KIc) == 0 {
-		return nil, nil, fmt.Errorf("keystore: the card has no KIc in key set %d", kicSet)
+// SCP80 returns the KIc and KID of the card's key set.
+func (m *CardKeyMaterial) SCP80() (kic, kid []byte, err error) {
+	ks, ok := m.Keysets[m.KVN]
+	if !ok || len(ks.KIc) == 0 || len(ks.KID) == 0 {
+		return nil, nil, fmt.Errorf("keystore: the card has no active KIc and KID in its key set %02X", m.KVN)
 	}
-	kd, ok := m.Keysets[kidSet]
-	if !ok || len(kd.KID) == 0 {
-		return nil, nil, fmt.Errorf("keystore: the card has no KID in key set %d", kidSet)
-	}
-	return ks.KIc, kd.KID, nil
+	return ks.KIc, ks.KID, nil
 }
 
 // KeyStore retrieves key material for a card.
@@ -73,15 +70,16 @@ func (s *Store) LoadMany(ctx context.Context, cardIDs []string) (map[string]*Car
 	arr := "{" + strings.Join(ids, ",") + "}"
 	var cards []struct {
 		ID        uuid.UUID `gorm:"column:id"`
+		KVN       int       `gorm:"column:kvn"`
 		ProfileID string    `gorm:"column:profile_id"`
 		MSISDN    string    `gorm:"column:msisdn"`
 	}
-	if err := s.db.WithContext(ctx).Raw(`SELECT id, profile_id::text AS profile_id, msisdn FROM cards WHERE id = ANY(?::uuid[])`, arr).
+	if err := s.db.WithContext(ctx).Raw(`SELECT id, kvn, profile_id::text AS profile_id, msisdn FROM cards WHERE id = ANY(?::uuid[])`, arr).
 		Scan(&cards).Error; err != nil {
 		return nil, fmt.Errorf("keystore: load cards: %w", err)
 	}
 	for _, c := range cards {
-		out[c.ID.String()] = &CardKeyMaterial{Keysets: map[byte]*SCP80Keyset{}, ProfileID: c.ProfileID, MSISDN: c.MSISDN}
+		out[c.ID.String()] = &CardKeyMaterial{Keysets: map[byte]*SCP80Keyset{}, KVN: byte(c.KVN), ProfileID: c.ProfileID, MSISDN: c.MSISDN}
 	}
 	var rows []keyRow
 	if err := s.db.WithContext(ctx).Raw(`SELECT `+keyColumns+` FROM card_keys
@@ -116,58 +114,28 @@ func (s *Store) LoadMany(ctx context.Context, cardIDs []string) (map[string]*Car
 	return out, nil
 }
 
-// ProfileKeyset is a key set an application of a profile uses, with the
-// algorithm it uses it with.
-type ProfileKeyset struct {
-	KVN    byte
-	KIcAlg string // des or aes, "" if no application ciphers with this set
-	KIDAlg string
-}
-
-// ProfileKeysets returns the SCP80 key sets the profile's applications use
-// (kic_keyset_id, kid_keyset_id). A profile without applications gets key
-// set 1 with no algorithm.
-func ProfileKeysets(ctx context.Context, db *gorm.DB, profileID uuid.UUID) ([]ProfileKeyset, error) {
+// ProfileAlgorithms returns the KIc and KID algorithms (des or aes) of the
+// profile's first application, "" when it has none.
+func ProfileAlgorithms(ctx context.Context, db *gorm.DB, profileID uuid.UUID) (kicAlg, kidAlg string, err error) {
 	var apps []struct {
-		KIcSet int    `gorm:"column:kic_keyset_id"`
 		KIcAlg string `gorm:"column:kic_algo"`
-		KIDSet int    `gorm:"column:kid_keyset_id"`
 		KIDAlg string `gorm:"column:kid_algo"`
 	}
-	if err := db.WithContext(ctx).Raw(`SELECT kic_keyset_id, kic_algo, kid_keyset_id, kid_algo FROM applications WHERE profile_id = ? ORDER BY name`,
+	if err := db.WithContext(ctx).Raw(`SELECT kic_algo, kid_algo FROM applications WHERE profile_id = ? ORDER BY name LIMIT 1`,
 		profileID.String()).Scan(&apps).Error; err != nil {
-		return nil, err
+		return "", "", err
 	}
-	var out []ProfileKeyset
-	get := func(kvn int) *ProfileKeyset {
-		for i := range out {
-			if int(out[i].KVN) == kvn {
-				return &out[i]
-			}
-		}
-		out = append(out, ProfileKeyset{KVN: byte(kvn)})
-		return &out[len(out)-1]
+	if len(apps) == 0 {
+		return "", "", nil
 	}
-	for _, a := range apps {
-		if p := get(a.KIcSet); p.KIcAlg == "" {
-			p.KIcAlg = strings.ToLower(a.KIcAlg)
-		}
-		if p := get(a.KIDSet); p.KIDAlg == "" {
-			p.KIDAlg = strings.ToLower(a.KIDAlg)
-		}
-	}
-	if len(out) == 0 {
-		out = append(out, ProfileKeyset{KVN: 1})
-	}
-	return out, nil
+	return strings.ToLower(apps[0].KIcAlg), strings.ToLower(apps[0].KIDAlg), nil
 }
 
-// SCP80Keys lays a card's KIc, KID and KIK (each optional: nil = leave out)
-// over the key sets its profile uses: the KIc and KIK in every set an
-// application ciphers with, the KID in every set one signs with. The algorithm comes from the
-// application, else from the key length (DES for 8, 16 and 24 bytes, AES for
-// 32).
-func SCP80Keys(sets []ProfileKeyset, kic, kid, kik []byte) []KeyValue {
+// SCP80Set lays a card's KIc, KID and KIK (each optional: nil = leave out)
+// into its key set kvn at key identifiers 1, 2 and 3. The algorithm is the
+// given one (the profile's application), else it follows from the key length
+// (DES for 8, 16 and 24 bytes, AES for 32).
+func SCP80Set(kvn byte, kicAlg, kidAlg string, kic, kid, kik []byte) []KeyValue {
 	alg := func(a string, n int) string {
 		if a == AlgAES || a == AlgDES {
 			return a
@@ -178,18 +146,14 @@ func SCP80Keys(sets []ProfileKeyset, kic, kid, kik []byte) []KeyValue {
 		return AlgDES
 	}
 	var out []KeyValue
-	for _, s := range sets {
-		cipherSet := s.KIcAlg != "" || (s.KIcAlg == "" && s.KIDAlg == "")
-		signSet := s.KIDAlg != "" || (s.KIcAlg == "" && s.KIDAlg == "")
-		if cipherSet && kic != nil {
-			out = append(out, KeyValue{KVN: s.KVN, KID: KIDKIc, Type: TypeKIc, Algorithm: alg(s.KIcAlg, len(kic)), Value: kic})
-		}
-		if cipherSet && kik != nil {
-			out = append(out, KeyValue{KVN: s.KVN, KID: KIDKIK, Type: TypeKIK, Algorithm: alg(s.KIcAlg, len(kik)), Value: kik})
-		}
-		if signSet && kid != nil {
-			out = append(out, KeyValue{KVN: s.KVN, KID: KIDKID, Type: TypeKID, Algorithm: alg(s.KIDAlg, len(kid)), Value: kid})
-		}
+	if kic != nil {
+		out = append(out, KeyValue{KVN: kvn, KID: KIDKIc, Type: TypeKIc, Algorithm: alg(kicAlg, len(kic)), Value: kic})
+	}
+	if kid != nil {
+		out = append(out, KeyValue{KVN: kvn, KID: KIDKID, Type: TypeKID, Algorithm: alg(kidAlg, len(kid)), Value: kid})
+	}
+	if kik != nil {
+		out = append(out, KeyValue{KVN: kvn, KID: KIDKIK, Type: TypeKIK, Algorithm: alg(kicAlg, len(kik)), Value: kik})
 	}
 	return out
 }

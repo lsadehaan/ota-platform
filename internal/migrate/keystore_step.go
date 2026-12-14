@@ -3,6 +3,7 @@ package migrate
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/google/uuid"
 	"go.uber.org/zap"
@@ -49,7 +50,7 @@ func encryptCardKeys(ctx context.Context, tx *gorm.DB, env Env) error {
 }
 
 func moveKeys(ctx context.Context, tx *gorm.DB, ks *keystore.Store) error {
-	sets := map[uuid.UUID][]keystore.ProfileKeyset{}
+	sets := map[uuid.UUID][]profileKeyset{}
 	after := uuid.Nil
 	for {
 		var rows []struct {
@@ -72,7 +73,7 @@ func moveKeys(ctx context.Context, tx *gorm.DB, ks *keystore.Store) error {
 			ps, ok := sets[r.ProfileID]
 			if !ok {
 				var err error
-				if ps, err = keystore.ProfileKeysets(ctx, tx, r.ProfileID); err != nil {
+				if ps, err = profileKeysets(ctx, tx, r.ProfileID); err != nil {
 					return err
 				}
 				sets[r.ProfileID] = ps
@@ -80,7 +81,7 @@ func moveKeys(ctx context.Context, tx *gorm.DB, ks *keystore.Store) error {
 			if len(r.EncKey) == 0 && len(r.KEK) > 0 {
 				return fmt.Errorf("card %s has a KEK but no KIc", r.ID)
 			}
-			keys := keystore.SCP80Keys(ps, nilIfEmpty(r.EncKey), nilIfEmpty(r.AuthKey), nilIfEmpty(r.KEK))
+			keys := scp80Keys(ps, nilIfEmpty(r.EncKey), nilIfEmpty(r.AuthKey), nilIfEmpty(r.KEK))
 			err := ks.PutKeys(ctx, tx, r.ID, "migration:006", keys)
 			clear(r.EncKey)
 			clear(r.AuthKey)
@@ -98,4 +99,71 @@ func nilIfEmpty(b []byte) []byte {
 		return nil
 	}
 	return b
+}
+
+// profileKeyset is a key set an application of a profile used at migration
+// 006, when applications named their key sets (kic_keyset_id, kid_keyset_id;
+// migration 014 gives each card its own key set instead).
+type profileKeyset struct {
+	KVN    byte
+	KIcAlg string // des or aes, "" if no application ciphers with this set
+	KIDAlg string
+}
+
+// profileKeysets returns the SCP80 key sets the profile's applications use.
+// A profile without applications gets key set 1 with no algorithm.
+func profileKeysets(ctx context.Context, db *gorm.DB, profileID uuid.UUID) ([]profileKeyset, error) {
+	var apps []struct {
+		KIcSet int    `gorm:"column:kic_keyset_id"`
+		KIcAlg string `gorm:"column:kic_algo"`
+		KIDSet int    `gorm:"column:kid_keyset_id"`
+		KIDAlg string `gorm:"column:kid_algo"`
+	}
+	if err := db.WithContext(ctx).Raw(`SELECT kic_keyset_id, kic_algo, kid_keyset_id, kid_algo FROM applications WHERE profile_id = ? ORDER BY name`,
+		profileID.String()).Scan(&apps).Error; err != nil {
+		return nil, err
+	}
+	var out []profileKeyset
+	get := func(kvn int) *profileKeyset {
+		for i := range out {
+			if int(out[i].KVN) == kvn {
+				return &out[i]
+			}
+		}
+		out = append(out, profileKeyset{KVN: byte(kvn)})
+		return &out[len(out)-1]
+	}
+	for _, a := range apps {
+		if p := get(a.KIcSet); p.KIcAlg == "" {
+			p.KIcAlg = strings.ToLower(a.KIcAlg)
+		}
+		if p := get(a.KIDSet); p.KIDAlg == "" {
+			p.KIDAlg = strings.ToLower(a.KIDAlg)
+		}
+	}
+	if len(out) == 0 {
+		out = append(out, profileKeyset{KVN: 1})
+	}
+	return out, nil
+}
+
+// scp80Keys lays a card's KIc, KID and KIK over the key sets its profile
+// used: the KIc and KIK in every set an application ciphered with, the KID in
+// every set one signed with.
+func scp80Keys(sets []profileKeyset, kic, kid, kik []byte) []keystore.KeyValue {
+	var out []keystore.KeyValue
+	for _, s := range sets {
+		cipherSet := s.KIcAlg != "" || s.KIDAlg == ""
+		signSet := s.KIDAlg != "" || s.KIcAlg == ""
+		if cipherSet && kic != nil {
+			out = append(out, keystore.SCP80Set(s.KVN, s.KIcAlg, "", kic, nil, nil)...)
+		}
+		if cipherSet && kik != nil {
+			out = append(out, keystore.SCP80Set(s.KVN, s.KIcAlg, "", nil, nil, kik)...)
+		}
+		if signSet && kid != nil {
+			out = append(out, keystore.SCP80Set(s.KVN, "", s.KIDAlg, nil, kid, nil)...)
+		}
+	}
+	return out
 }

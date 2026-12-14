@@ -28,10 +28,8 @@ type Application struct {
 	TAR               []byte    `gorm:"type:bytea;not null" json:"tar"`
 	KIcAlgo           string    `gorm:"column:kic_algo;not null;default:'DES'" json:"kic_algo"`
 	KIcMode           string    `gorm:"column:kic_mode;not null;default:'TRIPLE_DES_CBC_2_KEYS'" json:"kic_mode"`
-	KIcKeysetID       int16     `gorm:"column:kic_keyset_id;not null;default:1" json:"kic_keyset_id"`
 	KIdAlgo           string    `gorm:"column:kid_algo;not null;default:'DES'" json:"kid_algo"`
 	KIdMode           string    `gorm:"column:kid_mode;not null;default:'TRIPLE_DES_CBC_2_KEYS'" json:"kid_mode"`
-	KIdKeysetID       int16     `gorm:"column:kid_keyset_id;not null;default:1" json:"kid_keyset_id"`
 	CertificationMode string    `gorm:"not null;default:'CC'" json:"certification_mode"`
 	Ciphered          bool      `gorm:"not null" json:"ciphered"`
 	CounterMode       string    `gorm:"not null;default:'COUNTER_REPLAY_OR_CHECK'" json:"counter_mode"`
@@ -43,16 +41,20 @@ type Application struct {
 }
 
 // Card represents a SIM card with its identity and profile association. Its
-// keys are in the key store (card_keys, internal/keystore).
+// keys are in the key store (card_keys, internal/keystore); KVN is the SCP80
+// key set its OTA SMS are secured with.
 type Card struct {
-	ID        uuid.UUID `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
-	ICCID     string    `gorm:"column:iccid;uniqueIndex;not null" json:"iccid"`
-	IMSI      string    `gorm:"index;not null" json:"imsi"` // not unique: several cards may share an IMSI
-	MSISDN    string    `gorm:"uniqueIndex;not null" json:"msisdn"`
-	ProfileID uuid.UUID `gorm:"type:uuid;not null;index" json:"profile_id"`
-	Status    string    `gorm:"not null;default:'active'" json:"status"`
-	CreatedAt time.Time `json:"created_at"`
-	Profile   Profile   `gorm:"foreignKey:ProfileID" json:"profile,omitempty"`
+	ID         uuid.UUID  `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
+	ICCID      string     `gorm:"column:iccid;uniqueIndex;not null" json:"iccid"`
+	IMSI       string     `gorm:"index;not null" json:"imsi"` // not unique: several cards may share an IMSI
+	MSISDN     string     `gorm:"uniqueIndex;not null" json:"msisdn"`
+	ProfileID  uuid.UUID  `gorm:"type:uuid;not null;index" json:"profile_id"`
+	Status     string     `gorm:"not null;default:'active'" json:"status"`
+	KVN        int16      `gorm:"column:kvn;not null;default:1" json:"kvn"`
+	KeyState   *string    `gorm:"column:key_state" json:"key_state"`
+	KeyStateAt *time.Time `gorm:"column:key_state_at" json:"key_state_at"`
+	CreatedAt  time.Time  `json:"created_at"`
+	Profile    Profile    `gorm:"foreignKey:ProfileID" json:"profile,omitempty"`
 }
 
 // CardCounter tracks the OTA counter for a specific card-application pair.

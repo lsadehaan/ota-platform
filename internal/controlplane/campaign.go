@@ -87,8 +87,8 @@ func (cs *CampaignService) cacheCommands(ctx context.Context, id uuid.UUID, cmds
 		cache[i] = execstate.CampaignCommandCache{
 			Sequence: cmd.Sequence, ApplicationID: cmd.ApplicationID.String(), Script: cmd.Script,
 			ExpectResponse: cmd.ExpectResponse, TAR: app.TAR,
-			KIcAlgo: app.KIcAlgo, KIcMode: app.KIcMode, KIcKeysetID: int(app.KIcKeysetID),
-			KIdAlgo: app.KIdAlgo, KIdMode: app.KIdMode, KIdKeysetID: int(app.KIdKeysetID),
+			KIcAlgo: app.KIcAlgo, KIcMode: app.KIcMode,
+			KIdAlgo: app.KIdAlgo, KIdMode: app.KIdMode,
 			CertMode: app.CertificationMode, Ciphered: app.Ciphered, CounterMode: app.CounterMode,
 			PORMode: app.PORMode, PORProtocol: app.PORProtocol, PORCiphered: app.PORCiphered, PORCertMode: app.PORCertMode,
 		}
