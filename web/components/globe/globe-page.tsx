@@ -8,7 +8,7 @@ import React, { useCallback, useEffect, useState } from "react"
 import Link from "next/link"
 import { useRouter, useSearchParams } from "next/navigation"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { campaignsAPI, errorText } from "@/lib/api"
+import { campaignsAPI, errorText, settingsAPI } from "@/lib/api"
 import { BASE } from "@/lib/base"
 import { useWidget } from "@/lib/widgets"
 import { useAuth } from "@/lib/auth"
@@ -25,14 +25,19 @@ export function GlobePage() {
   const simulationId = campaignId ? null : params.get("simulation")
   const picked = campaignId ? `campaign:${campaignId}` : simulationId ? `simulation:${simulationId}` : ""
 
+  // The globe is optional (Settings); while it is off the page says so.
+  const settings = useQuery({ queryKey: ["settings"], queryFn: settingsAPI.get })
+  const on = settings.data?.campaign_globe === true
   const campaigns = useQuery({
     queryKey: ["globe-campaigns"],
     queryFn: () => campaignsAPI.list({ page_size: 100 }),
+    enabled: on,
   })
   const simulations = useQuery({
     queryKey: ["simulations"],
     queryFn: () => simulationsAPI.list(),
     refetchInterval: 5000,
+    enabled: on,
   })
 
   // Open the newest running thing when nothing is picked.
@@ -67,6 +72,8 @@ export function GlobePage() {
 
   const sim = summary?.simulation
   const camp = summary?.campaign
+
+  if (settings.data && !on) return <GlobeOff admin={can("admin")} />
 
   return (
     <div className="gp">
@@ -247,6 +254,29 @@ export function GlobePage() {
               switch and cell tables turn both into places.
             </p>
           </div>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function GlobeOff({ admin }: { admin: boolean }) {
+  return (
+    <div className="gp">
+      <div className="gp-head">
+        <div>
+          <div className="gp-kicker">OTA platform</div>
+          <h1>Campaign globe</h1>
+          <p className="gp-lede">The campaign globe is off.</p>
+          <p className="muted">
+            {admin ? (
+              <>
+                An admin turns it on in <Link href="/settings/">Settings</Link>. It adds database load and slows campaigns down.
+              </>
+            ) : (
+              "An admin can turn it on in the settings."
+            )}
+          </p>
         </div>
       </div>
     </div>

@@ -32,6 +32,41 @@ func TestGlobeAPI(t *testing.T) {
 
 	readKey := e.must(201, "POST", "/api/v1/keys", map[string]any{"name": "reader", "role": "viewer"}).data()["key"].(string)
 
+	// Off by default: every globe request says so, and only an admin may turn it on.
+	triggers := func() int {
+		var n int
+		e.db.Raw(`SELECT count(*) FROM pg_trigger WHERE tgname IN ('card_execution_states_geo', 'message_history_geo')`).Scan(&n)
+		return n
+	}
+	if e.must(200, "GET", "/api/v1/settings", nil).data()["campaign_globe"] != false || triggers() != 0 {
+		t.Fatal("the globe is not off by default")
+	}
+	off := e.request("GET", "/api/v1/campaigns/"+camp+"/globe", readKey, nil)
+	if off.Status != http.StatusConflict || off.Body["campaign_globe"] != "off" || off.Body["can_turn_on"] != false {
+		t.Fatalf("globe off, viewer: %d %s", off.Status, off.Raw)
+	}
+	if r := e.admin("GET", "/api/v1/simulations", nil); r.Status != http.StatusConflict || r.Body["can_turn_on"] != true {
+		t.Fatalf("globe off, admin: %d %s", r.Status, r.Raw)
+	}
+	if r := e.request("PUT", "/api/v1/settings", readKey, map[string]any{"campaign_globe": true}); r.Status != http.StatusForbidden {
+		t.Fatalf("viewer turns the globe on: %d", r.Status)
+	}
+	e.must(422, "PUT", "/api/v1/settings", map[string]any{"campaign_globe": "yes"})
+	if s := e.must(200, "PUT", "/api/v1/settings", map[string]any{"campaign_globe": true}).data(); s["campaign_globe"] != true || triggers() != 2 {
+		t.Fatalf("turned on: %v, %d triggers", s, triggers())
+	}
+	var audited int
+	e.db.Raw(`SELECT count(*) FROM audit_events WHERE object_id = 'engine' AND summary LIKE '%campaign globe off → on%'`).Scan(&audited)
+	if audited != 1 {
+		t.Fatal("turning the globe on is not in the audit trail")
+	}
+	defer func() {
+		e.must(200, "PUT", "/api/v1/settings", map[string]any{"campaign_globe": false})
+		if triggers() != 0 || e.admin("GET", "/api/v1/campaigns/"+camp+"/globe", nil).Status != http.StatusConflict {
+			t.Error("turning the globe off left its triggers or its API")
+		}
+	}()
+
 	// A real campaign.
 	sum := e.must(200, "GET", "/api/v1/campaigns/"+camp+"/globe", nil).data()
 	if sum["simulated"] != false || sum["campaign"].(map[string]any)["name"] != "Applet update" || sum["max_cells"].(float64) != 20000 {

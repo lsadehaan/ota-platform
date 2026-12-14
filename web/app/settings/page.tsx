@@ -5,6 +5,7 @@ import Link from "next/link"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
@@ -102,6 +103,72 @@ function EditableSettings({ s }: { s: EngineSettings }) {
   )
 }
 
+// The campaign globe is off by default: it adds database load to every campaign.
+function GlobeSwitch({ s }: { s: EngineSettings }) {
+  const qc = useQueryClient()
+  const [asking, setAsking] = useState(false)
+  const change = useMutation({
+    mutationFn: (on: boolean) => settingsAPI.update({ campaign_globe: on }),
+    onSuccess: (v) => {
+      qc.setQueryData(["settings"], v)
+      setAsking(false)
+    },
+  })
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Campaign globe</CardTitle>
+        <CardDescription>A map of where the SIMs of a campaign are and how each area is doing.</CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        <p className="text-sm">
+          The globe is <strong>{s.campaign_globe ? "on" : "off"}</strong>.
+        </p>
+        {s.campaign_globe ? (
+          <>
+            <Help>Turning it off removes its database load at once. The map is rebuilt when it is turned on again.</Help>
+            <Button variant="outline" disabled={change.isPending} onClick={() => change.mutate(false)}>
+              Turn off
+            </Button>
+          </>
+        ) : (
+          <Button variant="outline" onClick={() => setAsking(true)}>
+            Turn on
+          </Button>
+        )}
+        {!asking && <ErrorBox error={change.error} />}
+      </CardContent>
+      <Dialog open={asking} onOpenChange={(open) => !open && !change.isPending && setAsking(false)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Turn on the campaign globe?</DialogTitle>
+            <DialogDescription>It adds database load and slows campaigns down.</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3 text-sm">
+            <p>
+              The globe records every card update and every delivery receipt a second time for the map. In the lab, campaigns sent 5 to 8 per
+              cent fewer cards per second with the globe on.
+            </p>
+            <p>
+              Turning it on rebuilds the map from the cards of all campaigns. With large campaigns this takes a while; the map fills in as it
+              goes.
+            </p>
+          </div>
+          <ErrorBox error={change.error} />
+          <DialogFooter>
+            <Button variant="outline" disabled={change.isPending} onClick={() => setAsking(false)}>
+              Cancel
+            </Button>
+            <Button disabled={change.isPending} onClick={() => change.mutate(true)}>
+              Turn on
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </Card>
+  )
+}
+
 function Settings() {
   const q = useQuery({ queryKey: ["settings"], queryFn: settingsAPI.get })
   if (q.isLoading) return <Loading />
@@ -110,6 +177,7 @@ function Settings() {
   return (
     <div className="space-y-6">
       <EditableSettings key={s.updated_at ?? "initial"} s={s} />
+      <GlobeSwitch s={s} />
       <Card>
         <CardHeader>
           <CardTitle>SMSC link</CardTitle>
@@ -175,7 +243,7 @@ function Settings() {
 export default function SettingsPage() {
   return (
     <div className="max-w-5xl space-y-6">
-      <PageHeader title="Settings" description="Rules for starting and sending campaigns, how long SMS are kept, and the engine's configuration." />
+      <PageHeader title="Settings" description="Rules for starting and sending campaigns, how long SMS are kept, the campaign globe and the engine's configuration." />
       <RequirePermission need="admin">
         <Settings />
       </RequirePermission>

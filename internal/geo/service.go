@@ -7,18 +7,22 @@ import (
 	"math"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"go.uber.org/zap"
 )
 
 // Service is the campaign globe: the projector of real campaigns, the
-// simulator and the reads behind the API.
+// simulator and the reads behind the API. It is optional (switch.go).
 type Service struct {
 	store     *Store
 	projector *Projector
 	sim       *Simulator
 	logger    *zap.Logger
+
+	on   atomic.Bool   // the stored switch, as last read or changed
+	wake chan struct{} // a change to apply now
 
 	mu        sync.Mutex
 	switches  *SwitchTable
@@ -46,6 +50,7 @@ func NewService(db *sql.DB, logger *zap.Logger) *Service {
 		issues:    map[string]issueCache{},
 		firstSeen: map[string]time.Time{},
 		samples:   map[string][]sample{},
+		wake:      make(chan struct{}, 1),
 	}
 	s.projector = NewProjector(db, s.Switches, logger.Named("projector"))
 	s.sim = NewSimulator(db, logger.Named("simulator"))
@@ -90,9 +95,63 @@ func (s *Service) ReloadSwitches(ctx context.Context) error {
 	return nil
 }
 
-// Run starts the projector and the simulator and keeps the switch table
-// fresh (also when another engine imported it) until ctx ends.
+// switchPoll is how often the engine reads the stored switch, which follows
+// a change made through another engine on the same database.
+const switchPoll = 5 * time.Second
+
+// Enabled says whether the campaign globe is on.
+func (s *Service) Enabled() bool { return s.on.Load() }
+
+// Changed applies a switch the caller has just stored, without waiting for
+// the next read.
+func (s *Service) Changed(on bool) {
+	s.on.Store(on)
+	select {
+	case s.wake <- struct{}{}:
+	default:
+	}
+}
+
+// Run follows the stored switch until ctx ends. While the globe is on it runs
+// the projector and the simulator and keeps the switch table fresh (also when
+// another engine imported it); while it is off none of them runs.
 func (s *Service) Run(ctx context.Context) {
+	running := false
+	stop := func() {}
+	defer func() { stop() }()
+	t := time.NewTicker(switchPoll)
+	defer t.Stop()
+	for {
+		on, err := Stored(ctx, s.store.db)
+		switch {
+		case err != nil:
+			if ctx.Err() == nil {
+				s.logger.Warn("read the campaign globe switch", zap.Error(err))
+			}
+		case on && !running:
+			runCtx, cancel := context.WithCancel(ctx)
+			stop, running = cancel, true
+			go s.runOn(runCtx)
+			s.logger.Info("campaign globe on")
+		case !on && running:
+			stop()
+			stop, running = func() {}, false
+			s.logger.Info("campaign globe off")
+		}
+		if err == nil {
+			s.on.Store(on)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		case <-s.wake:
+		}
+	}
+}
+
+// runOn runs the projector and the simulator until ctx ends.
+func (s *Service) runOn(ctx context.Context) {
 	if err := s.ReloadSwitches(ctx); err != nil && ctx.Err() == nil {
 		s.logger.Warn("load serving switches", zap.Error(err))
 	}

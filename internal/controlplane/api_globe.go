@@ -18,10 +18,26 @@ import (
 // Campaign globe (docs/campaign-globe.md): the same reads for real campaigns
 // (/campaigns/:id/globe...) and simulations (/simulations/:id/globe...).
 
-// SetGeo enables the campaign globe.
+// SetGeo gives the API the campaign globe, which is on or off by its setting.
 func (a *API) SetGeo(s *geo.Service) { a.geo = s }
 
+// globeOn answers every globe request while the globe is off: 409 with
+// campaign_globe "off", and can_turn_on when the caller may turn it on in
+// the settings (admin). The globe page and widgets show that state.
+func (a *API) globeOn(c *gin.Context) {
+	if a.geo != nil && a.geo.Enabled() {
+		return
+	}
+	c.Set("ota.error", "the campaign globe is off")
+	c.AbortWithStatusJSON(http.StatusConflict, gin.H{
+		"error":          "The campaign globe is off.",
+		"campaign_globe": "off",
+		"can_turn_on":    roleAllows(currentPrincipal(c).Role, permAdmin),
+	})
+}
+
 func (a *API) registerGlobeRoutes(v1 *gin.RouterGroup, read, operate, admin gin.HandlerFunc) {
+	v1 = v1.Group("", a.globeOn)
 	v1.GET("/campaigns/:id/globe", read, a.globeSummary(false))
 	v1.GET("/campaigns/:id/globe/cells", read, a.globeCells(false))
 	v1.GET("/campaigns/:id/globe/issues", read, a.globeIssues(false))
@@ -60,9 +76,6 @@ type globeSummaryView struct {
 
 // globeSource resolves the campaign or simulation of the request.
 func (a *API) globeSource(c *gin.Context, simulated bool) (geo.Tables, string, *globeSummaryView, error) {
-	if a.geo == nil {
-		return geo.Tables{}, "", nil, errConflict("The campaign globe is not enabled on this engine.")
-	}
 	id, err := pathUUID(c, "id")
 	if err != nil {
 		return geo.Tables{}, "", nil, err
@@ -228,9 +241,6 @@ func (a *API) globeCellSIMs(simulated bool) gin.HandlerFunc {
 // ---- simulations ----
 
 func (a *API) simulator() (*geo.Simulator, error) {
-	if a.geo == nil {
-		return nil, errConflict("The campaign globe is not enabled on this engine.")
-	}
 	return a.geo.Simulator(), nil
 }
 
@@ -373,10 +383,6 @@ func (a *API) addSimulationIssue(c *gin.Context) {
 // ---- location tables ----
 
 func (a *API) getLocations(c *gin.Context) {
-	if a.geo == nil {
-		a.fail(c, errConflict("The campaign globe is not enabled on this engine."))
-		return
-	}
 	t, err := a.geo.Locations(c.Request.Context())
 	if err != nil {
 		a.fail(c, err)
@@ -386,10 +392,6 @@ func (a *API) getLocations(c *gin.Context) {
 }
 
 func (a *API) listLocationSwitches(c *gin.Context) {
-	if a.geo == nil {
-		a.fail(c, errConflict("The campaign globe is not enabled on this engine."))
-		return
-	}
 	rows, err := a.geo.SwitchRows(c.Request.Context())
 	if err != nil {
 		a.fail(c, err)
@@ -400,10 +402,6 @@ func (a *API) listLocationSwitches(c *gin.Context) {
 
 func (a *API) importLocations(cells bool) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		if a.geo == nil {
-			a.fail(c, errConflict("The campaign globe is not enabled on this engine."))
-			return
-		}
 		file, _, err := c.Request.FormFile("file")
 		if err != nil {
 			a.fail(c, errBadRequest("Send the CSV as the multipart field \"file\"."))

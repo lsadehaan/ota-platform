@@ -5,6 +5,14 @@ is doing, and which areas fail clearly more often than the rest of the campaign 
 network issues). The API is in `api-v1.md` (Campaign globe); this document covers where
 the positions come from, the data model, the detection and the web element.
 
+The globe is optional and off by default: an admin turns it on in the engine's settings
+(Settings, Campaign globe; `campaign_globe` in `PUT /settings`). Off, none of its work runs:
+its two triggers do not exist, nothing is queued, the engine runs no projector and no
+simulator, and its API answers 409 with `campaign_globe: "off"`. On, it costs the campaign
+chain 5 to 8 per cent of its cards per second in the lab (telco-lab docs/perf-chain.md,
+13 December 2026), mostly in Postgres. Turning it on creates the triggers and queues every
+card of every campaign again, so the projector rebuilds the totals from the current states.
+
 The browser never receives single cards. The engine keeps running totals per map cell and
 outcome; a client asks for the cells of what it shows (at most 20,000) and then only for
 the cells that changed. Single cards appear only in the list of one cell.

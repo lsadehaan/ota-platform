@@ -15,13 +15,15 @@ import (
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
+	"ota-platform/internal/geo"
 	"ota-platform/internal/keyrotation"
 	"ota-platform/internal/pipeline"
 )
 
 // Engine settings an admin changes in the console (table engine_settings,
 // one row): who must approve a campaign before it starts, the send window
-// new campaigns get, how long the message log keeps SMS. Every change is
+// new campaigns get, how long the message log keeps SMS, whether the
+// campaign globe runs (off by default, geo/switch.go). Every change is
 // in the audit trail. The rest of the engine's configuration comes from its
 // environment and is shown read-only.
 
@@ -38,6 +40,7 @@ type engineSettings struct {
 	StartApproval        string          `gorm:"column:start_approval"`
 	DefaultSendWindow    json.RawMessage `gorm:"column:default_send_window;type:jsonb"`
 	MessageRetentionDays int             `gorm:"column:message_retention_days"`
+	CampaignGlobe        bool            `gorm:"column:campaign_globe"`
 	UpdatedBy            *string         `gorm:"column:updated_by"`
 	UpdatedAt            *time.Time      `gorm:"column:updated_at"`
 }
@@ -95,6 +98,7 @@ type settingsView struct {
 	StartApproval        string               `json:"start_approval"`
 	DefaultSendWindow    *pipeline.SendWindow `json:"default_send_window"`
 	MessageRetentionDays int                  `json:"message_retention_days"`
+	CampaignGlobe        bool                 `json:"campaign_globe"`
 	UpdatedBy            *string              `json:"updated_by"`
 	UpdatedAt            *time.Time           `json:"updated_at"`
 	// The SMSC link's rate cap, changed on the SMSC link page.
@@ -159,7 +163,7 @@ func (a *API) settingsView(ctx context.Context) (settingsView, error) {
 	version, commit := buildInfo()
 	return settingsView{
 		StartApproval: s.StartApproval, DefaultSendWindow: win, MessageRetentionDays: s.MessageRetentionDays,
-		UpdatedBy: s.UpdatedBy, UpdatedAt: utcPtr(s.UpdatedAt), SMSCRateCap: link.RateCap,
+		CampaignGlobe: s.CampaignGlobe, UpdatedBy: s.UpdatedBy, UpdatedAt: utcPtr(s.UpdatedAt), SMSCRateCap: link.RateCap,
 		ProductName: a.runtime.ProductName, SimViewURL: a.runtime.SimViewURL, Lab: a.runtime.Lab,
 		Instance: a.instance, Version: version, Commit: commit, DefaultMaxAttempts: 1,
 		Environment: engineEnvironment(),
@@ -177,8 +181,9 @@ func (a *API) getSettings(c *gin.Context) {
 }
 
 // putSettings: PUT /settings (admin) with any of start_approval,
-// default_send_window (null removes it) and message_retention_days. A new
-// retention applies to the message log at once.
+// default_send_window (null removes it), message_retention_days and
+// campaign_globe. A new retention applies to the message log at once;
+// turning the globe on rebuilds its projection from the current card states.
 func (a *API) putSettings(c *gin.Context) {
 	var req map[string]json.RawMessage
 	if err := bindJSON(c, &req); err != nil {
@@ -231,6 +236,16 @@ func (a *API) putSettings(c *gin.Context) {
 				updates["message_retention_days"] = n
 				changes = append(changes, "message retention "+retentionText(before.MessageRetentionDays)+" → "+retentionText(n))
 			}
+		case "campaign_globe":
+			var on bool
+			if json.Unmarshal(raw, &on) != nil {
+				a.fail(c, errInvalid("campaign_globe must be true or false."))
+				return
+			}
+			if on != before.CampaignGlobe {
+				updates["campaign_globe"] = on
+				changes = append(changes, "campaign globe "+onOff(before.CampaignGlobe)+" → "+onOff(on))
+			}
 		default:
 			a.fail(c, errInvalid("%s is not a setting that can be changed here.", k))
 			return
@@ -244,13 +259,28 @@ func (a *API) putSettings(c *gin.Context) {
 				return err
 			}
 			if n, ok := updates["message_retention_days"].(int); ok {
-				return ApplyMessageRetention(ctx, tx, n)
+				if err := ApplyMessageRetention(ctx, tx, n); err != nil {
+					return err
+				}
+			}
+			if on, ok := updates["campaign_globe"].(bool); ok {
+				if on {
+					return geo.TurnOn(ctx, tx.Statement.ConnPool)
+				}
+				return geo.TurnOff(ctx, tx.Statement.ConnPool)
 			}
 			return nil
 		})
+		if pe := pgError(err); pe != nil && pe.Code == "55P03" { // lock_not_available
+			a.fail(c, errConflict("The campaign globe could not be switched while campaigns write card states. Try again."))
+			return
+		}
 		if err != nil {
 			a.fail(c, err)
 			return
+		}
+		if on, ok := updates["campaign_globe"].(bool); ok && a.geo != nil {
+			a.geo.Changed(on)
 		}
 		sort.Strings(changes)
 		auditObject(c, "settings", "engine", strings.Join(changes, "; "))
@@ -270,6 +300,13 @@ func windowText(w *pipeline.SendWindow) string {
 		return "none"
 	}
 	return w.String()
+}
+
+func onOff(on bool) string {
+	if on {
+		return "on"
+	}
+	return "off"
 }
 
 func retentionText(days int) string {

@@ -50,6 +50,9 @@ contract, version 2). Without a console none of it is needed.
 product roles that may also open a page (Key imports: `key_custodian`). An engine without
 the web app (`OTA_WEB_DIR` unset) lists no pages and no widgets, and its only capabilities
 are `metrics` and, with `OTA_IDENTITY_SECRET` set, `identity`. `version` and `commit` come from the build.
+The capability `campaign_globe` is listed while the campaign globe is on (engine settings, off by
+default). The globe page and widget stay listed either way: while the globe is off they say
+so, with a link to the settings for an admin.
 
 ## Metrics
 
@@ -86,6 +89,10 @@ composed, cancelable) with `{kind: "campaign", id, instance, label}`; a host tha
 
 `<idnteq-ota-campaign-globe>` is described in `campaign-globe.md`. `no-summary` leaves out
 its ring and outcomes, for a host that shows the overview beside it.
+
+While the campaign globe is off, the globe element shows "The campaign globe is off." (with a
+link to the engine's settings for an admin, `settings-link` or `<base>settings/`), and the
+overview shows a campaign's card counts from the campaign itself, without local issues.
 
 Both read the campaign globe API (`/api/v1/campaigns/:id/globe`, `/issues`) with the
 browser's cookies: behind the console that is the console's sign-in, forwarded as the

@@ -14,6 +14,12 @@
 //   instance              the engine's instance id, passed on in events
 //   campaign-link         link of the campaign's name, {id} replaced by its id;
 //                         default <base>campaigns/view/?id={id}
+//   settings-link         link to the engine's settings for a simulation while
+//                         the globe is off; default <base>settings/
+//
+// While the campaign globe is off in the engine's settings, a campaign shows
+// its card counts from the campaign itself (no local issues); a simulation
+// says that the globe is off.
 // Properties
 //   authorization         Authorization header value (absent: the site's cookies)
 // Events (bubble, composed)
@@ -21,9 +27,21 @@
 //                         the name is chosen; preventDefault() keeps the link
 //                         from opening
 
-import { ApiFailure, GlobeClient, type GlobeSource } from "./client"
-import { apiBase, esc, legendHTML, productBase, ringHTML, SIMULATED_BAND, SUMMARY_CSS, takeEarlyProperty } from "./common"
-import { fmt, pct, type GlobeSummary, type IssuesResult, OUTCOME_LABEL } from "./model"
+import { ApiFailure, type CampaignWithStats, GlobeClient, type GlobeSource } from "./client"
+import {
+  apiBase,
+  esc,
+  globeOff,
+  globeOffHTML,
+  legendHTML,
+  OFF_CSS,
+  productBase,
+  ringHTML,
+  SIMULATED_BAND,
+  SUMMARY_CSS,
+  takeEarlyProperty,
+} from "./common"
+import { fmt, O, OUTCOME_COLOR, OUTCOMES, pct, type GlobeSummary, type IssuesResult, OUTCOME_LABEL } from "./model"
 
 const POLL = 3000
 const POLL_ISSUES = 10000
@@ -49,7 +67,8 @@ a:hover { color: var(--c-accent-2, #9bebff); }
 .issues.found { color: var(--c-crit-2, #ff8a99); }
 .error { color: var(--c-crit-2, #ff8a99); font-size: var(--fs-small, 12px); }
 .empty { color: var(--c-text-2, #93a7c2); padding: var(--s-4, 16px) 0; }
-${SUMMARY_CSS}`
+${SUMMARY_CSS}
+${OFF_CSS}`
 
 const TONE: Record<string, string> = {
   running: "run",
@@ -74,6 +93,11 @@ export class CampaignOverview extends HTMLElement {
   private issues: IssuesResult | null = null
   private error: string | null = null
   private empty: string | null = null
+  // While the globe is off: the campaign's own counts (stats), or for a
+  // simulation the off message (offHTML).
+  private stats: CampaignWithStats | null = null
+  private offHTML: string | null = null
+  private settled: { at: number; n: number }[] = []
   private timers: number[] = []
   private generation = 0
   private restartFrame = 0
@@ -131,6 +155,9 @@ export class CampaignOverview extends HTMLElement {
     this.issues = null
     this.error = null
     this.empty = null
+    this.stats = null
+    this.offHTML = null
+    this.settled = []
     this.render()
     const every = (ms: number, fn: () => void) => {
       fn()
@@ -153,6 +180,8 @@ export class CampaignOverview extends HTMLElement {
         this.summary = null
         this.issues = null
         this.empty = null
+        this.stats = null
+        this.settled = []
         this.loadSummary(gen)
         this.loadIssues(gen)
       }
@@ -169,19 +198,73 @@ export class CampaignOverview extends HTMLElement {
 
   private async loadSummary(gen: number) {
     if (!this.client || !this.source) return
+    const source = this.source
     try {
-      const s = await this.client.summary(this.source)
+      const s = await this.client.summary(source)
       if (gen !== this.generation) return
       this.summary = s
+      this.stats = null
+      this.offHTML = null
       this.error = null
       this.render()
     } catch (e) {
-      if (gen === this.generation) this.fail(e)
+      if (gen !== this.generation) return
+      const off = globeOff(e)
+      if (!off) return this.fail(e)
+      this.summary = null
+      this.issues = null
+      if (source.kind === "simulation") {
+        this.offHTML = globeOffHTML(this, off.canTurnOn)
+        this.render()
+        return
+      }
+      try {
+        const c = await this.client.campaign(source.id)
+        if (gen !== this.generation) return
+        this.stats = c
+        this.error = null
+        const s = c.stats
+        this.settled.push({ at: Date.now(), n: s.completed + s.failed + s.unknown + s.skipped })
+        this.settled = this.settled.filter((x) => Date.now() - x.at <= 60_000)
+        this.render()
+      } catch (e2) {
+        if (gen === this.generation) this.fail(e2)
+      }
     }
   }
 
+  /** The campaign's counts as a summary for the ring, with the rate over the last minute. */
+  private statsSummary(c: CampaignWithStats): GlobeSummary {
+    const s = c.stats
+    const totals = OUTCOMES.map(() => 0)
+    totals[O.not_started] = s.pending
+    totals[O.waiting] = s.queued + s.in_progress
+    totals[O.done] = s.completed
+    totals[O.other_failed] = s.failed
+    totals[O.no_reply] = s.unknown
+    totals[O.skipped] = s.skipped
+    const settled = s.completed + s.failed + s.unknown + s.skipped
+    const first = this.settled[0]
+    const secs = first ? (Date.now() - first.at) / 1000 : 0
+    const rate = first && secs >= 5 ? Math.max(0, settled - first.n) / secs : 0
+    return {
+      simulated: false,
+      outcomes: [...OUTCOMES],
+      totals,
+      unlocated: OUTCOMES.map(() => 0),
+      sims: s.total,
+      settled,
+      rate_per_sec: rate,
+      eta_seconds: rate > 0 ? (s.total - settled) / rate : null,
+      cursor: 0,
+      levels: [],
+      max_cells: 0,
+      campaign: { id: c.id, name: c.name, status: c.status },
+    } as GlobeSummary
+  }
+
   private async loadIssues(gen: number) {
-    if (!this.client || !this.source) return
+    if (!this.client || !this.source || this.stats || this.offHTML) return
     try {
       const r = await this.client.issues(this.source)
       if (gen !== this.generation) return
@@ -212,7 +295,11 @@ export class CampaignOverview extends HTMLElement {
 
   private render() {
     const wrap = this.root.querySelector(".wrap")!
-    const s = this.summary
+    if (this.offHTML) {
+      wrap.innerHTML = this.offHTML
+      return
+    }
+    const s = this.summary ?? (this.stats ? this.statsSummary(this.stats) : null)
     let html = ""
     if (this.error) html += `<div class="error">${esc(this.error)}</div>`
     if (!s) {
@@ -228,7 +315,7 @@ export class CampaignOverview extends HTMLElement {
         : `<span class="name" title="${esc(name)}">${esc(name)}</span>`
     html += `<div class="head">${nameHTML}<span class="chip ${TONE[status] ?? ""}">${esc(status.replace(/_/g, " "))}</span></div>`
     if (s.simulated) html += SIMULATED_BAND
-    html += ringHTML(s, "") + legendHTML(s, "")
+    html += ringHTML(s, "") + (this.summary ? legendHTML(s, "") : statsLegendHTML(s))
     const list = this.issues?.issues ?? []
     if (this.issues) {
       if (list.length) {
@@ -242,6 +329,23 @@ export class CampaignOverview extends HTMLElement {
     }
     wrap.innerHTML = html
   }
+}
+
+/** The campaign's own counts: they tell failed and unknown apart, not the kinds of failure. */
+function statsLegendHTML(s: GlobeSummary): string {
+  const rows: [string, string, number][] = [
+    [OUTCOME_COLOR.done, "done", s.totals[O.done]],
+    [OUTCOME_COLOR.waiting, OUTCOME_LABEL.waiting, s.totals[O.waiting]],
+    [OUTCOME_COLOR.other_failed, "failed", s.totals[O.other_failed]],
+    [OUTCOME_COLOR.no_reply, "outcome unknown", s.totals[O.no_reply]],
+  ]
+  if (s.totals[O.skipped] > 0) rows.push([OUTCOME_COLOR.skipped, "skipped", s.totals[O.skipped]])
+  let html = `<div class="legend">`
+  for (const [color, label, n] of rows) {
+    html += `<div class="row"><span><span style="color:${color}" aria-hidden="true">●</span> ${label}</span><span class="num">${fmt.format(n)}</span></div>`
+  }
+  html += `<div class="row dim"><span><span aria-hidden="true">○</span> ${OUTCOME_LABEL.not_started}</span><span class="num">${fmt.format(s.totals[O.not_started])}</span></div>`
+  return html + `</div>`
 }
 
 if (!customElements.get("idnteq-ota-campaign-overview")) customElements.define("idnteq-ota-campaign-overview", CampaignOverview)

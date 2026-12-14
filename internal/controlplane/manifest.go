@@ -77,6 +77,10 @@ func (a *API) getManifest(c *gin.Context) {
 	if a.identity.Enabled() {
 		caps = append(caps, "identity")
 	}
+	// The globe page and widget stay listed: while the globe is off they say so.
+	if a.geo != nil && a.geo.Enabled() {
+		caps = append(caps, "campaign_globe")
+	}
 	c.Header("Cache-Control", "no-cache")
 	c.JSON(http.StatusOK, integration.Manifest{
 		Contract:     integration.Contract,

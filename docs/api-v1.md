@@ -432,6 +432,11 @@ cards. The engine keeps running totals per map cell and outcome; clients never g
 cards except in the list of one cell. Data model, location sources and detection:
 `campaign-globe.md`.
 
+The globe is optional and off by default (`campaign_globe` in [Settings](#settings)). While
+it is off every request below, the simulations and the location tables included, answers
+`409 {"error": "The campaign globe is off.", "campaign_globe": "off", "can_turn_on": bool}`;
+`can_turn_on` is true for an admin.
+
 Outcomes, in the order of every count array: `not_started, waiting, done, not_delivered,
 refused, no_reply, other_failed, skipped`. Map cells are S2 cells at levels 2, 4, 6, 8, 10
 and 12 (about 1,800 km to 2 km across), named by their S2 token.
@@ -504,8 +509,8 @@ etc., `GET /caps` etc. (CAP upload and inspection), `GET /debug/...` (admin): en
 
 | Method and path | Permission | Body / result |
 |---|---|---|
-| `GET /settings` | read | `{data: {start_approval, default_send_window, message_retention_days, updated_by, updated_at, smsc_rate_cap_sms_per_sec, product_name, sim_view_url, lab, instance, version, commit, default_max_attempts, environment: [{name, value}]}}` |
-| `PUT /settings` | admin | any of `{start_approval, default_send_window, message_retention_days}`; another field answers 422. Audited with the old and new values |
+| `GET /settings` | read | `{data: {start_approval, default_send_window, message_retention_days, campaign_globe, updated_by, updated_at, smsc_rate_cap_sms_per_sec, product_name, sim_view_url, lab, instance, version, commit, default_max_attempts, environment: [{name, value}]}}` |
+| `PUT /settings` | admin | any of `{start_approval, default_send_window, message_retention_days, campaign_globe}`; another field answers 422. Audited with the old and new values |
 
 - `start_approval`: `off`, `key_changes` (key rotations: `key_rotation` campaigns and the
   SCP81 PSK rotation need a second person's approval) or `all` (every campaign).
@@ -513,6 +518,11 @@ etc., `GET /caps` etc. (CAP upload and inspection), `GET /debug/...` (admin): en
 - `message_retention_days`: 0 keeps every SMS; otherwise the message log drops SMS older
   than this (a TimescaleDB retention policy on `message_history`, applied at once and at
   engine start). Campaign results keep each card's last PoR.
+- `campaign_globe`: whether the [campaign globe](#campaign-globe) runs, `false` by default.
+  It adds database work to every card state and delivery receipt (5 to 8 per cent fewer
+  cards per second in the lab chain). Turning it on rebuilds its totals from the card states
+  of all campaigns; turning it off drops its triggers and stops its projector and simulator.
+  Answers 409 when the switch has to wait more than 15 seconds for running campaigns.
 - `environment`: the engine's `ENGINE_*`, `PLANNER_*`, `CAMPAIGN_*`, `SMPP_*`, `OTA_*`,
   `SCP81_*`, `OTEL_*` and `ALLOWED_ORIGINS` variables, read-only; names with PASSWORD,
   SECRET, KEY, TOKEN, CREDENTIAL, DATABASE_URL or DSN are left out.
