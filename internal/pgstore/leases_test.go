@@ -183,9 +183,9 @@ func TestOverdue(t *testing.T) {
 	s := NewLeaseStore(f.db)
 	c1, c2, c3 := f.card(), f.card(), f.card()
 	a := f.campaign("running", time.Now())
-	f.state(a, c1, "awaiting_dlr", 5*time.Minute) // overdue
+	f.state(a, c1, "awaiting_dlr", 5*time.Minute)  // overdue
 	f.state(a, c2, "awaiting_por", 10*time.Second) // not yet
-	f.state(a, c3, "pending", 5*time.Minute)      // not waiting
+	f.state(a, c3, "pending", 5*time.Minute)       // not waiting
 	rows, err := s.Overdue(ctx, time.Minute)
 	if err != nil {
 		t.Fatal(err)
