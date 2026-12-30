@@ -24,4 +24,4 @@ sudo ./bench.py run --bin bin --snapshot full  --label full-slow --delay-ms 5000
 
 Every run starts from a fresh copy of the snapshot. `migrate` brings a snapshot to the schema of a newer build.
 
-Results of the engine's storage work: [docs/design/engine-storage-and-scaling.md](../../docs/design/engine-storage-and-scaling.md).
+Results of the engine's storage work: [docs/benchmarks/2026-12-30-engine-storage.md](../../docs/benchmarks/2026-12-30-engine-storage.md).

@@ -1,7 +1,7 @@
 # Engine storage and scaling
 
 How the engine uses its database, so that a campaign runs faster, stays fast on a full database, and several engines
-can share the work. Results per step are at the end.
+can share the work.
 
 Status: plan. Each step is its own pull request and is measured before the next one starts.
 
@@ -224,4 +224,4 @@ Open, for the owner:
 
 ## Results
 
-Filled in by each step.
+In [benchmarks/2026-12-30-engine-storage.md](../benchmarks/2026-12-30-engine-storage.md), with one row per step.
