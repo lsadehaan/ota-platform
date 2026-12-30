@@ -16,6 +16,7 @@ import (
 	"ota-platform/internal/db"
 	"ota-platform/internal/execstate"
 	"ota-platform/internal/pipeline"
+	"ota-platform/internal/store"
 )
 
 const (
@@ -309,6 +310,12 @@ func (cs *CampaignService) RetryFailed(ctx context.Context, id uuid.UUID) error 
 		}
 		first := cmds[0].Sequence
 		reset, err := cs.query.ResetFailedCards(ctx, tx, id, first, now)
+		var differ *store.TotalsError
+		if errors.As(err, &differ) {
+			cs.logger.Warn("retry refused", zap.String("campaign_id", id.String()), zap.Error(err))
+			return errConflict("%d of the campaign's %d cards are no longer stored in detail, so it cannot be retried.",
+				differ.Totals.Total-differ.States.Total, differ.Totals.Total)
+		}
 		if err != nil {
 			return err
 		}

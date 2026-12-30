@@ -148,6 +148,29 @@ func TestTotalsFollowTheStates(t *testing.T) {
 	}
 }
 
+// A campaign whose old states were dropped cannot be retried: it could never
+// be closed again.
+func TestRetryNeedsAllStates(t *testing.T) {
+	database := testdb.DB(t)
+	one, two := uuid.NewString(), uuid.NewString()
+	campaign := startedCampaign(t, database, one, two)
+	for _, card := range []string{one, two} {
+		ev := stateChange(campaign, card, 1)
+		ev.Status = "failed"
+		if _, err := writeCardStateBatch(context.Background(), database, []pipeline.CardStateChange{ev}, zap.NewNop()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	database.Exec(`DELETE FROM card_states WHERE campaign_id = ? AND card_id = ?`, campaign, two)
+	var differ *store.TotalsError
+	if _, err := NewQueryStore(database).ResetFailedCards(context.Background(), nil, uuid.MustParse(campaign), 1, time.Now()); !errors.As(err, &differ) {
+		t.Fatalf("retry without all states: %v", err)
+	}
+	if n := storedRows(t, database, campaign); n != 2 {
+		t.Fatalf("%d rows, want the 2 of the first card", n)
+	}
+}
+
 // Wrong totals keep a campaign from being closed.
 func TestFinishCampaignChecksTotals(t *testing.T) {
 	database := testdb.DB(t)

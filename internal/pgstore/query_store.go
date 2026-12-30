@@ -283,7 +283,8 @@ func (s *QueryStore) AbortCampaign(ctx context.Context, tx *gorm.DB, campaignID 
 }
 
 // ResetFailedCards appends a pending row (retry_count 0, no error) at step
-// for every card whose latest state is failed, and returns their IDs.
+// for every card whose latest state is failed, and returns their IDs. A
+// campaign that no longer has all its states gives a store.TotalsError.
 func (s *QueryStore) ResetFailedCards(ctx context.Context, tx *gorm.DB, campaignID uuid.UUID, step int, updatedAt time.Time) ([]uuid.UUID, error) {
 	var ids []uuid.UUID
 	err := s.conn(ctx, tx).Transaction(func(conn *gorm.DB) error {
@@ -293,6 +294,19 @@ func (s *QueryStore) ResetFailedCards(ctx context.Context, tx *gorm.DB, campaign
 		}
 		if err := lockTotals(conn, campaignID); err != nil {
 			return err
+		}
+		// The campaign ends again when all its states say so, which they cannot
+		// if retention has dropped some.
+		totals, err := NewQueryStore(conn).CampaignStats(ctx, campaignID)
+		if err != nil {
+			return err
+		}
+		states, err := CountCampaign(ctx, conn, campaignID)
+		if err != nil {
+			return err
+		}
+		if states != totals {
+			return &store.TotalsError{Totals: totals, States: states}
 		}
 		if err := conn.Raw(`
 			INSERT INTO card_states
