@@ -3,8 +3,6 @@ package pipeline
 import (
 	"context"
 	"hash/fnv"
-	"os"
-	"strconv"
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/metric"
@@ -44,26 +42,27 @@ func (s MessageLogShards) Len() int {
 	return n
 }
 
-func NewBus() *Bus {
-	plannerBatch := envInt("PLANNER_CLAIM_BATCH_SIZE", 5000)
-	bufSize := envInt("ENGINE_CHANNEL_BUFFER", plannerBatch*5)
-	// Writer channels get larger buffers to absorb bursts — each card
-	// generates ~4 message log events and ~2 state changes, so these
-	// channels see higher throughput than the event channels.
-	msgLogBuf := envInt("ENGINE_MSG_LOG_BUFFER", 100000)
-	msgLog := make(MessageLogShards, envInt("ENGINE_MSG_WRITER_WORKERS", 4))
+// BusConfig sizes the channels.
+type BusConfig struct {
+	Events         int // buffer of each event channel
+	MessageLog     int // buffer of the message log, over all writers
+	MessageWriters int // message log channels, one per writer
+	CardStates     int // buffer of the card state channel
+}
+
+func NewBus(cfg BusConfig) *Bus {
+	msgLog := make(MessageLogShards, cfg.MessageWriters)
 	for i := range msgLog {
-		msgLog[i] = make(chan MessageLogAction, max(msgLogBuf/len(msgLog), 1))
+		msgLog[i] = make(chan MessageLogAction, max(cfg.MessageLog/len(msgLog), 1))
 	}
-	cardStateBuf := envInt("ENGINE_CARD_STATE_BUFFER", 50000)
 	return &Bus{
-		ActivateCh:  make(chan CardEvent, bufSize),
+		ActivateCh:  make(chan CardEvent, cfg.Events),
 		FollowUps:   NewEventQueue(),
-		SendSMSCh:   make(chan SendSMSMessage, bufSize),
-		DLRCh:       make(chan CardEvent, bufSize),
-		MOCh:        make(chan CardEvent, bufSize),
+		SendSMSCh:   make(chan SendSMSMessage, cfg.Events),
+		DLRCh:       make(chan CardEvent, cfg.Events),
+		MOCh:        make(chan CardEvent, cfg.Events),
 		MessageLog:  msgLog,
-		CardStateCh: make(chan CardStateChange, cardStateBuf),
+		CardStateCh: make(chan CardStateChange, cfg.CardStates),
 	}
 }
 
@@ -138,13 +137,4 @@ func (b *Bus) ChannelDepths() map[string]int {
 		"message_log": b.MessageLog.Len(),
 		"card_state":  len(b.CardStateCh),
 	}
-}
-
-func envInt(key string, fallback int) int {
-	if v := os.Getenv(key); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n > 0 {
-			return n
-		}
-	}
-	return fallback
 }

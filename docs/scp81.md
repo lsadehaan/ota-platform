@@ -96,7 +96,7 @@ SCP81 is on when `SCP81_SOCKET_DIR` is set.
 | `SCP81_SESSION_TIMEOUT_SEC`, `SCP81_RESUME_WINDOW_SEC` | session deadline, resume window |
 | `SCP81_MAX_SESSIONS` | sessions at a time |
 | `SCP81_RFM_AID` | default RFM application AID for the templates |
-| `SCP81_AGENT_ID` | `off` drops the SGP.02 Agent ID ('8B') |
+| `SCP81_AGENT_ID` | `on` (default); `off` drops the SGP.02 Agent ID ('8B') |
 
 ## Campaigns and sessions
 

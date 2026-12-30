@@ -6,13 +6,13 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
 
+	"ota-platform/internal/config"
 	"ota-platform/internal/integration"
 )
 
@@ -26,7 +26,7 @@ type runtimeConfig struct {
 	MessageRetentionDays int `json:"message_retention_days"`
 }
 
-func runtimeConfigFromEnv() runtimeConfig {
+func runtimeConfigFromEnv() (runtimeConfig, error) {
 	cfg := runtimeConfig{ProductName: "OTA Platform", SimViewURL: ":8811"}
 	if v, ok := os.LookupEnv("OTA_PRODUCT_NAME"); ok && strings.TrimSpace(v) != "" {
 		cfg.ProductName = strings.TrimSpace(v)
@@ -34,10 +34,9 @@ func runtimeConfigFromEnv() runtimeConfig {
 	if v, ok := os.LookupEnv("OTA_SIM_VIEW_URL"); ok {
 		cfg.SimViewURL = strings.TrimSpace(v) // empty hides the SIM view
 	}
-	if v, err := strconv.ParseBool(os.Getenv("OTA_LAB")); err == nil {
-		cfg.Lab = v
-	}
-	return cfg
+	e := &config.Env{}
+	cfg.Lab = e.Bool("OTA_LAB")
+	return cfg, e.Err()
 }
 
 func (a *API) getRuntimeConfig(c *gin.Context) {

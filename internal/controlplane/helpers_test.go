@@ -78,7 +78,7 @@ func newEnv(t *testing.T) *env {
 	go hub.Run(ctx)
 	qs := pgstore.NewQueryStore(db)
 	ks := keystore.NewStore(db, testWrapper(t), nil)
-	svc := controlplane.NewCampaignService(db, pgstore.NewCoordinationStore(db), qs, hub, log)
+	svc := controlplane.NewCampaignService(db, pgstore.NewCoordinationStore(db), qs, hub, 1000, log)
 	api, err := controlplane.NewAPI(db, svc, qs, ks, pgstore.NewCardCounterReader(db, log), hub, log)
 	if err != nil {
 		t.Fatal(err)

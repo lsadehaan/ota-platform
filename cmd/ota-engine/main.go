@@ -11,8 +11,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -21,9 +19,7 @@ import (
 	"go.uber.org/zap"
 	"gorm.io/gorm"
 
-	"github.com/idnteq/go-smsc/smpp"
 	"ota-platform/internal/bootstrap"
-	"ota-platform/internal/config"
 	"ota-platform/internal/controlplane"
 	"ota-platform/internal/db"
 	"ota-platform/internal/executor"
@@ -51,6 +47,11 @@ func main() {
 }
 
 func run(ctx context.Context, logger *zap.Logger) error {
+	cfg, err := loadConfig()
+	if err != nil {
+		return fmt.Errorf("configuration: %w", err)
+	}
+
 	// 1. OTel
 	shutdownTelemetry, metricsHandler, err := observability.Init(ctx, "ota-engine", integration.InstanceFromEnv(), logger)
 	if err != nil {
@@ -85,7 +86,7 @@ func run(ctx context.Context, logger *zap.Logger) error {
 	}
 
 	// 3. Pipeline bus (Go channels).
-	bus := pipeline.NewBus()
+	bus := pipeline.NewBus(cfg.bus)
 	bus.RegisterMetrics()
 
 	// 4. Stores.
@@ -111,7 +112,7 @@ func run(ctx context.Context, logger *zap.Logger) error {
 
 	// 5. Channel producers.
 	smsProducer := pipeline.NewSMSProducer(bus.SendSMSCh)
-	logProducer := pipeline.NewLogProducer(bus.MessageLog)
+	logProducer := pipeline.NewLogProducer(bus.MessageLog, cfg.msgLogDisabled)
 	throttle := pipeline.NewThrottle()
 	windows := pipeline.NewSendWindows()
 	stateWriter := pipeline.NewChannelCardStateWriter(bus.CardStateCh)
@@ -122,12 +123,11 @@ func run(ctx context.Context, logger *zap.Logger) error {
 	go wsHub.Run(runCtx)
 
 	// 7. Executor.
-	responseTimeout := time.Duration(envInt("ENGINE_RESPONSE_TIMEOUT_SEC", 120)) * time.Second
 	cardWorker := executor.NewService(
 		database,
 		coordination,
 		leases,
-		responseTimeout,
+		cfg.responseTimeout,
 		execKeys,
 		cryptoProvider, // nil: software crypto with the unwrapped keys
 		smsProducer, logProducer, bus.FollowUps, throttle, stateWriter,
@@ -158,37 +158,15 @@ func run(ctx context.Context, logger *zap.Logger) error {
 	cardWorker.SetSendWindows(windows)
 	cardWorker.SetKeyRotator(keyrotation.New(keyStore, database))
 	cardWorker.StartCacheSweeper(runCtx)
-	go cardWorker.RunSweeper(runCtx, time.Duration(envInt("ENGINE_SWEEP_INTERVAL_SEC", 3))*time.Second)
+	go cardWorker.RunSweeper(runCtx, cfg.sweepInterval)
 
 	// 8. Planner.
 	preloader := pgstore.NewBatchPreloader(database, counterStore, keyStore, cardWorker, logger.Named("preloader"))
-	plannerSvc := planner.NewService(database, pipeline.NewPlannerPublisher(bus.ActivateCh), preloader, throttle, logger.Named("planner"))
+	plannerSvc := planner.NewService(database, pipeline.NewPlannerPublisher(bus.ActivateCh), preloader, throttle, cfg.plannerPoll, logger.Named("planner"))
 	plannerSvc.SetSendWindows(windows)
 
 	// 9. In-process SMPP gateway.
-	sourceAddr, sourceTON, sourceNPI, err := transport.SourceAddress(config.GetEnv("SMPP_SOURCE_ADDR", ""),
-		config.GetEnv("SMPP_SOURCE_ADDR_TON", ""), config.GetEnv("SMPP_SOURCE_ADDR_NPI", ""))
-	if err != nil {
-		logger.Fatal("SMPP source address", zap.Error(err))
-	}
-	smppCfg := smpp.Config{
-		Host:           config.GetEnv("SMPP_HOST", "localhost"),
-		Port:           config.GetEnvInt("SMPP_PORT", 2775),
-		SystemID:       config.GetEnv("SMPP_SYSTEM_ID", "smppclient"),
-		Password:       config.GetEnv("SMPP_PASSWORD", "password"),
-		SourceAddr:     sourceAddr,
-		SourceAddrTON:  sourceTON,
-		SourceAddrNPI:  sourceNPI,
-		EnquireLinkSec: config.GetEnvInt("SMPP_ENQUIRE_LINK_SEC", 30),
-	}
-	poolCfg := smpp.PoolConfig{
-		Connections:      config.GetEnvInt("SMPP_CONNECTIONS", 5),
-		WindowSize:       config.GetEnvInt("SMPP_WINDOW_SIZE", 10),
-		DeliverWorkers:   config.GetEnvInt("SMPP_DELIVER_WORKERS", 32),
-		DeliverQueueSize: config.GetEnvInt("SMPP_DELIVER_QUEUE_SIZE", 25000),
-		SubmitTimeout:    time.Duration(config.GetEnvInt("SMPP_SUBMIT_TIMEOUT_SEC", 60)) * time.Second,
-	}
-	gateway := transport.NewInProcessGateway(smppCfg, poolCfg, bus, gwCoordination, msisdnResolver, logger.Named("gateway"))
+	gateway := transport.NewInProcessGateway(cfg.smpp, cfg.pool, bus, gwCoordination, msisdnResolver, logger.Named("gateway"))
 
 	// The engine as a stage of the SMS chain: how full it is (pipeline_stage_*).
 	var rateLimit atomic.Int64
@@ -209,7 +187,7 @@ func run(ctx context.Context, logger *zap.Logger) error {
 	}
 
 	// 10. Campaign service + API.
-	campaignSvc := controlplane.NewCampaignService(database, coordination, queryStore, wsHub, logger.Named("campaign"))
+	campaignSvc := controlplane.NewCampaignService(database, coordination, queryStore, wsHub, cfg.shardSize, logger.Named("campaign"))
 	api, err := controlplane.NewAPI(database, campaignSvc, queryStore, keyStore, counterReader, wsHub, logger.Named("api"))
 	if err != nil {
 		return err
@@ -235,10 +213,10 @@ func run(ctx context.Context, logger *zap.Logger) error {
 	// 11. Workers.
 	var workers sync.WaitGroup
 	go bus.FollowUps.Run(workersCtx)
-	startWorkerPool(workersCtx, &workers, bus.FollowUps.C(), bus.ActivateCh, cardWorker, envInt("ENGINE_ACTIVATE_WORKERS", 64), logger.Named("activate-pool"))
-	startWorkerPool(workersCtx, &workers, nil, bus.DLRCh, cardWorker, envInt("ENGINE_DLR_WORKERS", 128), logger.Named("dlr-pool"))
-	startWorkerPool(workersCtx, &workers, nil, bus.MOCh, cardWorker, envInt("ENGINE_MO_WORKERS", 64), logger.Named("mo-pool"))
-	for i := 0; i < envInt("ENGINE_GATEWAY_WORKERS", 32); i++ {
+	startWorkerPool(workersCtx, &workers, bus.FollowUps.C(), bus.ActivateCh, cardWorker, cfg.activateWorkers, logger.Named("activate-pool"))
+	startWorkerPool(workersCtx, &workers, nil, bus.DLRCh, cardWorker, cfg.dlrWorkers, logger.Named("dlr-pool"))
+	startWorkerPool(workersCtx, &workers, nil, bus.MOCh, cardWorker, cfg.moWorkers, logger.Named("mo-pool"))
+	for range cfg.gatewayWorkers {
 		workers.Add(1)
 		go func() {
 			defer workers.Done()
@@ -257,27 +235,26 @@ func run(ctx context.Context, logger *zap.Logger) error {
 
 	// 12. Batched writers.
 	var writers sync.WaitGroup
-	stateWriterCfg := pgstore.DefaultCardStateWriterConfig()
+	stateWriterCfg := cfg.stateWriter
 	stateWriterCfg.OnFatal = func(err error) {
 		// Fail-stop: the engine's memory has moved past what the database
 		// holds. A restart resumes from the database, where every send
 		// is stored before it left.
 		logger.Fatal("card states cannot be stored, stopping", zap.Error(err))
 	}
-	for i := 0; i < envInt("ENGINE_STATE_WRITER_WORKERS", 4); i++ {
+	for range cfg.stateWriters {
 		writers.Add(1)
 		go func() {
 			defer writers.Done()
 			pgstore.RunCardStateWriter(writersCtx, bus.CardStateCh, database, stateWriterCfg, logger.Named("card-state-writer"))
 		}()
 	}
-	msgWriterCfg := pgstore.DefaultMessageWriterConfig()
 	// One writer per message log channel (ENGINE_MSG_WRITER_WORKERS).
 	for _, ch := range bus.MessageLog {
 		writers.Add(1)
 		go func() {
 			defer writers.Done()
-			pgstore.RunMessageWriter(writersCtx, ch, database, msgWriterCfg, logger.Named("message-writer"))
+			pgstore.RunMessageWriter(writersCtx, ch, database, cfg.msgWriter, logger.Named("message-writer"))
 		}()
 	}
 
@@ -287,7 +264,7 @@ func run(ctx context.Context, logger *zap.Logger) error {
 
 	// 13b. Restart: put the cards of running campaigns that were not sent yet
 	// back in front of the planner. Cards waiting for an answer keep waiting.
-	if err := pgstore.RecoverRunningCampaigns(runCtx, database, envInt("PLANNER_CLAIM_BATCH_SIZE", 5000), logger.Named("recovery")); err != nil {
+	if err := pgstore.RecoverRunningCampaigns(runCtx, database, cfg.plannerBatch, logger.Named("recovery")); err != nil {
 		logger.Error("campaign recovery failed", zap.Error(err))
 	}
 
@@ -303,18 +280,15 @@ func run(ctx context.Context, logger *zap.Logger) error {
 		return fmt.Errorf("gateway start: %w", err)
 	}
 
-	// 16. HTTP: one listener per address in OTA_API_ADDR (comma separated,
-	// e.g. a loopback lab address and a private overlay address).
-	addrs := strings.Split(config.GetEnv("OTA_API_ADDR", ":"+config.GetEnv("OTA_API_PORT", "8080")), ",")
+	// 16. HTTP: one listener per address.
 	srv := &http.Server{
 		Handler:      api.SetupRouter(),
 		ReadTimeout:  30 * time.Second,
 		WriteTimeout: 5 * time.Minute,
 		IdleTimeout:  120 * time.Second,
 	}
-	errCh := make(chan error, len(addrs))
-	for _, addr := range addrs {
-		addr = strings.TrimSpace(addr)
+	errCh := make(chan error, len(cfg.apiAddrs))
+	for _, addr := range cfg.apiAddrs {
 		ln, err := listen(addr)
 		if err != nil {
 			return fmt.Errorf("listen %s: %w", addr, err)
@@ -510,15 +484,6 @@ func watchRunningCampaigns(ctx context.Context, database *gorm.DB, throttle *pip
 			return
 		}
 	}
-}
-
-func envInt(key string, fallback int) int {
-	if v := os.Getenv(key); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n > 0 {
-			return n
-		}
-	}
-	return fallback
 }
 
 // smscLink reports the gateway's bind to the API.

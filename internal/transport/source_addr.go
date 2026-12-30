@@ -1,7 +1,7 @@
 package transport
 
 import (
-	"fmt"
+	"errors"
 	"strconv"
 	"strings"
 )
@@ -33,14 +33,14 @@ func SourceAddress(addr, ton, npi string) (string, byte, byte, error) {
 	if ton != "" {
 		v, err := strconv.ParseUint(ton, 10, 8)
 		if err != nil {
-			return "", 0, 0, fmt.Errorf("source_addr_ton %q: a number from 0 to 255", ton)
+			return "", 0, 0, errors.New("SMPP_SOURCE_ADDR_TON must be a number from 0 to 255")
 		}
 		t = byte(v)
 	}
 	if npi != "" {
 		v, err := strconv.ParseUint(npi, 10, 8)
 		if err != nil {
-			return "", 0, 0, fmt.Errorf("source_addr_npi %q: a number from 0 to 255", npi)
+			return "", 0, 0, errors.New("SMPP_SOURCE_ADDR_NPI must be a number from 0 to 255")
 		}
 		n = byte(v)
 	}

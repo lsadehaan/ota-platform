@@ -48,7 +48,7 @@ services:
       - "8080:8080"
     environment:
       DATABASE_URL: postgres://ota:ota_secret@postgres:5432/ota_platform?sslmode=disable
-      OTA_API_PORT: "8080"
+      OTA_API_ADDR: ":8080"
       OTA_KEYSTORE_MASTER_KEY: ${OTA_KEYSTORE_MASTER_KEY:?set OTA_KEYSTORE_MASTER_KEY to 64 hex digits, e.g. openssl rand -hex 32}
       # Admin key for the API and the console sign-in.
       API_KEY: ${API_KEY:?set API_KEY to the admin key for the API and console, e.g. openssl rand -hex 24}

@@ -26,15 +26,6 @@ type MessageWriterConfig struct {
 	FlushInterval time.Duration
 }
 
-// DefaultMessageWriterConfig returns a MessageWriterConfig populated from
-// environment variables with sensible defaults.
-func DefaultMessageWriterConfig() MessageWriterConfig {
-	return MessageWriterConfig{
-		MaxBatch:      envIntPgstore("ENGINE_MSG_WRITER_BATCH", 10000),
-		FlushInterval: time.Duration(envIntPgstore("ENGINE_MSG_WRITER_FLUSH_MS", 2000)) * time.Millisecond,
-	}
-}
-
 // RunMessageWriter consumes MessageLogAction events from the channel and
 // batch-writes them into the message_history table.
 func RunMessageWriter(ctx context.Context, ch <-chan pipeline.MessageLogAction, database *gorm.DB, cfg MessageWriterConfig, logger *zap.Logger) {

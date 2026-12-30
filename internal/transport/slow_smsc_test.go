@@ -43,12 +43,11 @@ import (
 //
 // Before, nothing in that cycle had a timeout: the engine stopped for good.
 func TestSlowSMSCDoesNotDeadlock(t *testing.T) {
-	t.Setenv("ENGINE_CHANNEL_BUFFER", "2")
 	smsc := startSlowSMSC(t, 5*time.Millisecond)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	bus := pipeline.NewBus()
+	bus := pipeline.NewBus(pipeline.BusConfig{Events: 2, MessageLog: 1000, MessageWriters: 1, CardStates: 1000})
 	go bus.FollowUps.Run(ctx)
 
 	coord := newMemCoord()

@@ -73,9 +73,8 @@ func campaign(t *testing.T, database *gorm.DB, status string, throttle *int, sha
 
 func startPlanner(t *testing.T, database *gorm.DB) (*recordingPublisher, context.CancelFunc) {
 	t.Helper()
-	t.Setenv("PLANNER_POLL_INTERVAL_MS", "20")
 	pub := &recordingPublisher{}
-	svc := NewService(database, pub, nil, pipeline.NewThrottle(), zap.NewNop())
+	svc := NewService(database, pub, nil, pipeline.NewThrottle(), 20*time.Millisecond, zap.NewNop())
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
@@ -183,7 +182,7 @@ func TestShutdownReturnsUnpublishedShard(t *testing.T) {
 	database := testdb.DB(t)
 	camp := campaign(t, database, "running", nil, 1, 3)
 	blocked := blockingPublisher{}
-	svc := NewService(database, blocked, nil, pipeline.NewThrottle(), zap.NewNop())
+	svc := NewService(database, blocked, nil, pipeline.NewThrottle(), 20*time.Millisecond, zap.NewNop())
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {

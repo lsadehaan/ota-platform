@@ -2,6 +2,7 @@ package bootstrap
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/signal"
 	"syscall"
@@ -16,9 +17,11 @@ func NewLogger() *zap.Logger {
 	cfg := zap.NewProductionConfig()
 	if lvl := os.Getenv("LOG_LEVEL"); lvl != "" {
 		var zapLevel zap.AtomicLevel
-		if err := zapLevel.UnmarshalText([]byte(lvl)); err == nil {
-			cfg.Level = zapLevel
+		if err := zapLevel.UnmarshalText([]byte(lvl)); err != nil {
+			fmt.Fprintln(os.Stderr, "LOG_LEVEL must be debug, info, warn, error, dpanic, panic or fatal")
+			os.Exit(1)
 		}
+		cfg.Level = zapLevel
 	}
 	logger, err := cfg.Build()
 	if err != nil {

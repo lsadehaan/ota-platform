@@ -30,16 +30,6 @@ type CardStateWriterConfig struct {
 	OnFatal  func(error)
 }
 
-// DefaultCardStateWriterConfig returns a CardStateWriterConfig populated from
-// environment variables with sensible defaults. OnFatal is left to the caller.
-func DefaultCardStateWriterConfig() CardStateWriterConfig {
-	return CardStateWriterConfig{
-		MaxBatch:      envIntPgstore("ENGINE_STATE_WRITER_BATCH", 10000),
-		FlushInterval: time.Duration(envIntPgstore("ENGINE_STATE_WRITER_FLUSH_MS", 2000)) * time.Millisecond,
-		FailStop:      time.Duration(envIntPgstore("ENGINE_STATE_WRITER_FAILSTOP_SEC", 30)) * time.Second,
-	}
-}
-
 // errWriterStopped answers a durable write whose batch could not be stored
 // before the writer stopped.
 var errWriterStopped = errors.New("card state writer stopped before the change was stored")

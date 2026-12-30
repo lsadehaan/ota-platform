@@ -86,7 +86,13 @@ func ConfigFromEnv() (*Config, error) {
 		SessionTimeout: 5 * time.Minute,
 		ResumeWindow:   time.Minute,
 		MaxSessions:    256,
-		SendAgentID:    os.Getenv("SCP81_AGENT_ID") != "off",
+	}
+	switch os.Getenv("SCP81_AGENT_ID") {
+	case "", "on":
+		c.SendAgentID = true
+	case "off":
+	default:
+		return nil, fmt.Errorf("SCP81_AGENT_ID must be on or off")
 	}
 	var err error
 	if v := os.Getenv("SCP81_SIDECAR_UID"); v != "" {

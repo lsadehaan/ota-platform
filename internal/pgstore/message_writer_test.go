@@ -27,7 +27,7 @@ func TestMessageWriterDurableUpdate(t *testing.T) {
 	defer cancel()
 	// An hour: only a durable action makes the writer flush in this test.
 	go RunMessageWriter(ctx, ch, database, MessageWriterConfig{MaxBatch: 100, FlushInterval: time.Hour}, zap.NewNop())
-	logs := pipeline.NewLogProducer(pipeline.MessageLogShards{ch})
+	logs := pipeline.NewLogProducer(pipeline.MessageLogShards{ch}, false)
 
 	storedPoR := func(id string) (status string, por bool) {
 		t.Helper()

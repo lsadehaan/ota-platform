@@ -3,8 +3,6 @@ package pipeline
 import (
 	"context"
 	"fmt"
-	"os"
-	"strings"
 	"sync/atomic"
 
 	"go.opentelemetry.io/otel"
@@ -45,14 +43,10 @@ type LogProducer struct {
 	disabled bool
 }
 
-// NewLogProducer creates a LogProducer. If ENGINE_MSG_LOG_DISABLED=true, the
-// producer silently discards all events (no channel writes, no Postgres load).
-func NewLogProducer(shards MessageLogShards) *LogProducer {
-	p := &LogProducer{shards: shards}
-	if strings.EqualFold(os.Getenv("ENGINE_MSG_LOG_DISABLED"), "true") {
-		p.disabled = true
-	}
-	return p
+// NewLogProducer creates a LogProducer. A disabled one discards all events
+// (no channel writes, no Postgres load; ENGINE_MSG_LOG_DISABLED=true).
+func NewLogProducer(shards MessageLogShards, disabled bool) *LogProducer {
+	return &LogProducer{shards: shards, disabled: disabled}
 }
 
 func (p *LogProducer) Publish(ctx context.Context, message interface{}) error {

@@ -75,6 +75,10 @@ func NewAPI(database *gorm.DB, campaignSvc *CampaignService, queryStore QuerySto
 	if err != nil {
 		return nil, fmt.Errorf("OTA_IDENTITY_SECRET: %w", err)
 	}
+	runtime, err := runtimeConfigFromEnv()
+	if err != nil {
+		return nil, err
+	}
 	a := &API{
 		db:           database,
 		campaign:     campaignSvc,
@@ -85,7 +89,7 @@ func NewAPI(database *gorm.DB, campaignSvc *CampaignService, queryStore QuerySto
 		logger:       logger,
 		bootstrapKey: os.Getenv("API_KEY"),
 		webDir:       os.Getenv("OTA_WEB_DIR"),
-		runtime:      runtimeConfigFromEnv(),
+		runtime:      runtime,
 		keyUseSeen:   make(map[uuid.UUID]time.Time),
 		instance:     instance,
 		identity:     identity,
