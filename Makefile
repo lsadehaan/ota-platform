@@ -1,9 +1,8 @@
-.PHONY: build test lint e2e-test run-engine run-smsc run-db-migrate migrate-up migrate-down engine-up engine-down engine-up-load web-dev web-build smscgw-test
+.PHONY: build test lint e2e-test run-engine run-smsc run-db-migrate migrate-up migrate-down engine-up engine-down engine-up-load web-dev web-build
 
 build:
 	go build -o bin/ota-engine ./cmd/ota-engine
 	go build -o bin/db-migrate ./cmd/db-migrate
-	go build -o bin/mock-smsc ./cmd/mock-smsc
 
 test:
 	go test ./... -v -count=1
@@ -21,8 +20,9 @@ run-engine:
 run-db-migrate:
 	go run ./cmd/db-migrate
 
+# The mock SMSC is go-smsc's, at the commit the compose file pins.
 run-smsc:
-	go run ./cmd/mock-smsc
+	go run github.com/idnteq/go-smsc/cmd/mock-smsc@$(shell sed -n 's/.*go-smsc\.git\#//p' deployments/docker-compose.engine.yml) -response-after-delivery=false
 
 # The schema has Go steps (card keys are encrypted with the key store master
 # key), so only cmd/db-migrate applies it.
@@ -46,6 +46,3 @@ web-dev:
 
 web-build:
 	cd web && npm run build
-
-smscgw-test:
-	./tests/smsc-gateway/run_tests.sh
