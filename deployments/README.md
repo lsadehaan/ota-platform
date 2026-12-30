@@ -9,7 +9,7 @@ client pass work over Go channels, and durable state is in Postgres.
 | `postgres` | TimescaleDB (Postgres 16) with `pg_stat_statements` | |
 | `db-migrate` | applies the schema, then exits | |
 | `ota-engine` | API, console and campaign execution | 8080 |
-| `mock-smsc` | test SMSC: accepts submits, sends delivery reports and a PoR | |
+| `mock-smsc` | test SMSC ([go-smsc](https://github.com/IDNTEQ/go-smsc) `cmd/mock-smsc`): accepts submits, sends delivery reports and a PoR | |
 | `otel-collector` | receives the engine's metrics and traces | 4317, 9464 |
 | `prometheus` | scrapes the collector, cAdvisor, node and Postgres exporters | 9090 |
 | `grafana` | dashboards (`admin` / `admin`) | 3002 |

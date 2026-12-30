@@ -87,22 +87,3 @@ func (e *Env) Removed(key, use string) {
 		e.fail("%s no longer exists: remove it and use %s", key, use)
 	}
 }
-
-// GetEnv and GetEnvInt serve cmd/smpp-loadgen only.
-func GetEnv(key, fallback string) string {
-	return new(Env).String(key, fallback)
-}
-
-// GetEnvInt stops the program when the variable is not a whole number.
-func GetEnvInt(key string, fallback int) int {
-	v := os.Getenv(key)
-	if v == "" {
-		return fallback
-	}
-	n, err := strconv.Atoi(v)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "%s must be a whole number\n", key)
-		os.Exit(1)
-	}
-	return n
-}

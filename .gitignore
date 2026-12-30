@@ -1,8 +1,6 @@
 # Go
 /bin/
 /ota-engine
-/smpp-probe-smsc
-/mock-smsc
 /db-migrate
 *.exe
 *.exe~

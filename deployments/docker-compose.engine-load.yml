@@ -14,6 +14,4 @@ services:
       GOMEMLIMIT: "3GiB"
 
   mock-smsc:
-    environment:
-      DLR_DELAY_MS: "10"
-      MO_DELAY_MS: "10"
+    command: ["-response-after-delivery=false", "-delay=10ms", "-mo-payload=000B0A01020300000000000000", "-mo-delay=10ms"]
