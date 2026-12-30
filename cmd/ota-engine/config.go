@@ -22,10 +22,9 @@ type engineConfig struct {
 	smpp smpp.Config
 	pool smpp.PoolConfig
 
-	bus          pipeline.BusConfig
-	stateWriter  pgstore.CardStateWriterConfig
-	msgWriter    pgstore.MessageWriterConfig
-	stateWriters int
+	bus         pipeline.BusConfig
+	stateWriter pgstore.CardStateWriterConfig
+	msgWriter   pgstore.MessageWriterConfig
 
 	activateWorkers, dlrWorkers, moWorkers int
 
@@ -71,7 +70,6 @@ func loadConfig() (engineConfig, error) {
 			MaxBatch:      e.Int("ENGINE_MSG_WRITER_BATCH", 10000),
 			FlushInterval: e.Duration("ENGINE_MSG_WRITER_FLUSH_MS", 2000, time.Millisecond),
 		},
-		stateWriters:    e.Int("ENGINE_STATE_WRITER_WORKERS", 4),
 		activateWorkers: e.Int("ENGINE_ACTIVATE_WORKERS", 64),
 		dlrWorkers:      e.Int("ENGINE_DLR_WORKERS", 128),
 		moWorkers:       e.Int("ENGINE_MO_WORKERS", 64),
@@ -94,6 +92,7 @@ func loadConfig() (engineConfig, error) {
 		MessageLogOff:  e.Bool("ENGINE_MSG_LOG_DISABLED"),
 		MessageWriters: e.Int("ENGINE_MSG_WRITER_WORKERS", 4),
 		CardStates:     e.Int("ENGINE_CARD_STATE_BUFFER", 50000),
+		StateWriters:   e.Int("ENGINE_STATE_WRITER_WORKERS", 4),
 	}
 	if err := e.Err(); err != nil {
 		return cfg, err

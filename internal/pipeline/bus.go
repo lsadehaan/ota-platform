@@ -4,22 +4,45 @@ import (
 	"context"
 	"hash/fnv"
 
+	"github.com/google/uuid"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/metric"
+
+	"ota-platform/internal/cardgroup"
 )
 
 type Bus struct {
 	// ActivateCh carries the planner's cards; FollowUps the events the
 	// engine raises itself. The activate workers serve FollowUps first.
-	ActivateCh  chan CardEvent
-	FollowUps   *EventQueue
-	SendSMSCh   chan SendSMSMessage
-	DLRCh       chan CardEvent
-	MOCh        chan CardEvent
-	MessageLog  MessageLogShards
-	CardStateCh chan CardStateChange
+	ActivateCh chan CardEvent
+	FollowUps  *EventQueue
+	SendSMSCh  chan SendSMSMessage
+	DLRCh      chan CardEvent
+	MOCh       chan CardEvent
+	MessageLog MessageLogShards
+	CardStates CardStateShards
 	// MessageLogOff: nothing is written to the message log.
 	MessageLogOff bool
+}
+
+// CardStateShards are the card state channels, one per state writer. A card
+// group always goes to the same writer: the changes of a card stay in order,
+// and no two writers wait for each other on a group's row in campaign_totals.
+type CardStateShards []chan CardStateChange
+
+// For returns the channel for the card with this id.
+func (s CardStateShards) For(cardID string) chan<- CardStateChange {
+	id, _ := uuid.Parse(cardID) // the writer reports a bad id
+	return s[int(cardgroup.Of(id))%len(s)]
+}
+
+// Len returns the changes queued in all of them.
+func (s CardStateShards) Len() int {
+	n := 0
+	for _, ch := range s {
+		n += len(ch)
+	}
+	return n
 }
 
 // MessageLogShards are the message log channels, one per message writer.
@@ -48,7 +71,8 @@ type BusConfig struct {
 	Events         int // buffer of each event channel
 	MessageLog     int // buffer of the message log, over all writers
 	MessageWriters int // message log channels, one per writer
-	CardStates     int // buffer of the card state channel
+	CardStates     int // buffer of the card states, over all writers
+	StateWriters   int // card state channels, one per writer
 	MessageLogOff  bool
 }
 
@@ -57,6 +81,10 @@ func NewBus(cfg BusConfig) *Bus {
 	for i := range msgLog {
 		msgLog[i] = make(chan MessageEvent, max(cfg.MessageLog/len(msgLog), 1))
 	}
+	states := make(CardStateShards, cfg.StateWriters)
+	for i := range states {
+		states[i] = make(chan CardStateChange, max(cfg.CardStates/len(states), 1))
+	}
 	return &Bus{
 		ActivateCh:    make(chan CardEvent, cfg.Events),
 		FollowUps:     NewEventQueue(),
@@ -64,7 +92,7 @@ func NewBus(cfg BusConfig) *Bus {
 		DLRCh:         make(chan CardEvent, cfg.Events),
 		MOCh:          make(chan CardEvent, cfg.Events),
 		MessageLog:    msgLog,
-		CardStateCh:   make(chan CardStateChange, cfg.CardStates),
+		CardStates:    states,
 		MessageLogOff: cfg.MessageLogOff,
 	}
 }
@@ -77,7 +105,9 @@ func (b *Bus) Close() {
 	for _, ch := range b.MessageLog {
 		close(ch)
 	}
-	close(b.CardStateCh)
+	for _, ch := range b.CardStates {
+		close(ch)
+	}
 }
 
 // RegisterMetrics registers OTel Int64ObservableGauge instruments that report
@@ -122,9 +152,9 @@ func (b *Bus) RegisterMetrics() {
 			o.Observe(int64(b.MessageLog.Len()))
 			return nil
 		})
-	mustGauge("ota.bus.card_state_ch_depth", "Depth of CardStateCh channel",
+	mustGauge("ota.bus.card_state_ch_depth", "Depth of the card state channels",
 		func(_ context.Context, o metric.Int64Observer) error {
-			o.Observe(int64(len(b.CardStateCh)))
+			o.Observe(int64(b.CardStates.Len()))
 			return nil
 		})
 }
@@ -138,6 +168,6 @@ func (b *Bus) ChannelDepths() map[string]int {
 		"dlr":         len(b.DLRCh),
 		"mo":          len(b.MOCh),
 		"message_log": b.MessageLog.Len(),
-		"card_state":  len(b.CardStateCh),
+		"card_state":  b.CardStates.Len(),
 	}
 }

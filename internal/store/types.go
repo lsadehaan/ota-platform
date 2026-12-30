@@ -2,6 +2,7 @@ package store
 
 import (
 	"encoding/json"
+	"fmt"
 	"time"
 
 	"github.com/google/uuid"
@@ -18,6 +19,13 @@ type CampaignStats struct {
 	Failed     int64
 	Unknown    int64 // the last command may have run on the card
 	Skipped    int64
+}
+
+// TotalsError: the stored totals of a campaign differ from its card states.
+type TotalsError struct{ Totals, States CampaignStats }
+
+func (e *TotalsError) Error() string {
+	return fmt.Sprintf("the campaign's totals are %+v, its card states say %+v", e.Totals, e.States)
 }
 
 // CampaignCardFilter selects cards of one campaign by their status.

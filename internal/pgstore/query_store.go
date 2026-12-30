@@ -54,7 +54,7 @@ func statsFromRow(row db.CampaignStatsRow) store.CampaignStats {
 	}
 }
 
-// CampaignStats reads the campaign_stats view for one campaign (zero if the
+// CampaignStats adds up the campaign's totals (zero if the
 // campaign has no card states yet).
 func (s *QueryStore) CampaignStats(ctx context.Context, campaignID uuid.UUID) (store.CampaignStats, error) {
 	var rows []db.CampaignStatsRow
@@ -200,19 +200,33 @@ func (s *QueryStore) ListCardStates(ctx context.Context, tx *gorm.DB, campaignID
 	return out, nil
 }
 
-// InitializeCampaign appends the first state row (pending, transition_seq 0,
-// current_step = initialStep) for each card. updatedAt is the campaign's start.
-func (s *QueryStore) InitializeCampaign(ctx context.Context, tx *gorm.DB, campaignID uuid.UUID, cardIDs []uuid.UUID, initialStep int, updatedAt time.Time) error {
-	const batchSize = 10000
+// InitializeCampaign writes the first state (pending, transition_seq 0, at
+// step) of every target card and the campaign's totals, and returns the number
+// of cards. at is the campaign's start.
+func (s *QueryStore) InitializeCampaign(ctx context.Context, tx *gorm.DB, campaignID uuid.UUID, step int, at time.Time) (int64, error) {
 	conn := s.conn(ctx, tx)
-	for i := 0; i < len(cardIDs); i += batchSize {
-		chunk := cardIDs[i:min(i+batchSize, len(cardIDs))]
-		if err := conn.Exec(`
-			INSERT INTO card_states (campaign_id, card_group, card_id, transition_seq, updated_at, status, current_step)
-			SELECT ?::uuid, card_group(id), id, 0, ?::timestamptz, 'pending', ?::int FROM unnest(?::uuid[]) AS id`,
-			campaignID, updatedAt, initialStep, uuidArray(chunk)).Error; err != nil {
-			return fmt.Errorf("insert initial card states: %w", err)
-		}
+	res := conn.Exec(`
+		INSERT INTO card_states (campaign_id, card_group, card_id, transition_seq, updated_at, status, current_step)
+		SELECT campaign_id, card_group(card_id), card_id, 0, ?::timestamptz, 'pending', ?::int
+		FROM campaign_targets WHERE campaign_id = ?`, at, step, campaignID)
+	if res.Error != nil {
+		return 0, fmt.Errorf("insert initial card states: %w", res.Error)
+	}
+	if err := conn.Exec(`
+		INSERT INTO campaign_totals (campaign_id, card_group, pending)
+		SELECT campaign_id, card_group(card_id), count(*) FROM campaign_targets WHERE campaign_id = ? GROUP BY 1, 2`,
+		campaignID).Error; err != nil {
+		return 0, fmt.Errorf("insert campaign totals: %w", err)
+	}
+	return res.RowsAffected, nil
+}
+
+// lockTotals locks the campaign's totals, in the order the state writers do.
+// Once it returns, every state stored before is visible to the next statement,
+// and no writer adds one until the transaction ends.
+func lockTotals(conn *gorm.DB, campaignID uuid.UUID) error {
+	if err := conn.Exec(`SELECT 1 FROM campaign_totals WHERE campaign_id = ? ORDER BY card_group FOR UPDATE`, campaignID).Error; err != nil {
+		return fmt.Errorf("lock campaign totals: %w", err)
 	}
 	return nil
 }
@@ -232,54 +246,94 @@ func uuidArray(ids []uuid.UUID) string {
 }
 
 // AbortCampaign appends a skipped row (last_error "aborted") for every card
-// that is not in a final state, and releases the campaign's card
-// leases. It returns the number of skipped cards.
+// that is not in a final state, closes the campaign's totals, so that no state
+// is added after it, and releases the campaign's card leases. It returns the
+// number of skipped cards.
 func (s *QueryStore) AbortCampaign(ctx context.Context, tx *gorm.DB, campaignID uuid.UUID, updatedAt time.Time) (int, error) {
-	conn := s.conn(ctx, tx)
-	since, err := CampaignSince(ctx, conn, campaignID)
-	if err != nil {
-		return 0, err
-	}
-	res := conn.Exec(`
-		INSERT INTO card_states
-			(card_id, card_group, campaign_id, status, current_step, retry_count, last_msg_id, last_error, transition_seq, updated_at)
-		SELECT card_id, card_group, campaign_id, 'skipped', current_step, retry_count, last_msg_id, 'aborted', transition_seq + 1, ?
-		FROM campaign_cards(?, ?)
-		WHERE status NOT IN ('completed', 'failed', 'unknown', 'skipped')`,
-		updatedAt, campaignID, since)
-	if res.Error != nil {
-		return 0, fmt.Errorf("skip card states: %w", res.Error)
-	}
-	if err := conn.Exec("DELETE FROM card_leases WHERE campaign_id = ?", campaignID).Error; err != nil {
-		return 0, fmt.Errorf("release card leases: %w", err)
-	}
-	return int(res.RowsAffected), nil
+	var skipped int
+	err := s.conn(ctx, tx).Transaction(func(conn *gorm.DB) error {
+		since, err := CampaignSince(ctx, conn, campaignID)
+		if err != nil {
+			return err
+		}
+		if err := lockTotals(conn, campaignID); err != nil {
+			return err
+		}
+		res := conn.Exec(`
+			INSERT INTO card_states
+				(card_id, card_group, campaign_id, status, current_step, retry_count, last_msg_id, last_error, transition_seq, updated_at)
+			SELECT card_id, card_group, campaign_id, 'skipped', current_step, retry_count, last_msg_id, 'aborted', transition_seq + 1, ?
+			FROM campaign_cards(?, ?)
+			WHERE status NOT IN ('completed', 'failed', 'unknown', 'skipped')`,
+			updatedAt, campaignID, since)
+		if res.Error != nil {
+			return fmt.Errorf("skip card states: %w", res.Error)
+		}
+		skipped = int(res.RowsAffected)
+		if err := conn.Exec(`UPDATE campaign_totals SET closed = true, skipped = skipped + pending + queued + in_progress,
+			pending = 0, queued = 0, in_progress = 0 WHERE campaign_id = ?`, campaignID).Error; err != nil {
+			return fmt.Errorf("close campaign totals: %w", err)
+		}
+		if err := conn.Exec("DELETE FROM card_leases WHERE campaign_id = ?", campaignID).Error; err != nil {
+			return fmt.Errorf("release card leases: %w", err)
+		}
+		return nil
+	})
+	return skipped, err
 }
 
 // ResetFailedCards appends a pending row (retry_count 0, no error) at step
 // for every card whose latest state is failed, and returns their IDs.
 func (s *QueryStore) ResetFailedCards(ctx context.Context, tx *gorm.DB, campaignID uuid.UUID, step int, updatedAt time.Time) ([]uuid.UUID, error) {
-	var rows []struct {
-		CardID uuid.UUID `gorm:"column:card_id"`
-	}
-	since, err := CampaignSince(ctx, s.conn(ctx, tx), campaignID)
+	var ids []uuid.UUID
+	err := s.conn(ctx, tx).Transaction(func(conn *gorm.DB) error {
+		since, err := CampaignSince(ctx, conn, campaignID)
+		if err != nil {
+			return err
+		}
+		if err := lockTotals(conn, campaignID); err != nil {
+			return err
+		}
+		if err := conn.Raw(`
+			INSERT INTO card_states
+				(card_id, card_group, campaign_id, status, current_step, retry_count, last_msg_id, last_error, transition_seq, updated_at)
+			SELECT card_id, card_group, campaign_id, 'pending', ?, 0, NULL, '', transition_seq + 1, ?
+			FROM campaign_cards(?, ?)
+			WHERE status = 'failed'
+			RETURNING card_id`, step, updatedAt, campaignID, since).Scan(&ids).Error; err != nil {
+			return fmt.Errorf("reset failed cards: %w", err)
+		}
+		if err := conn.Exec(`UPDATE campaign_totals SET pending = pending + failed, failed = 0
+			WHERE campaign_id = ? AND failed <> 0`, campaignID).Error; err != nil {
+			return fmt.Errorf("move campaign totals: %w", err)
+		}
+		return nil
+	})
+	return ids, err
+}
+
+// CountCampaign counts the latest states of the campaign's cards: what
+// CampaignStats has to show.
+func CountCampaign(ctx context.Context, tx *gorm.DB, campaignID uuid.UUID) (store.CampaignStats, error) {
+	since, err := CampaignSince(ctx, tx, campaignID)
 	if err != nil {
-		return nil, err
+		return store.CampaignStats{}, err
 	}
-	if err := s.conn(ctx, tx).Raw(`
-		INSERT INTO card_states
-			(card_id, card_group, campaign_id, status, current_step, retry_count, last_msg_id, last_error, transition_seq, updated_at)
-		SELECT card_id, card_group, campaign_id, 'pending', ?, 0, NULL, '', transition_seq + 1, ?
-		FROM campaign_cards(?, ?)
-		WHERE status = 'failed'
-		RETURNING card_id`, step, updatedAt, campaignID, since).Scan(&rows).Error; err != nil {
-		return nil, fmt.Errorf("reset failed cards: %w", err)
+	var row db.CampaignStatsRow
+	err = tx.WithContext(ctx).Raw(`
+		SELECT count(*) AS total,
+		       count(*) FILTER (WHERE status = 'pending')   AS pending,
+		       count(*) FILTER (WHERE status = 'queued')    AS queued,
+		       count(*) FILTER (WHERE status IN ('awaiting_dlr', 'awaiting_por', 'awaiting_session', 'in_session')) AS in_progress,
+		       count(*) FILTER (WHERE status = 'completed') AS completed,
+		       count(*) FILTER (WHERE status = 'failed')    AS failed,
+		       count(*) FILTER (WHERE status = 'skipped')   AS skipped,
+		       count(*) FILTER (WHERE status = 'unknown')   AS unknown
+		FROM campaign_cards(?, ?)`, campaignID, since).Scan(&row).Error
+	if err != nil {
+		return store.CampaignStats{}, fmt.Errorf("count card states: %w", err)
 	}
-	ids := make([]uuid.UUID, 0, len(rows))
-	for _, r := range rows {
-		ids = append(ids, r.CardID)
-	}
-	return ids, nil
+	return statsFromRow(row), nil
 }
 
 // GetCardState reads the latest execution state of a card in any campaign.

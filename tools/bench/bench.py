@@ -59,7 +59,7 @@ def remove(*names):
 
 def start_postgres(data, settings):
     remove("bench-postgres")
-    cmd = ["docker", "run", "-d", "--name", "bench-postgres", "--network", "host", "--shm-size", "1g",
+    cmd = ["docker", "run", "-d", "--name", "bench-postgres", "--network", "host", "--shm-size", "4g",
            "-e", "POSTGRES_USER=ota", "-e", "POSTGRES_PASSWORD=ota", "-e", "POSTGRES_DB=ota",
            "-v", f"{data}:/var/lib/postgresql/data", PG_IMAGE, "postgres",
            "-c", "shared_preload_libraries=timescaledb,pg_stat_statements", "-c", "listen_addresses=127.0.0.1",

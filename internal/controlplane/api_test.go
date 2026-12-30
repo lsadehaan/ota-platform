@@ -13,6 +13,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"ota-platform/internal/msgid"
+	"ota-platform/internal/testdb"
 )
 
 func TestAuthAndRoles(t *testing.T) {
@@ -447,6 +448,7 @@ func TestCampaignLifecycle(t *testing.T) {
 	// One card is waiting for its PoR: resume reactivates only the other two.
 	e.exec(`INSERT INTO card_states (card_group, card_id, campaign_id, status, current_step, retry_count, transition_seq, updated_at)
 		VALUES (card_group(?), ?, ?, 'awaiting_por', 1, 0, 1, now())`, f.cardIDs[0], f.cardIDs[0], id)
+	testdb.Totals(t, e.db, id)
 	if got := e.must(200, "POST", path+"/resume", nil).data()["status"]; got != "running" {
 		t.Fatalf("resume: %v", got)
 	}
@@ -534,6 +536,7 @@ func TestCampaignCardsAndMessages(t *testing.T) {
 	e.exec(state, f.cardIDs[1], f.cardIDs[1], id, "failed", 2, uuid.New(), "DLR UNDELIV", 1)
 	e.exec(state, f.cardIDs[2], f.cardIDs[2], id, "queued", 0, nil, "", 1)
 	e.exec(state, f.cardIDs[3], f.cardIDs[3], id, "awaiting_dlr", 0, uuid.New(), "", 1)
+	testdb.Totals(t, e.db, id)
 
 	got := e.must(200, "GET", "/api/v1/campaigns/"+id, nil).data()["stats"].(map[string]any)
 	want := map[string]float64{"total": 4, "pending": 0, "queued": 1, "in_progress": 1, "completed": 1, "failed": 1, "skipped": 0, "progress_percent": 50}
@@ -631,6 +634,7 @@ func TestCampaignCardsAndMessages(t *testing.T) {
 	// A card whose command may have run is not sent again with the failed ones.
 	e.exec(`INSERT INTO card_states (card_group, card_id, campaign_id, status, current_step, retry_count, transition_seq, updated_at)
 		VALUES (card_group(?), ?, ?, 'unknown', 1, 0, 3, now())`, f.cardIDs[0], f.cardIDs[0], id)
+	testdb.Totals(t, e.db, id)
 	retried := e.must(200, "POST", "/api/v1/campaigns/"+id+"/retry-failed", nil).data()
 	rs := retried["stats"].(map[string]any)
 	if retried["status"] != "running" || rs["failed"].(float64) != 0 || rs["pending"].(float64) != 1 || rs["unknown"].(float64) != 1 {

@@ -570,7 +570,9 @@ func (w *CardWorker) handleActivate(ctx context.Context, event *pipeline.CardEve
 		LastEventID: event.EventID,
 		Counter:     counterVal,
 		MayHaveRun:  mayHaveRun,
-	}, now); err != nil {
+	}, now); errors.Is(err, pipeline.ErrCampaignEnded) {
+		return nil, nil // aborted meanwhile: nothing was stored, so nothing is sent
+	} else if err != nil {
 		return nil, err
 	}
 
@@ -1268,7 +1270,7 @@ func (w *CardWorker) transition(ctx context.Context, campaignID, cardID string, 
 	if w.cardState == nil {
 		return nil
 	}
-	if err := w.cardState.WriteCardState(ctx, stateChange(campaignID, cardID, next, errText, ts, por)); err != nil {
+	if err := w.cardState.WriteCardState(ctx, stateChange(campaignID, cardID, prev, next, errText, ts, por)); err != nil {
 		return fmt.Errorf("write card state: %w", err)
 	}
 	return nil
@@ -1285,7 +1287,7 @@ func (w *CardWorker) transition(ctx context.Context, campaignID, cardID string, 
 func (w *CardWorker) recordSend(ctx context.Context, campaignID, cardID string, prev *execstate.CardState, next execstate.CardState, ts time.Time) error {
 	next = sequenced(campaignID, prev, next)
 	if w.cardState != nil {
-		if err := w.cardState.WriteCardStateDurable(ctx, stateChange(campaignID, cardID, next, "", ts, nil)); err != nil {
+		if err := w.cardState.WriteCardStateDurable(ctx, stateChange(campaignID, cardID, prev, next, "", ts, nil)); err != nil {
 			return fmt.Errorf("store the send: %w", err)
 		}
 	}
@@ -1305,8 +1307,13 @@ func sequenced(campaignID string, prev *execstate.CardState, next execstate.Card
 	return next
 }
 
-func stateChange(campaignID, cardID string, st execstate.CardState, errText string, ts time.Time, por *pipeline.PoR) pipeline.CardStateChange {
+func stateChange(campaignID, cardID string, prev *execstate.CardState, st execstate.CardState, errText string, ts time.Time, por *pipeline.PoR) pipeline.CardStateChange {
+	was := ""
+	if prev != nil {
+		was = prev.Status
+	}
 	return pipeline.CardStateChange{
+		Was:           was,
 		CampaignID:    campaignID,
 		CardID:        cardID,
 		Status:        st.Status,

@@ -55,13 +55,13 @@ func RunCardStateWriter(ctx context.Context, ch <-chan pipeline.CardStateChange,
 	defer ticker.Stop()
 
 	// write stores the batch, retrying until it succeeds, ctx ends or the
-	// failures outlast cfg.FailStop.
-	write := func() error {
+	// failures outlast cfg.FailStop. It returns why single changes were left out.
+	write := func() (refusals, error) {
 		backoff := 50 * time.Millisecond
 		var failingSince time.Time
 		for {
 			start := time.Now()
-			err := writeCardStateBatch(ctx, database, batch, logger)
+			refused, err := writeCardStateBatch(ctx, database, batch, logger)
 			if err == nil {
 				if flushDuration != nil {
 					flushDuration.Record(ctx, float64(time.Since(start).Microseconds())/1000.0)
@@ -72,7 +72,7 @@ func RunCardStateWriter(ctx context.Context, ch <-chan pipeline.CardStateChange,
 				if rowsWritten != nil {
 					rowsWritten.Add(ctx, int64(len(batch)))
 				}
-				return nil
+				return refused, nil
 			}
 			if writeFailures != nil {
 				writeFailures.Add(context.Background(), 1)
@@ -86,14 +86,14 @@ func RunCardStateWriter(ctx context.Context, ch <-chan pipeline.CardStateChange,
 				if cfg.OnFatal != nil {
 					cfg.OnFatal(err)
 				}
-				return err
+				return nil, err
 			}
 			logger.Error("card state batch write failed, retrying", zap.Error(err),
 				zap.Int("batch_size", len(batch)), zap.Duration("retry_in", backoff))
 			select {
 			case <-time.After(backoff):
 			case <-ctx.Done():
-				return err
+				return nil, err
 			}
 			backoff = min(2*backoff, 5*time.Second)
 		}
@@ -103,14 +103,19 @@ func RunCardStateWriter(ctx context.Context, ch <-chan pipeline.CardStateChange,
 		if len(batch) == 0 {
 			return
 		}
-		err := write()
+		refused, err := write()
 		if err != nil {
 			logger.Error("card state batch not stored", zap.Error(err), zap.Int("batch_size", len(batch)))
 			err = fmt.Errorf("%w: %v", errWriterStopped, err)
 		}
 		for _, ev := range batch {
-			if ev.Done != nil {
+			if ev.Done == nil {
+				continue
+			}
+			if err != nil {
 				ev.Done <- err
+			} else {
+				ev.Done <- refused.of(ev)
 			}
 		}
 		clear(batch)
@@ -166,15 +171,95 @@ func RunCardStateWriter(ctx context.Context, ch <-chan pipeline.CardStateChange,
 	}
 }
 
+// refusals says for which campaign and card group no change was stored, and why.
+type refusals map[totalsKey]error
+
+type totalsKey struct {
+	campaign uuid.UUID
+	group    int16
+}
+
+func (r refusals) of(ev pipeline.CardStateChange) error {
+	if len(r) == 0 {
+		return nil
+	}
+	camp, _ := uuid.Parse(ev.CampaignID)
+	card, _ := uuid.Parse(ev.CardID)
+	return r[totalsKey{camp, cardgroup.Of(card)}]
+}
+
+// errNoTotals: the campaign was never started, or its rows were deleted.
+var errNoTotals = errors.New("the campaign has no totals")
+
+// storeStates adds card states and moves the totals of their campaigns along,
+// in one statement:
+//
+//   - locked: the rows of the totals, always locked in the same order. After
+//     waiting for another transaction Postgres reads them again, so closed is
+//     what the abort committed.
+//   - added: the states that are not there yet, except of closed campaigns.
+//   - moved: for each row really added its card goes from the old to the new
+//     status, so a batch that is written again counts once.
+const storeStates = `
+WITH s AS (
+	SELECT * FROM unnest($1::uuid[], $2::smallint[], $3::uuid[], $4::bigint[], $5::timestamptz[], $6::text[], $7::int[],
+		$8::int[], $9::bigint[], $10::uuid[], $11::text[], $12::text[], $13::jsonb[], $14::text[])
+	AS s(campaign_id, card_group, card_id, transition_seq, updated_at, status, current_step, retry_count, counter,
+		last_msg_id, last_error, may_have_run, por, was)
+), locked AS MATERIALIZED (
+	SELECT t.campaign_id, t.card_group, t.closed FROM campaign_totals t
+	JOIN (SELECT DISTINCT campaign_id, card_group FROM s) k USING (campaign_id, card_group)
+	ORDER BY t.campaign_id, t.card_group FOR UPDATE OF t
+), added AS (
+	INSERT INTO card_states (campaign_id, card_group, card_id, transition_seq, updated_at, status, current_step,
+		retry_count, counter, last_msg_id, last_error, may_have_run, por)
+	SELECT s.campaign_id, s.card_group, s.card_id, s.transition_seq, s.updated_at, s.status, s.current_step,
+		s.retry_count, s.counter, s.last_msg_id, s.last_error, s.may_have_run, s.por
+	FROM s JOIN locked l USING (campaign_id, card_group) WHERE NOT l.closed
+	ON CONFLICT DO NOTHING
+	RETURNING campaign_id, card_group, card_id
+), moved AS (
+	SELECT campaign_id, card_group,` + movedTotals + `
+	FROM added JOIN s USING (campaign_id, card_group, card_id)
+	CROSS JOIN LATERAL (VALUES (s.status, 1), (s.was, -1)) AS m(status, n)
+	GROUP BY campaign_id, card_group
+), counted AS (
+	UPDATE campaign_totals t SET ` + addMoved + `
+	FROM moved m WHERE t.campaign_id = m.campaign_id AND t.card_group = m.card_group
+)
+SELECT campaign_id, card_group, closed FROM locked`
+
+// movedTotals adds up m(status, n) per column of campaign_totals; addMoved
+// adds the result (m) to the row (t).
+const (
+	movedTotals = `
+		COALESCE(sum(m.n) FILTER (WHERE m.status = 'pending'), 0)   AS pending,
+		COALESCE(sum(m.n) FILTER (WHERE m.status = 'queued'), 0)    AS queued,
+		COALESCE(sum(m.n) FILTER (WHERE m.status IN ('awaiting_dlr', 'awaiting_por', 'awaiting_session', 'in_session')), 0) AS in_progress,
+		COALESCE(sum(m.n) FILTER (WHERE m.status = 'completed'), 0) AS completed,
+		COALESCE(sum(m.n) FILTER (WHERE m.status = 'failed'), 0)    AS failed,
+		COALESCE(sum(m.n) FILTER (WHERE m.status = 'unknown'), 0)   AS unknown,
+		COALESCE(sum(m.n) FILTER (WHERE m.status = 'skipped'), 0)   AS skipped`
+	addMoved = `pending = t.pending + m.pending, queued = t.queued + m.queued,
+		in_progress = t.in_progress + m.in_progress, completed = t.completed + m.completed, failed = t.failed + m.failed,
+		unknown = t.unknown + m.unknown, skipped = t.skipped + m.skipped`
+)
+
 // writeCardStateBatch appends the newest change of each card and campaign in
 // the batch to card_states. A change has its time from the moment it happened,
-// so writing it again finds the row that is already there.
-func writeCardStateBatch(ctx context.Context, database *gorm.DB, events []pipeline.CardStateChange, logger *zap.Logger) error {
+// so writing it again finds the row that is already there. It returns the
+// campaigns and groups whose changes were left out.
+func writeCardStateBatch(ctx context.Context, database *gorm.DB, events []pipeline.CardStateChange, logger *zap.Logger) (refusals, error) {
 	type key struct{ cardID, campaignID string }
 	latest := make(map[key]*pipeline.CardStateChange, len(events))
+	// The status in the database is the one that the first change replaces.
+	first := make(map[key]*pipeline.CardStateChange, len(events))
 	for i := range events {
 		ev := &events[i]
 		k := key{ev.CardID, ev.CampaignID}
+		if old, ok := first[k]; !ok || ev.TransitionSeq < old.TransitionSeq {
+			first[k] = ev
+		}
 		if old, ok := latest[k]; !ok || ev.TransitionSeq > old.TransitionSeq ||
 			(ev.TransitionSeq == old.TransitionSeq && ev.Timestamp.After(old.Timestamp)) {
 			latest[k] = ev
@@ -183,16 +268,17 @@ func writeCardStateBatch(ctx context.Context, database *gorm.DB, events []pipeli
 
 	n := len(latest)
 	var (
-		campaigns, cards     = make([]uuid.UUID, 0, n), make([]uuid.UUID, 0, n)
-		groups               = make([]int16, 0, n)
-		seqs, counters       = make([]int64, 0, n), make([]int64, 0, n)
-		times                = make([]time.Time, 0, n)
-		status, errs, mayRun = make([]string, 0, n), make([]string, 0, n), make([]string, 0, n)
-		steps, retries       = make([]int32, 0, n), make([]int32, 0, n)
-		msgs                 = make([]*uuid.UUID, 0, n)
-		pors                 = make([]*string, 0, n)
+		campaigns, cards = make([]uuid.UUID, 0, n), make([]uuid.UUID, 0, n)
+		groups           = make([]int16, 0, n)
+		seqs, counters   = make([]int64, 0, n), make([]int64, 0, n)
+		times            = make([]time.Time, 0, n)
+		status, was      = make([]string, 0, n), make([]string, 0, n)
+		errs, mayRun     = make([]string, 0, n), make([]string, 0, n)
+		steps, retries   = make([]int32, 0, n), make([]int32, 0, n)
+		msgs             = make([]*uuid.UUID, 0, n)
+		pors             = make([]*string, 0, n)
 	)
-	for _, ev := range latest {
+	for k, ev := range latest {
 		card, err := uuid.Parse(ev.CardID)
 		camp, campErr := uuid.Parse(ev.CampaignID)
 		if err != nil || campErr != nil {
@@ -203,28 +289,50 @@ func writeCardStateBatch(ctx context.Context, database *gorm.DB, events []pipeli
 		if ev.PoR != nil {
 			b, err := json.Marshal(ev.PoR)
 			if err != nil {
-				return fmt.Errorf("marshal PoR: %w", err)
+				return nil, fmt.Errorf("marshal PoR: %w", err)
 			}
 			s := string(b)
 			por = &s
 		}
 		campaigns, cards, groups = append(campaigns, camp), append(cards, card), append(groups, cardgroup.Of(card))
 		seqs, counters, times = append(seqs, ev.TransitionSeq), append(counters, ev.Counter), append(times, ev.Timestamp)
-		status, errs, mayRun = append(status, ev.Status), append(errs, ev.LastError), append(mayRun, strings.Join(ev.MayHaveRun, ","))
+		status, was = append(status, ev.Status), append(was, first[k].Was)
+		errs, mayRun = append(errs, ev.LastError), append(mayRun, strings.Join(ev.MayHaveRun, ","))
 		steps, retries = append(steps, int32(ev.CurrentStep)), append(retries, int32(ev.RetryCount))
 		msgs, pors = append(msgs, optionalID(ev.LastMsgID)), append(pors, por)
 	}
 	if len(cards) == 0 {
-		return nil
+		return nil, nil
 	}
-	return withPgx(ctx, database, func(conn *pgx.Conn) error {
-		_, err := conn.Exec(ctx, `
-			INSERT INTO card_states (campaign_id, card_group, card_id, transition_seq, updated_at, status, current_step,
-				retry_count, counter, last_msg_id, last_error, may_have_run, por)
-			SELECT * FROM unnest($1::uuid[], $2::smallint[], $3::uuid[], $4::bigint[], $5::timestamptz[], $6::text[], $7::int[],
-				$8::int[], $9::bigint[], $10::uuid[], $11::text[], $12::text[], $13::jsonb[])
-			ON CONFLICT DO NOTHING`,
-			campaigns, groups, cards, seqs, times, status, steps, retries, counters, msgs, errs, mayRun, pors)
+	refused := make(refusals)
+	for i := range cards {
+		refused[totalsKey{campaigns[i], groups[i]}] = errNoTotals
+	}
+	err := withPgx(ctx, database, func(conn *pgx.Conn) error {
+		rows, err := conn.Query(ctx, storeStates,
+			campaigns, groups, cards, seqs, times, status, steps, retries, counters, msgs, errs, mayRun, pors, was)
+		if err != nil {
+			return err
+		}
+		var k totalsKey
+		var closed bool
+		_, err = pgx.ForEachRow(rows, []any{&k.campaign, &k.group, &closed}, func() error {
+			if closed {
+				refused[k] = pipeline.ErrCampaignEnded
+			} else {
+				delete(refused, k)
+			}
+			return nil
+		})
 		return err
 	})
+	if err != nil {
+		return nil, err
+	}
+	for k, why := range refused {
+		if errors.Is(why, errNoTotals) {
+			logger.Error("card states not stored", zap.String("campaign_id", k.campaign.String()), zap.Int16("card_group", k.group), zap.Error(why))
+		}
+	}
+	return refused, nil
 }

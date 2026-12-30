@@ -16,14 +16,17 @@ import (
 func TestCardStateUnknownOutcome(t *testing.T) {
 	f := newLeaseFixture(t)
 	ctx := context.Background()
-	card, camp := f.card(), f.campaign("running", time.Now())
+	card := f.card()
+	camp := startedCampaign(t, f.db, card)
+	was := "pending"
 	var mayHaveRun []string
 	write := func(status string, seq int64, counter int64) {
 		t.Helper()
-		if err := writeCardStateBatch(ctx, f.db, []pipeline.CardStateChange{{CampaignID: camp, CardID: card, Status: status,
+		if _, err := writeCardStateBatch(ctx, f.db, []pipeline.CardStateChange{{CampaignID: camp, CardID: card, Status: status, Was: was,
 			CurrentStep: 1, TransitionSeq: seq, Counter: counter, MayHaveRun: mayHaveRun, Timestamp: time.Now()}}, zaptest.NewLogger(t)); err != nil {
 			t.Fatal(err)
 		}
+		was = status
 	}
 	const counter = 0xfedcba9876 // 5 octets
 	mayHaveRun = []string{"m1", "m2"}
