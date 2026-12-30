@@ -18,7 +18,7 @@ import (
 
 // ShardPreloader batch-loads card data from Postgres and populates
 // process-local caches before shard events are published. If nil, the
-// executor falls back to per-card lookups (slower but correct).
+// executor looks the cards up one by one.
 type ShardPreloader interface {
 	PreloadShard(ctx context.Context, campaignID string, cardIDs []string) error
 }
@@ -51,6 +51,7 @@ type Service struct {
 
 	shardsClaimed   metric.Int64Counter
 	shardsPublished metric.Int64Counter
+	preloadFailures metric.Int64Counter
 }
 
 func NewService(database *gorm.DB, publisher Publisher, preloader ShardPreloader, throttle *pipeline.Throttle, pollInterval time.Duration, logger *zap.Logger) *Service {
@@ -63,6 +64,11 @@ func NewService(database *gorm.DB, publisher Publisher, preloader ShardPreloader
 	if err != nil {
 		logger.Warn("create planner shards_published metric", zap.Error(err))
 	}
+	preloadFailures, err := meter.Int64Counter("ota.planner.preload_failures",
+		metric.WithDescription("Shards whose card keys or counters could not be loaded in one go (their cards are looked up one by one)"))
+	if err != nil {
+		logger.Warn("create planner preload_failures metric", zap.Error(err))
+	}
 	return &Service{
 		db:              database,
 		publisher:       publisher,
@@ -73,6 +79,7 @@ func NewService(database *gorm.DB, publisher Publisher, preloader ShardPreloader
 		active:          make(map[uuid.UUID]bool),
 		shardsClaimed:   shardsClaimed,
 		shardsPublished: shardsPublished,
+		preloadFailures: preloadFailures,
 	}
 }
 
@@ -206,15 +213,21 @@ func (s *Service) publishShard(ctx context.Context, shard *db.CampaignShard, per
 		return true
 	}
 
-	// Batch-preload card keys, counters, and card states into process-local
-	// caches. Non-fatal: the executor falls back to per-card lookups.
+	// Batch-preload card keys and counters into process-local caches. A shard
+	// whose preload fails is still published: one unreadable key fails the
+	// whole batch, and looked up one by one only that card fails, with its
+	// reason. It is slower, so it is an error in the log and in
+	// ota.planner.preload_failures.
 	if s.preloader != nil && len(events) > 0 {
 		cardIDs := make([]string, 0, len(events))
 		for _, ev := range events {
 			cardIDs = append(cardIDs, ev.CardID)
 		}
 		if err := s.preloader.PreloadShard(ctx, shard.CampaignID.String(), cardIDs); err != nil {
-			log.Warn("shard preload failed, proceeding without cache warming", zap.Error(err))
+			log.Error("shard preload failed, its cards are looked up one by one", zap.Int("cards", len(cardIDs)), zap.Error(err))
+			if s.preloadFailures != nil {
+				s.preloadFailures.Add(ctx, 1)
+			}
 		}
 	}
 

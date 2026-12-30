@@ -63,8 +63,7 @@ type ShardPreloader interface {
 
 // PreloadShard batch-loads card keys, counters, and card execution states
 // for all cards in a shard, populating process-local caches before events
-// are published. Errors are non-fatal — the executor falls back to per-card
-// lookups on cache miss.
+// are published. After an error the executor looks the cards up one by one.
 func (p *BatchPreloader) PreloadShard(ctx context.Context, campaignID string, cardIDs []string) error {
 	if len(cardIDs) == 0 {
 		return nil
@@ -78,8 +77,9 @@ func (p *BatchPreloader) PreloadShard(ctx context.Context, campaignID string, ca
 	// 2. Batch pre-allocate and load counters
 	meta, err := p.getCampaignMeta(ctx, campaignID)
 	if err != nil {
-		p.logger.Warn("failed to get campaign meta for counter preload", zap.Error(err))
-	} else if meta != nil && meta.applicationID != "" && meta.stepCount > 0 {
+		return fmt.Errorf("preload counters: %w", err)
+	}
+	if meta != nil && meta.applicationID != "" && meta.stepCount > 0 {
 		if err := p.preloadCounters(ctx, cardIDs, meta.applicationID, meta.stepCount); err != nil {
 			return fmt.Errorf("preload counters: %w", err)
 		}

@@ -9,8 +9,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/stdlib"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/metric"
 	"go.uber.org/zap"
@@ -183,7 +181,7 @@ func writeCardStateBatch(ctx context.Context, database *gorm.DB, events []pipeli
 		}
 	}
 
-	// Build COPY rows for card_execution_states.
+	// The rows, in the order of columns.
 	columns := []string{
 		"card_id", "campaign_id", "status", "current_step", "retry_count",
 		"last_msg_id", "last_smpp_id", "last_error", "transition_seq", "updated_at", "por",
@@ -225,55 +223,19 @@ func writeCardStateBatch(ctx context.Context, database *gorm.DB, events []pipeli
 	if len(copyRows) == 0 {
 		return nil
 	}
-
-	// Write card_execution_states via COPY (temp table → INSERT ON CONFLICT DO NOTHING).
-	if len(copyRows) > 0 {
-		if err := flushCardStatesCopy(ctx, database, columns, copyRows, logger); err != nil {
-			return err
-		}
+	err := copyRowsInto(ctx, database, "card_execution_states", columns, copyRows)
+	if isDuplicateKey(err) {
+		// Rows stored before a crash and written again by recovery: COPY
+		// cannot skip them, INSERT can.
+		logger.Info("card states already stored, writing the rest", zap.Error(err))
+		return insertNewCardStates(ctx, database, copyRows)
 	}
-
-	return nil
+	return err
 }
 
-// flushCardStatesCopy uses pgx COPY FROM STDIN directly into
-// card_execution_states (append-only). Each row has a unique
-// (card_id, campaign_id, transition_seq) so no conflicts occur.
-func flushCardStatesCopy(ctx context.Context, database *gorm.DB, columns []string, copyRows [][]interface{}, logger *zap.Logger) error {
-	sqlDB, err := database.DB()
-	if err != nil {
-		return fmt.Errorf("get sql.DB: %w", err)
-	}
-	conn, err := sqlDB.Conn(ctx)
-	if err != nil {
-		return fmt.Errorf("get conn: %w", err)
-	}
-	defer func() { _ = conn.Close() }()
-
-	return conn.Raw(func(driverConn interface{}) error {
-		stdlibConn, ok := driverConn.(*stdlib.Conn)
-		if !ok {
-			return flushCardStatesFallback(ctx, database, columns, copyRows)
-		}
-		pgxConn := stdlibConn.Conn()
-
-		_, err := pgxConn.CopyFrom(ctx,
-			pgx.Identifier{"card_execution_states"},
-			columns,
-			pgx.CopyFromRows(copyRows),
-		)
-		if err != nil {
-			// Duplicate on crash recovery — fall back to INSERT ON CONFLICT DO NOTHING.
-			logger.Warn("COPY failed, falling back to bulk INSERT", zap.Error(err))
-			return flushCardStatesFallback(ctx, database, columns, copyRows)
-		}
-		return nil
-	})
-}
-
-// flushCardStatesFallback uses bulk INSERT when pgx COPY is unavailable.
-// Chunks rows to stay under PostgreSQL's 65,535 bind parameter limit.
-func flushCardStatesFallback(ctx context.Context, database *gorm.DB, _ []string, copyRows [][]interface{}) error {
+// insertNewCardStates inserts the rows that are not stored yet. Chunks rows to
+// stay under PostgreSQL's 65,535 bind parameter limit.
+func insertNewCardStates(ctx context.Context, database *gorm.DB, copyRows [][]interface{}) error {
 	const cols = 13
 	const maxRows = 65535 / cols // 5041 rows per chunk
 
