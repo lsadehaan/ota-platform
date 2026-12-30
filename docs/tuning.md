@@ -23,8 +23,8 @@ and releasing the lease of each card, storing its state and the message history.
 |---|---|---|---|---|---|
 | `SMPP_WINDOW_SIZE` | 100 | SMS in flight per connection. The engine has a sender for each | the SMSC page says "held back by the SMPP window" and the SMSC allows more | the link goes to an operator that allows less | those in flight at a crash of the engine have an unknown outcome |
 | `SMPP_CONNECTIONS` | 1 | SMPP sessions | one lost connection must not stop the sending, or an operator grants the rate per connection | the SMSC refuses binds | go-smsc before 0.6 keeps one session per `system_id` and closes the others |
-| Rate cap (page SMSC link) | none | SMS per second of all campaigns | | the SMSC has an agreed rate | |
-| Throttle of a campaign | none | SMS per second of the campaign | | other campaigns or the network need room | |
+| Rate cap (page SMSC link) | none | commands per second of all campaigns. A command of three parts counts once and sends three SMS | | the SMSC has an agreed rate | |
+| Throttle of a campaign | none | the same for one campaign | | other campaigns or the network need room | |
 | `SMPP_SUBMIT_TIMEOUT_SEC` | 60 | wait for a place in the window | | | too short: a card counts as failed although nothing was sent |
 | `ENGINE_RESPONSE_TIMEOUT_SEC` | 120 | wait for the receipt or the card's answer | the network is slow, or phones answer late | | too short: cards end as unknown although the answer comes. go-smsc waits up to 120 s for one delivery and tries absent phones for a day |
 | `DB_MAX_OPEN_CONNS` | 25 | connections to Postgres | they are all in use and Postgres has CPU left | Postgres has few cores | more connections than Postgres can work on make each query slower. In one measurement 80 instead of 25 changed nothing |
@@ -40,8 +40,8 @@ The queues are at `GET /api/v1/debug/queues` (admin).
 
 ## What happens at a limit
 
-The engine never refuses a card. When the window, a throttle or the rate cap is reached, cards wait and the planner
-stops handing out new ones. If the SMSC answers `ESME_RTHROTTLED` or `ESME_RMSGQFUL`, the card is sent again as one of
+When the window, a throttle or the rate cap is reached, cards wait and the planner stops handing out new ones. An SMS
+that finds no place in the window for `SMPP_SUBMIT_TIMEOUT_SEC` counts as a failed attempt of its card. If the SMSC answers `ESME_RTHROTTLED` or `ESME_RMSGQFUL`, the card is sent again as one of
 its attempts, so a rate above the agreed one uses up attempts: set the rate cap.
 
 ## Find what holds a campaign back
@@ -57,13 +57,15 @@ its attempts, so a rate above the agreed one uses up attempts: set the rate cap.
 ## Recipes
 
 **An operator's SMSC directly, 100 SMS per second with a window of 10.** `SMPP_CONNECTIONS=1`, `SMPP_WINDOW_SIZE=10`,
-and a rate cap of 100 on the page SMSC link. The cap is stored in the database and is empty in a new installation: set
+and a rate cap on the page SMSC link: 100 divided by the parts of the longest command, because the operator counts SMS and
+the cap counts commands. The cap is stored in the database and is empty in a new installation: set
 it before the first campaign. go-smsc in between has the advantage that it keeps messages and tries absent phones again.
 
 **A campaign as fast as possible.** No throttle and no rate cap, Postgres on its own server. Then look at the window of
 go-smsc towards the network.
 
-**Never overload the network.** A rate cap, or `max_tps` on the pool in go-smsc, which also covers its repeated attempts.
+**Never overload the network.** `max_tps` on the pool in go-smsc: it counts every SMS, the parts of long commands and
+repeated attempts included.
 
 **Fewest unknown outcomes after a crash.** The engine has few SMS in flight, because go-smsc answers at once. The window
 that counts is the one of go-smsc towards the network.

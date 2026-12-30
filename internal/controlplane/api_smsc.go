@@ -86,10 +86,12 @@ func (a *API) smscLinkView(ctx context.Context) (smscLinkView, error) {
 		v.QueueDepth = a.queueDepth()
 	}
 	switch {
-	case v.QueueDepth == 0:
-	case v.ActiveConnections > 0 && v.WindowInUse >= int64(v.ActiveConnections*v.WindowSize):
+	case v.ActiveConnections > 0 && v.WindowInUse >= int64(v.ActiveConnections*v.WindowSize) &&
+		(v.QueueDepth > 0 || v.ActiveConnections < v.Connections):
+		// There is a sender for every place of all connections: with one of them
+		// down, senders wait although the queue in front of them is empty.
 		v.LimitedBy = "window"
-	case a.throttle != nil && a.throttle.Queued() > 0:
+	case v.QueueDepth > 0 && a.throttle != nil && a.throttle.Queued() > 0:
 		v.LimitedBy = "rate"
 	}
 	return v, nil

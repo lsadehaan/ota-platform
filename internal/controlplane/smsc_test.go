@@ -29,8 +29,11 @@ func TestSMSCLinkLimitedBy(t *testing.T) {
 		e.api.SetSMSCLink(l, pipeline.NewLinkGate(), func() int64 { return queue })
 		return e.must(200, "GET", "/api/v1/smsc/link", nil).data()["limited_by"]
 	}
-	if got := limit(fullLink{}, 0); got != "" {
+	if got := limit(fakeLink{}, 0); got != "" {
 		t.Errorf("nothing waits: %v", got)
+	}
+	if got := limit(fullLink{}, 0); got != "window" {
+		t.Errorf("window full and a connection down: %v", got)
 	}
 	if got := limit(fullLink{}, 5); got != "window" {
 		t.Errorf("window full: %v", got)
