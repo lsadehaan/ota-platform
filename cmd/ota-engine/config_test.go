@@ -16,7 +16,7 @@ func smppEnv(t *testing.T) {
 func TestLoadConfig(t *testing.T) {
 	smppEnv(t)
 	t.Setenv("OTA_API_ADDR", "127.0.0.1:8810, 10.0.0.5:8810")
-	t.Setenv("PLANNER_CLAIM_BATCH_SIZE", "100")
+	t.Setenv("ENGINE_CHANNEL_BUFFER", "500")
 	cfg, err := loadConfig()
 	if err != nil {
 		t.Fatal(err)
@@ -32,7 +32,7 @@ func TestLoadConfigRefuses(t *testing.T) {
 	for _, c := range []struct{ key, value string }{
 		{"SMPP_HOST", ""}, {"SMPP_SYSTEM_ID", ""}, {"SMPP_PASSWORD", ""},
 		{"SMPP_PORT", "27x5"}, {"SMPP_WINDOW_SIZE", "0"}, {"ENGINE_ACTIVATE_WORKERS", "many"}, {"ENGINE_MSG_LOG_DISABLED", "yes"},
-		{"ENGINE_STATE_WRITER_FLUSH_MS", "2s"}, {"PLANNER_POLL_INTERVAL_MS", "-1"}, {"CAMPAIGN_SHARD_SIZE", "1k"},
+		{"ENGINE_STATE_WRITER_FLUSH_MS", "2s"}, {"PLANNER_POLL_INTERVAL_MS", "-1"}, {"CAMPAIGN_SHARD_SIZE", "1000"}, {"PLANNER_CLAIM_BATCH_SIZE", "5000"},
 		{"SMPP_SOURCE_ADDR_TON", "x"}, {"OTA_API_PORT", "8080"}, {"OTA_API_PORT", ""}, {"ENGINE_GATEWAY_WORKERS", "32"},
 	} {
 		t.Run(c.key+"="+c.value, func(t *testing.T) {

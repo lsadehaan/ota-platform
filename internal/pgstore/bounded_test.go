@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"go.uber.org/zap"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 
@@ -53,7 +54,7 @@ func TestQueriesAreBounded(t *testing.T) {
 	database := testdb.DB(t)
 	ctx := context.Background()
 	const days = 40
-	f := newLeaseFixture(t)
+	f := newCardFixture(t)
 	card := f.card()
 	old := f.campaign("completed", time.Now().AddDate(0, 0, -days))
 	camp := f.campaign("running", time.Now().Add(-time.Minute))
@@ -71,6 +72,7 @@ func TestQueriesAreBounded(t *testing.T) {
 	}
 	t.Cleanup(func() { database.Exec(`DELETE FROM message_events WHERE card_id IN (?, ?)`, other, card) })
 	f.state(camp, card, "awaiting_por", time.Second)
+	testdb.Totals(t, database, camp)
 	m := made(card)
 	m.CampaignID = camp
 	if err := insertMessageEvents(ctx, database, []pipeline.MessageEvent{m}, nil); err != nil {
@@ -79,7 +81,7 @@ func TestQueriesAreBounded(t *testing.T) {
 
 	rec := &recorder{Interface: logger.Discard}
 	db := database.Session(&gorm.Session{Logger: rec})
-	q, g, c := NewQueryStore(db), NewGatewayCoordinationStore(db), NewCoordinationStore(db)
+	q, g, c := NewQueryStore(db), NewGatewayCoordinationStore(db, nil), NewOwner(db, "test", zap.NewNop())
 	campID, cardID, msgID := uuid.MustParse(camp), uuid.MustParse(card), uuid.MustParse(m.MessageID)
 	for _, query := range []struct {
 		name string
@@ -91,7 +93,10 @@ func TestQueriesAreBounded(t *testing.T) {
 			_, _, err := q.ListCampaignCards(ctx, store.CampaignCardFilter{CampaignID: campID, Status: "awaiting_por"})
 			return err
 		}},
-		{"card states", 2, func() error { _, err := q.ListCardStates(ctx, nil, campID, []string{"pending"}); return err }},
+		{"open cards", 2, func() error {
+			_, err := c.readOpenCards(ctx, &ownedCampaign{id: campID, key: camp})
+			return err
+		}},
 		{"card state", 2, func() error { _, err := q.GetCardState(ctx, cardID); return err }},
 		{"state of a card in a campaign", 2, func() error { _, err := c.GetCardState(ctx, camp, card); return err }},
 		{"message", 1, func() error { _, err := q.GetMessage(ctx, msgID); return err }},

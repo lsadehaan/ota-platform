@@ -84,7 +84,7 @@ func TestMessageIsItsEvents(t *testing.T) {
 
 	// A receipt that comes after a restart finds the message, but not one
 	// that is too old.
-	g := NewGatewayCoordinationStore(database)
+	g := NewGatewayCoordinationStore(database, nil)
 	mt, err := g.FindMT(ctx, accepted.SMPPMessageID)
 	if err != nil || mt == nil || *mt != (execstate.SMPPMapping{MsgID: m.MessageID, CardID: cardID, Part: 1, Parts: 1}) {
 		t.Fatalf("FindMT: %+v %v", mt, err)

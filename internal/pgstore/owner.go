@@ -20,6 +20,7 @@ import (
 	"ota-platform/internal/execstate"
 	"ota-platform/internal/executor"
 	"ota-platform/internal/pipeline"
+	"ota-platform/internal/store"
 )
 
 const (
@@ -111,7 +112,7 @@ type ownedCard struct {
 
 // NewOwner creates the owner. name tells people which engine it is.
 func NewOwner(database *gorm.DB, name string, logger *zap.Logger) *Owner {
-	return &Owner{db: database, id: uuid.New(), name: name, logger: logger, poke: make(chan struct{}, 1), 
+	return &Owner{db: database, id: uuid.New(), name: name, logger: logger, poke: make(chan struct{}, 1),
 		camps: map[uuid.UUID]*ownedCampaign{}, other: map[string]otherStatus{}}
 }
 
@@ -167,8 +168,8 @@ func (o *Owner) claim(ctx context.Context) (string, error) {
 	return others[0], nil
 }
 
-// Release gives the claim up. Nothing may be stored any more.
-func (o *Owner) Release(ctx context.Context) error {
+// GiveUp ends the claim. Nothing may be stored any more.
+func (o *Owner) GiveUp(ctx context.Context) error {
 	return o.db.WithContext(ctx).Exec(`DELETE FROM engines WHERE id = ?`, o.id).Error
 }
 
@@ -427,7 +428,8 @@ func (c *ownedCampaign) find(card uuid.UUID) (int, bool) {
 // look returns what is known of the card, or nil.
 func (c *ownedCampaign) look(card uuid.UUID) *ownedCard {
 	if t := c.touched[card]; t != nil {
-		return t
+		known := *t
+		return &known
 	}
 	if n, ok := c.find(card); ok && c.marks[n] == cardWaits {
 		return &ownedCard{state: &execstate.CardState{CampaignID: c.key, CurrentStep: c.first, Status: "pending"}, at: c.startedAt}
@@ -435,8 +437,11 @@ func (c *ownedCampaign) look(card uuid.UUID) *ownedCard {
 	return nil
 }
 
-// touch is look for a change.
+// touch returns the card for a change, or nil.
 func (c *ownedCampaign) touch(card uuid.UUID) *ownedCard {
+	if t := c.touched[card]; t != nil {
+		return t
+	}
 	t := c.look(card)
 	if t != nil {
 		c.touched[card] = t
@@ -617,15 +622,14 @@ func (o *Owner) Acquire(_ context.Context, cardID, campaignID string) (bool, str
 	return true, campaignID, nil
 }
 
-// blockedBy returns the campaign that the card has to wait for before me.
+// blockedBy returns the campaign that the card has to wait for before me: the
+// one that waits for its answer, else the one that is between two messages to
+// it, else the first that started before me and still has to send to it.
 func (o *Owner) blockedBy(card uuid.UUID, me *ownedCampaign) string {
 	me.mu.Lock()
 	mine := me.touched[card]
-	holds := mine != nil && mine.holds
+	mineAlready := mine != nil && mine.holds
 	me.mu.Unlock()
-	if holds {
-		return ""
-	}
 	earlier, blocker := true, ""
 	for _, c := range o.campaigns() {
 		if c == me {
@@ -633,18 +637,16 @@ func (o *Owner) blockedBy(card uuid.UUID, me *ownedCampaign) string {
 			continue
 		}
 		c.mu.Lock()
-		if t := c.look(card); t != nil {
-			busy := waitsForAnswer(t.state.Status) || t.holds && t.state.Status == "pending" && c.status == "running"
-			first := earlier && c.status == "running" && (t.state.Status == "pending" || t.state.Status == "queued")
-			if busy || first && blocker == "" {
-				blocker = c.key
-			}
-			if busy {
-				c.mu.Unlock()
-				return blocker
-			}
-		}
+		t, running := c.look(card), c.status == "running"
 		c.mu.Unlock()
+		switch {
+		case t == nil:
+		case waitsForAnswer(t.state.Status):
+			return c.key
+		case mineAlready || !running || t.state.Status != "pending" && t.state.Status != "queued":
+		case t.holds && t.state.Status == "pending", earlier && blocker == "":
+			blocker = c.key
+		}
 	}
 	return blocker
 }
@@ -751,20 +753,13 @@ func (o *Owner) ActiveCampaign(_ context.Context, cardID string) (string, error)
 
 // ---- the planner's side ----
 
-// Runnable is a running campaign with cards to send.
-type Runnable struct {
-	ID         string
-	Throttle   int // SMS per second, 0: none
-	SendWindow json.RawMessage
-}
-
 // Runnable lists the running campaigns that have cards for the planner.
-func (o *Owner) Runnable() []Runnable {
-	var out []Runnable
+func (o *Owner) Runnable() []pipeline.RunnableCampaign {
+	var out []pipeline.RunnableCampaign
 	for _, c := range o.campaigns() {
 		c.mu.Lock()
 		if c.status == "running" && (c.next < len(c.cards) || len(c.todo) > 0) {
-			out = append(out, Runnable{ID: c.key, Throttle: c.throttle, SendWindow: c.sendWindow})
+			out = append(out, pipeline.RunnableCampaign{ID: c.key, Throttle: c.throttle, SendWindow: c.sendWindow})
 		}
 		c.mu.Unlock()
 	}
@@ -804,19 +799,12 @@ func (o *Owner) TakeCards(campaignID string, n int) []pipeline.CardEvent {
 	return out
 }
 
-// CampaignWork is what the engine has in memory for a campaign.
-type CampaignWork struct {
-	CampaignID string         `json:"campaign_id"`
-	ToPlan     int            `json:"to_plan"` // cards the planner has not been given yet
-	Cards      map[string]int `json:"cards"`   // cards something has happened to, by status
-}
-
 // Work reports the campaigns in memory.
-func (o *Owner) Work() []CampaignWork {
-	out := []CampaignWork{}
+func (o *Owner) Work() []store.CampaignWork {
+	out := []store.CampaignWork{}
 	for _, c := range o.campaigns() {
 		c.mu.Lock()
-		w := CampaignWork{CampaignID: c.key, ToPlan: len(c.todo), Cards: map[string]int{}}
+		w := store.CampaignWork{CampaignID: c.key, ToPlan: len(c.todo), Cards: map[string]int{}}
 		for _, m := range c.marks[min(c.next, len(c.marks)):] {
 			if m == cardWaits {
 				w.ToPlan++
@@ -828,6 +816,6 @@ func (o *Owner) Work() []CampaignWork {
 		c.mu.Unlock()
 		out = append(out, w)
 	}
-	slices.SortStableFunc(out, func(a, b CampaignWork) int { return cmp.Compare(b.ToPlan, a.ToPlan) })
+	slices.SortStableFunc(out, func(a, b store.CampaignWork) int { return cmp.Compare(b.ToPlan, a.ToPlan) })
 	return out
 }

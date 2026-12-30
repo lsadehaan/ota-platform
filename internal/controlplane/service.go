@@ -29,6 +29,7 @@ type QueryStore interface {
 	InitializeCampaign(ctx context.Context, tx *gorm.DB, campaignID uuid.UUID, step int, at time.Time) (int64, error)
 	AbortCampaign(ctx context.Context, tx *gorm.DB, campaignID uuid.UUID, updatedAt time.Time) (int, error)
 	ResetFailedCards(ctx context.Context, tx *gorm.DB, campaignID uuid.UUID, step int, updatedAt time.Time) ([]uuid.UUID, error)
+	UnfinishedSince(ctx context.Context) (time.Time, error)
 	CampaignSince(ctx context.Context, campaign uuid.UUID) (time.Time, error)
 	MessagePoRs(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]json.RawMessage, error)
 	GetCardState(ctx context.Context, cardID uuid.UUID) (*store.CardStateRecord, error)
@@ -44,6 +45,11 @@ type QueryStore interface {
 // ChannelStats provides pipeline channel depth information.
 type ChannelStats interface {
 	ChannelDepths() map[string]int
+}
+
+// CardWork reports the cards the engine has in memory.
+type CardWork interface {
+	Work() []store.CampaignWork
 }
 
 // CounterReader reads card counters.

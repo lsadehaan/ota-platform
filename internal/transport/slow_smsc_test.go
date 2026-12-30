@@ -234,7 +234,6 @@ func (c *memCoord) count(status string) int {
 }
 
 func (c *memCoord) GetCampaignStatus(context.Context, string) (string, error) { return "running", nil }
-func (c *memCoord) SetCampaignStatus(context.Context, string, string) error   { return nil }
 func (c *memCoord) SetCardState(_ context.Context, campaignID, cardID string, st *execstate.CardState) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -249,7 +248,7 @@ func (c *memCoord) GetCardState(_ context.Context, campaignID, cardID string) (*
 		cp := *st
 		return &cp, nil
 	}
-	return nil, nil
+	return &execstate.CardState{CampaignID: campaignID, CurrentStep: 1, Status: "pending"}, nil
 }
 func (c *memCoord) GetCachedProfile(_ context.Context, _ string, out interface{}) error {
 	b, _ := json.Marshal(db.Profile{Name: "slow", PID: 0x7f, DCS: 0xf6, BufferSize: 140, MaxConcatSMS: 1})

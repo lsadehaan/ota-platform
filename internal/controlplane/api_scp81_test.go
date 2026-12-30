@@ -28,7 +28,7 @@ func newSCP81Env(t *testing.T) *env {
 	cfg := &scp81.Config{SocketDir: t.TempDir(), AdminPath: "/scp81/admin", BearerType: 3, BufferSize: 1400,
 		Endpoint: scp81.Endpoint{IP: netip.MustParseAddr("192.0.2.10"), Port: 8443, Host: "ras.lab"}}
 	m := scp81.NewManager(cfg, e.db, ks, keystore.NewSoftwarePSKStore(keystore.Config{}, ks, log), nil, log)
-	svc := controlplane.NewCampaignService(e.db, pgstore.NewCoordinationStore(e.db), qs, hub, 1000, log)
+	svc := controlplane.NewCampaignService(e.db, noEngine{}, qs, hub, log)
 	api, err := controlplane.NewAPI(e.db, svc, qs, ks, pgstore.NewCardCounterReader(e.db, log), hub, log)
 	if err != nil {
 		t.Fatal(err)

@@ -108,10 +108,10 @@ type CardWorker struct {
 
 	// Process-local campaign context cache. Campaign commands and params are
 	// immutable during execution, so caching saves a lookup per card.
-	campaignCache       *sync.Map           // map[campaignID]*campaignExecutionContext
-	campaignSF          *singleflight.Group // coalesces concurrent cache misses
-	cacheHits           metric.Int64Counter
-	cacheMisses         metric.Int64Counter
+	campaignCache *sync.Map           // map[campaignID]*campaignExecutionContext
+	campaignSF    *singleflight.Group // coalesces concurrent cache misses
+	cacheHits     metric.Int64Counter
+	cacheMisses   metric.Int64Counter
 
 	// Process-local card key cache. Card keys (enc_key, auth_key, kek,
 	// profile_id) are immutable — cache indefinitely to avoid repeated
@@ -246,27 +246,27 @@ func NewCardWorker(database *gorm.DB, coord CoordinationStore, leases LeaseStore
 	}
 
 	return &CardWorker{
-		stage:               stage,
-		db:                  database,
-		coord:               coord,
-		leases:              leases,
-		responseTimeout:     responseTimeout,
-		keyStore:            ks,
-		cryptoProvider:      cp,
-		smsProducer:         smsProducer,
-		logProducer:         logProducer,
-		events:              events,
-		throttle:            throttle,
-		cardState:           cardState,
-		counterStore:        counterStore,
-		wsHub:               wsHub,
-		logger:              logger,
-		telemetry:           newExecutorTelemetry(logger),
-		campaignCache:       &sync.Map{},
-		campaignSF:          &singleflight.Group{},
-		cacheHits:           cacheHits,
-		cacheMisses:         cacheMisses,
-		cardKeyCache:        newShardedCache[*keystore.CardKeyMaterial](),
+		stage:           stage,
+		db:              database,
+		coord:           coord,
+		leases:          leases,
+		responseTimeout: responseTimeout,
+		keyStore:        ks,
+		cryptoProvider:  cp,
+		smsProducer:     smsProducer,
+		logProducer:     logProducer,
+		events:          events,
+		throttle:        throttle,
+		cardState:       cardState,
+		counterStore:    counterStore,
+		wsHub:           wsHub,
+		logger:          logger,
+		telemetry:       newExecutorTelemetry(logger),
+		campaignCache:   &sync.Map{},
+		campaignSF:      &singleflight.Group{},
+		cacheHits:       cacheHits,
+		cacheMisses:     cacheMisses,
+		cardKeyCache:    newShardedCache[*keystore.CardKeyMaterial](),
 	}
 }
 

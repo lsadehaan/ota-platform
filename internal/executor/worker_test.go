@@ -34,12 +34,6 @@ func (f *fakeCoord) GetCampaignStatus(_ context.Context, id string) (string, err
 	defer f.mu.Unlock()
 	return f.status[id], nil
 }
-func (f *fakeCoord) SetCampaignStatus(_ context.Context, id, s string) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.status[id] = s
-	return nil
-}
 func (f *fakeCoord) SetCardState(_ context.Context, campaignID, cardID string, st *execstate.CardState) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -54,7 +48,7 @@ func (f *fakeCoord) GetCardState(_ context.Context, campaignID, cardID string) (
 		c := *st
 		return &c, nil
 	}
-	return nil, nil
+	return &execstate.CardState{CampaignID: campaignID, CurrentStep: 1, Status: "pending"}, nil
 }
 func (f *fakeCoord) EvictCardState(string, string) {} // the "database" keeps it
 func (f *fakeCoord) GetCachedProfile(_ context.Context, _ string, out interface{}) error {

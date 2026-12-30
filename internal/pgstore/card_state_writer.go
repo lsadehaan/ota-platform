@@ -109,7 +109,7 @@ func RunCardStateWriter(ctx context.Context, ch <-chan pipeline.CardStateChange,
 		refused, err := write()
 		if err != nil {
 			logger.Error("card state batch not stored", zap.Error(err), zap.Int("batch_size", len(batch)))
-			err = fmt.Errorf("%w: %v", errWriterStopped, err)
+			err = fmt.Errorf("%w: %w", errWriterStopped, err)
 		}
 		for _, ev := range batch {
 			if ev.Stored != nil && err == nil {

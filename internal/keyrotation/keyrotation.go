@@ -95,13 +95,29 @@ var setTypes = []string{keystore.TypeKIc, keystore.TypeKID, keystore.TypeKIK}
 
 // Rotator builds the PUT KEY of a card and records the card's answer.
 type Rotator struct {
-	keys *keystore.Store
-	db   *gorm.DB
+	keys  *keystore.Store
+	db    *gorm.DB
+	fence Fence
 }
 
-// New returns a Rotator over the key store.
-func New(keys *keystore.Store, db *gorm.DB) *Rotator {
-	return &Rotator{keys: keys, db: db}
+// Fence fails when the engine no longer owns its cards, and keeps it the owner
+// until the transaction ends (pgstore.Owner.Fence).
+type Fence func(tx *gorm.DB) error
+
+// New returns a Rotator over the key store. fence is needed to record answers.
+func New(keys *keystore.Store, db *gorm.DB, fence Fence) *Rotator {
+	return &Rotator{keys: keys, db: db, fence: fence}
+}
+
+// fenced runs a change of a card's keys in a transaction. An engine that lost
+// its cards must not make one: their new owner may have decided otherwise.
+func (r *Rotator) fenced(ctx context.Context, change func(tx *gorm.DB) error) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := r.fence(tx); err != nil {
+			return err
+		}
+		return change(tx)
+	})
 }
 
 func gpType(alg string) (byte, error) {

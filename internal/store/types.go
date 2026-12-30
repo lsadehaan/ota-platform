@@ -52,14 +52,6 @@ type CampaignCardView struct {
 	PoR         json.RawMessage // the PoR of LastMsgID, or nil
 }
 
-// CardStateView is the part of a card's latest state needed to reactivate it.
-type CardStateView struct {
-	CardID      uuid.UUID
-	Status      string
-	CurrentStep int
-	RetryCount  int
-}
-
 // CardStateRecord represents the latest execution state of a card.
 type CardStateRecord struct {
 	CardID        uuid.UUID  `json:"card_id"`
@@ -154,4 +146,11 @@ type CardCounterRecord struct {
 	CardID        string
 	ApplicationID string
 	CounterValue  int64
+}
+
+// CampaignWork is what the engine has in memory for a campaign.
+type CampaignWork struct {
+	CampaignID string         `json:"campaign_id"`
+	ToPlan     int            `json:"to_plan"` // cards the planner has not been given yet
+	Cards      map[string]int `json:"cards"`   // cards something has happened to, by status
 }

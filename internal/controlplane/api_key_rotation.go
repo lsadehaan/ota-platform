@@ -92,7 +92,7 @@ func (a *API) keyRotationCampaign(ctx context.Context, camp *db.Campaign, req cr
 // prepareKeyRotation checks the target cards' keys and, for generated keys,
 // makes each card's new key set.
 func (a *API) prepareKeyRotation(ctx context.Context, tx *gorm.DB, campaignID uuid.UUID, p keyrotation.Params) error {
-	n, err := keyrotation.New(a.keys, tx).Prepare(ctx, tx, campaignID, p)
+	n, err := keyrotation.New(a.keys, tx, nil).Prepare(ctx, tx, campaignID, p)
 	var ce *keyrotation.CardError
 	if errors.As(err, &ce) {
 		return newError(http.StatusUnprocessableEntity, "%s", ce.Error())

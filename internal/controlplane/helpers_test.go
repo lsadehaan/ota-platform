@@ -19,6 +19,7 @@ import (
 	"gorm.io/gorm"
 
 	"ota-platform/internal/controlplane"
+	"ota-platform/internal/execstate"
 	"ota-platform/internal/keystore"
 	"ota-platform/internal/pgstore"
 	"ota-platform/internal/testdb"
@@ -37,8 +38,8 @@ func TestMain(m *testing.M) {
 func truncateAll(t *testing.T, db *gorm.DB) {
 	t.Helper()
 	err := db.Exec(`TRUNCATE profiles, applications, cards, card_counters, campaigns, campaign_commands,
-		campaign_targets, cap_files, scripts, card_groups, card_group_members, campaign_shards,
-		card_states, message_events, card_leases, api_keys, key_import_batches,
+		campaign_targets, cap_files, scripts, card_groups, card_group_members,
+		card_states, message_events, api_keys, key_import_batches,
 		users, user_sessions CASCADE`).Error
 	if err != nil {
 		t.Fatalf("truncate: %v", err)
@@ -62,6 +63,14 @@ type env struct {
 	ks     *keystore.Store
 }
 
+// noEngine: the tests of the API run without the engine that owns the cards.
+type noEngine struct{ controlplane.CoordinationStore }
+
+func (noEngine) Poke() {}
+func (noEngine) CacheCampaignCommands(context.Context, string, []execstate.CampaignCommandCache) error {
+	return nil
+}
+
 // newEnv gives a test a clean database and the engine's router.
 func newEnv(t *testing.T) *env {
 	t.Helper()
@@ -79,7 +88,7 @@ func newEnv(t *testing.T) *env {
 	go hub.Run(ctx)
 	qs := pgstore.NewQueryStore(db)
 	ks := keystore.NewStore(db, testWrapper(t), nil)
-	svc := controlplane.NewCampaignService(db, pgstore.NewCoordinationStore(db), qs, hub, 1000, log)
+	svc := controlplane.NewCampaignService(db, noEngine{}, qs, hub, log)
 	api, err := controlplane.NewAPI(db, svc, qs, ks, pgstore.NewCardCounterReader(db, log), hub, log)
 	if err != nil {
 		t.Fatal(err)

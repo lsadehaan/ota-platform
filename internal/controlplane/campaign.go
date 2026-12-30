@@ -3,7 +3,6 @@ package controlplane
 import (
 	"context"
 	"errors"
-	"fmt"
 	"slices"
 	"time"
 
@@ -14,6 +13,7 @@ import (
 
 	"ota-platform/internal/db"
 	"ota-platform/internal/execstate"
+	"ota-platform/internal/store"
 )
 
 const (
@@ -22,8 +22,8 @@ const (
 
 // The campaign statuses the actions start from.
 var (
-	startableStatuses  = []string{"draft", "scheduled"}
-	abortableStatuses  = []string{"draft", "scheduled", "running", "paused"}
+	startableStatuses = []string{"draft", "scheduled"}
+	abortableStatuses = []string{"draft", "scheduled", "running", "paused"}
 )
 
 // CampaignService runs the campaign lifecycle: start, pause, resume, abort,
@@ -31,10 +31,10 @@ var (
 // polling (campaigns.status, work_rev) and does the rest; it also sets the
 // completion.
 type CampaignService struct {
-	db    *gorm.DB
-	coord CoordinationStore
-	query QueryStore
-	wsHub *WSHub
+	db     *gorm.DB
+	coord  CoordinationStore
+	query  QueryStore
+	wsHub  *WSHub
 	logger *zap.Logger
 }
 
@@ -244,6 +244,12 @@ func (cs *CampaignService) RetryFailed(ctx context.Context, id uuid.UUID) error 
 		}
 		first := cmds[0].Sequence
 		reset, err := cs.query.ResetFailedCards(ctx, tx, id, first, now)
+		var differ *store.TotalsError
+		if errors.As(err, &differ) {
+			cs.logger.Warn("retry refused", zap.String("campaign_id", id.String()), zap.Error(err))
+			return errConflict("%d of the campaign's %d cards are no longer stored in detail, so it cannot be retried.",
+				differ.Totals.Total-differ.States.Total, differ.Totals.Total)
+		}
 		if err != nil {
 			return err
 		}

@@ -56,15 +56,10 @@ func NewBatchPreloader(db *gorm.DB, counterStore *CounterStore, keys CardKeyLoad
 	}
 }
 
-// ShardPreloader is the interface consumed by the planner.
-type ShardPreloader interface {
-	PreloadShard(ctx context.Context, campaignID string, cardIDs []string) error
-}
-
-// PreloadShard batch-loads card keys, counters, and card execution states
-// for all cards in a shard, populating process-local caches before events
+// PreloadCards batch-loads card keys and counters
+// for the cards, populating process-local caches before events
 // are published. After an error the executor looks the cards up one by one.
-func (p *BatchPreloader) PreloadShard(ctx context.Context, campaignID string, cardIDs []string) error {
+func (p *BatchPreloader) PreloadCards(ctx context.Context, campaignID string, cardIDs []string) error {
 	if len(cardIDs) == 0 {
 		return nil
 	}
@@ -84,11 +79,6 @@ func (p *BatchPreloader) PreloadShard(ctx context.Context, campaignID string, ca
 			return fmt.Errorf("preload counters: %w", err)
 		}
 	}
-
-	// 3. Card state preload skipped: cards in pending shards have known state
-	// (pending, step=0). The executor's GetCardState falls back to a fast
-	// per-card index scan (0.1ms) on cache miss. The batch DISTINCT ON query
-	// degrades as the append-only table grows during campaign execution.
 
 	return nil
 }
@@ -110,7 +100,7 @@ func (p *BatchPreloader) preloadCardKeys(ctx context.Context, cardIDs []string) 
 }
 
 // preloadCounters ensures counter rows exist in Postgres and pre-allocates
-// counter values for the shard, populating the process-local CounterStore.
+// counter values for the cards, populating the process-local CounterStore.
 func (p *BatchPreloader) preloadCounters(ctx context.Context, cardIDs []string, applicationID string, stepsPerCard int) error {
 	appUUID, err := uuid.Parse(applicationID)
 	if err != nil {
