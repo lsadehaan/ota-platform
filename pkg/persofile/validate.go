@@ -103,7 +103,7 @@ func (v *validator) check(r *Record) bool {
 				f.errorf(ln, "imsi", "%s: MCC 000 does not exist", r.IMSI)
 			}
 			v.mccs[r.IMSI[:3]]++
-			if first, dup := v.imsis[r.IMSI]; dup {
+			if first, dup := v.imsis[r.IMSI]; dup && !v.opts.SharedIMSI {
 				f.errorf(ln, "imsi", "%s also on line %d", r.IMSI, first)
 			} else {
 				v.imsis[r.IMSI] = ln

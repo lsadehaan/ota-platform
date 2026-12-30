@@ -2,148 +2,147 @@
 
 import React, { useState } from "react"
 import Link from "next/link"
-import Papa from "papaparse"
-import { useMutation } from "@tanstack/react-query"
+import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
-import { BackLink, DefinitionList, ErrorBox, Notice, PageHeader } from "@/components/common"
+import { BackLink, DefinitionList, ErrorBox, PageHeader } from "@/components/common"
 import { RequirePermission } from "@/components/require-permission"
 import { cardsAPI } from "@/lib/api"
-import { hexProblem, iccidProblem, imsiProblem, msisdnProblem } from "@/lib/format"
+import type { CardImportResult } from "@/lib/types"
 
-const COLUMNS = ["iccid", "imsi", "msisdn", "profile_name", "kic", "kid"]
-const PREVIEW_ROWS = 20
+const COLUMNS = "iccid,imsi,msisdn,profile_name,kic,kid"
 
-interface Row {
-  line: number
-  data: Record<string, string>
-  problems: string[]
+const cards = (n: number) => `${n.toLocaleString()} card${n === 1 ? "" : "s"}`
+
+function Problems({ res }: { res: CardImportResult }) {
+  if (res.details.length === 0) return null
+  return (
+    <div className="space-y-2">
+      {res.details.length < res.errors && <p className="text-sm">The first {res.details.length} problems:</p>}
+      <ul className="max-h-60 list-disc overflow-auto pl-5 text-sm text-destructive">
+        {res.details.map((d, i) => (
+          <li key={i}>{d}</li>
+        ))}
+      </ul>
+    </div>
+  )
 }
 
-function check(data: Record<string, string>): string[] {
-  const p: string[] = []
-  const add = (s: string | null) => s && p.push(s)
-  add(iccidProblem((data.iccid ?? "").trim()))
-  add(imsiProblem((data.imsi ?? "").trim()))
-  add(msisdnProblem((data.msisdn ?? "").trim()))
-  if (!(data.profile_name ?? "").trim()) p.push("The profile name is empty.")
-  add(hexProblem(data.kic ?? "", { exactBytes: [8, 16, 24, 32], label: "KIc" }))
-  add(hexProblem(data.kid ?? "", { exactBytes: [8, 16, 24, 32], label: "KID" }))
-  return p
+function Warnings({ items }: { items: string[] }) {
+  if (items.length === 0) return null
+  return (
+    <details className="rounded-md border p-3 text-sm">
+      <summary className="cursor-pointer">
+        {items.length} warning{items.length === 1 ? "" : "s"} in the file
+      </summary>
+      <ul className="mt-2 space-y-1 text-xs">
+        {items.map((w, i) => (
+          <li key={i}>{w}</li>
+        ))}
+      </ul>
+    </details>
+  )
+}
+
+function Preview({ res }: { res: CardImportResult }) {
+  if (res.preview.length === 0) return null
+  return (
+    <div className="overflow-x-auto rounded-md border">
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead>Line</TableHead>
+            <TableHead>ICCID</TableHead>
+            <TableHead>IMSI</TableHead>
+            <TableHead>MSISDN</TableHead>
+            <TableHead>Profile</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {res.preview.map((r) => (
+            <TableRow key={r.line}>
+              <TableCell className="tabular-nums">{r.line}</TableCell>
+              <TableCell className="font-mono text-xs">{r.iccid}</TableCell>
+              <TableCell className="font-mono text-xs">{r.imsi}</TableCell>
+              <TableCell className="font-mono text-xs">{r.msisdn}</TableCell>
+              <TableCell className="text-sm">{r.profile_name}</TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+    </div>
+  )
 }
 
 function ImportCards() {
+  const qc = useQueryClient()
   const [file, setFile] = useState<File | null>(null)
-  const [rows, setRows] = useState<Row[]>([])
-  const [missing, setMissing] = useState<string[]>([])
-  const [parseError, setParseError] = useState<string | null>(null)
-
-  const upload = useMutation({ mutationFn: (f: File) => cardsAPI.import(f) })
+  // The engine reads the file, for the check as for the import.
+  const check = useMutation({ mutationFn: (f: File) => cardsAPI.import(f, true) })
+  const upload = useMutation({
+    mutationFn: (f: File) => cardsAPI.import(f, false),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["cards"] }),
+  })
 
   function onFile(f: File | null) {
     setFile(f)
-    setRows([])
-    setMissing([])
-    setParseError(null)
+    check.reset()
     upload.reset()
-    if (!f) return
-    Papa.parse<Record<string, string>>(f, {
-      header: true,
-      skipEmptyLines: true,
-      transformHeader: (h) => h.trim().toLowerCase(),
-      complete: (res) => {
-        const fields = res.meta.fields ?? []
-        setMissing(COLUMNS.filter((c) => !fields.includes(c)))
-        setRows(res.data.map((d, i) => ({ line: i + 2, data: d, problems: check(d) })))
-      },
-      error: (err) => setParseError(err.message),
-    })
+    if (f) check.mutate(f)
   }
 
-  const bad = rows.filter((r) => r.problems.length > 0)
+  const checked = check.data
+  const done = upload.data
 
   return (
     <div className="max-w-5xl space-y-6">
-      <PageHeader back={<BackLink href="/cards/">Cards</BackLink>} title="Import cards" description="Register many cards at once from a CSV file." />
+      <PageHeader back={<BackLink href="/cards/">Cards</BackLink>} title="Import cards" description="Register many cards at once from a file." />
       <Card>
         <CardHeader>
-          <CardTitle>CSV file</CardTitle>
+          <CardTitle>Card file</CardTitle>
           <CardDescription>
-            A header line with the columns <code className="font-mono">{COLUMNS.join(",")}</code>. The profile is named, not its id. Keys are hex. Optional columns: <code className="font-mono">kek</code> and{" "}
-            <code className="font-mono">kvn</code> (the card&apos;s key set, 1 to 15; 1 when left out).
+            A CSV file with the columns <code className="font-mono">{COLUMNS}</code>, in any order. The profile is named, not its id. Keys are hex.
+            Optional columns: <code className="font-mono">kek</code> and <code className="font-mono">kvn</code> (the card&apos;s key set, 1 to 15; 1
+            when left out).
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
           <div className="space-y-1.5">
-            <Label htmlFor="csv">File</Label>
-            <input
-              id="csv"
-              type="file"
-              accept=".csv,text/csv"
-              className="block text-sm file:mr-3 file:rounded-md file:border file:bg-transparent file:text-info file:border-line2 file:px-3 file:py-1.5 file:text-sm"
-              onChange={(e) => onFile(e.target.files?.[0] ?? null)}
-            />
+            <Label htmlFor="card-file">File</Label>
+            <Input id="card-file" type="file" onChange={(e) => onFile(e.target.files?.[0] ?? null)} />
           </div>
-          <ErrorBox error={parseError} />
-          {missing.length > 0 && <ErrorBox error={`The file lacks the column${missing.length > 1 ? "s" : ""}: ${missing.join(", ")}.`} />}
-          {rows.length > 0 && (
-            <p className="text-sm">
-              {rows.length} row{rows.length === 1 ? "" : "s"} read.{" "}
-              {bad.length > 0 ? (
-                <span className="text-destructive">
-                  {bad.length} with problems; the engine will skip or reject them.
-                </span>
-              ) : (
-                "No problems found."
-              )}
-            </p>
-          )}
+          {check.isPending && <p className="text-sm">Checking the file.</p>}
+          <ErrorBox error={check.error} />
         </CardContent>
       </Card>
 
-      {rows.length > 0 && (
+      {checked && !done && (
         <Card>
           <CardHeader>
-            <CardTitle>Preview</CardTitle>
-            <CardDescription>
-              {bad.length > 0 ? `Rows with problems first, up to ${PREVIEW_ROWS}.` : `First ${Math.min(PREVIEW_ROWS, rows.length)} rows.`}
-            </CardDescription>
+            <CardTitle>Check</CardTitle>
+            <CardDescription>Nothing is stored yet. Cards with problems are left out of the import.</CardDescription>
           </CardHeader>
-          <CardContent>
-            <div className="overflow-x-auto rounded-md border">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Line</TableHead>
-                    <TableHead>ICCID</TableHead>
-                    <TableHead>IMSI</TableHead>
-                    <TableHead>MSISDN</TableHead>
-                    <TableHead>Profile</TableHead>
-                    <TableHead>Problems</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {[...bad, ...rows.filter((r) => r.problems.length === 0)].slice(0, PREVIEW_ROWS).map((r) => (
-                    <TableRow key={r.line}>
-                      <TableCell className="tabular-nums">{r.line}</TableCell>
-                      <TableCell className="font-mono text-xs">{r.data.iccid}</TableCell>
-                      <TableCell className="font-mono text-xs">{r.data.imsi}</TableCell>
-                      <TableCell className="font-mono text-xs">{r.data.msisdn}</TableCell>
-                      <TableCell className="text-sm">{r.data.profile_name}</TableCell>
-                      <TableCell className="text-xs text-destructive">{r.problems.join(" ")}</TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            </div>
+          <CardContent className="space-y-4">
+            <DefinitionList
+              items={[
+                ["Cards in the file", checked.cards.toLocaleString()],
+                ["New", checked.created.toLocaleString()],
+                ["Already known", checked.skipped.toLocaleString()],
+                ["With problems", checked.errors.toLocaleString()],
+              ]}
+            />
+            <Problems res={checked} />
+            <Warnings items={checked.warnings} />
+            <Preview res={checked} />
           </CardContent>
         </Card>
       )}
 
       <ErrorBox error={upload.error} />
-      {upload.data && (
+      {done && (
         <Card>
           <CardHeader>
             <CardTitle>Result</CardTitle>
@@ -151,18 +150,12 @@ function ImportCards() {
           <CardContent className="space-y-3">
             <DefinitionList
               items={[
-                ["Registered", upload.data.created],
-                ["Skipped (already known)", upload.data.skipped],
-                ["Rejected", upload.data.errors],
+                ["Registered", done.created.toLocaleString()],
+                ["Skipped (already known)", done.skipped.toLocaleString()],
+                ["Rejected", done.errors.toLocaleString()],
               ]}
             />
-            {(upload.data.details?.length ?? 0) > 0 && (
-              <ul className="max-h-60 list-disc overflow-auto pl-5 text-sm text-destructive">
-                {upload.data.details!.map((d, i) => (
-                  <li key={i}>{d}</li>
-                ))}
-              </ul>
-            )}
+            <Problems res={done} />
             <Link href="/cards/" className="text-sm text-primary hover:underline">
               Back to the cards
             </Link>
@@ -170,13 +163,10 @@ function ImportCards() {
         </Card>
       )}
 
-      {file && !upload.data && (
-        <div className="flex items-center gap-3">
-          <Button onClick={() => upload.mutate(file)} disabled={upload.isPending || missing.length > 0 || rows.length === 0}>
-            {upload.isPending ? "Importing" : `Import ${rows.length} card${rows.length === 1 ? "" : "s"}`}
-          </Button>
-          {missing.length > 0 && <Notice className="py-2">Fix the columns first.</Notice>}
-        </div>
+      {file && checked && !done && (
+        <Button onClick={() => upload.mutate(file)} disabled={upload.isPending || checked.created === 0}>
+          {upload.isPending ? "Importing" : `Import ${cards(checked.created)}`}
+        </Button>
       )}
     </div>
   )

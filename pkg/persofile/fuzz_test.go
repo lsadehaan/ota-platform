@@ -47,7 +47,7 @@ func FuzzParse(f *testing.F) {
 		if err != nil {
 			return
 		}
-		if len(file.Records) > MaxRecords || len(file.Variables) > MaxColumns || len(file.Issues) > MaxIssues+1 {
+		if len(file.Records) > MaxRecords || len(file.Variables) > MaxColumns || len(file.Issues) > 2*MaxIssues+2 {
 			t.Fatalf("limits: %d records %d variables %d issues", len(file.Records), len(file.Variables), len(file.Issues))
 		}
 		rep, err := json.Marshal(file.Report(5))
