@@ -33,13 +33,13 @@ var (
 // retry and scheduled starts. Card-level work is done by the planner and
 // executor from the shards it writes; completion is set by the engine.
 type CampaignService struct {
-	db     *gorm.DB
-	coord  CoordinationStore
-	query  QueryStore
-	wsHub  *WSHub
+	db    *gorm.DB
+	coord CoordinationStore
+	query QueryStore
+	wsHub *WSHub
 	// shardSize: cards per planner shard (CAMPAIGN_SHARD_SIZE).
 	shardSize int
-	logger *zap.Logger
+	logger    *zap.Logger
 }
 
 // NewCampaignService creates a new CampaignService.
