@@ -684,6 +684,7 @@ export interface SMSCLink {
   window_in_use: number
   window_capacity: number
   queue_depth: number
+  limited_by: "" | "window" | "rate"
   sending: boolean
   reason: string
   changed_by: string | null

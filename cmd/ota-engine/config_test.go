@@ -22,7 +22,7 @@ func TestLoadConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !slices.Equal(cfg.apiAddrs, []string{"127.0.0.1:8810", "10.0.0.5:8810"}) || cfg.smpp.Host != "smsc.example" || cfg.smpp.Port != 2775 ||
-		cfg.bus.Events != 500 || cfg.responseTimeout != 2*time.Minute {
+		cfg.pool.Connections != 1 || cfg.pool.WindowSize != 100 || cfg.bus.Events != 500 || cfg.responseTimeout != 2*time.Minute {
 		t.Fatalf("config: %v %d %+v %v", cfg.apiAddrs, cfg.smpp.Port, cfg.bus, cfg.responseTimeout)
 	}
 }
@@ -33,7 +33,7 @@ func TestLoadConfigRefuses(t *testing.T) {
 		{"SMPP_HOST", ""}, {"SMPP_SYSTEM_ID", ""}, {"SMPP_PASSWORD", ""},
 		{"SMPP_PORT", "27x5"}, {"SMPP_WINDOW_SIZE", "0"}, {"ENGINE_ACTIVATE_WORKERS", "many"}, {"ENGINE_MSG_LOG_DISABLED", "yes"},
 		{"ENGINE_STATE_WRITER_FLUSH_MS", "2s"}, {"PLANNER_POLL_INTERVAL_MS", "-1"}, {"CAMPAIGN_SHARD_SIZE", "1k"},
-		{"SMPP_SOURCE_ADDR_TON", "x"}, {"OTA_API_PORT", "8080"}, {"OTA_API_PORT", ""},
+		{"SMPP_SOURCE_ADDR_TON", "x"}, {"OTA_API_PORT", "8080"}, {"OTA_API_PORT", ""}, {"ENGINE_GATEWAY_WORKERS", "32"},
 	} {
 		t.Run(c.key+"="+c.value, func(t *testing.T) {
 			smppEnv(t)

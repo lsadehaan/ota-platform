@@ -2,7 +2,6 @@ services:
   ota-engine:
     environment:
       ENGINE_ACTIVATE_WORKERS: "128"
-      ENGINE_GATEWAY_WORKERS: "64"
       ENGINE_DLR_WORKERS: "64"
       ENGINE_MO_WORKERS: "64"
       ENGINE_CHANNEL_BUFFER: "20000"

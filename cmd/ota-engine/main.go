@@ -216,7 +216,8 @@ func run(ctx context.Context, logger *zap.Logger) error {
 	startWorkerPool(workersCtx, &workers, bus.FollowUps.C(), bus.ActivateCh, cardWorker, cfg.activateWorkers, logger.Named("activate-pool"))
 	startWorkerPool(workersCtx, &workers, nil, bus.DLRCh, cardWorker, cfg.dlrWorkers, logger.Named("dlr-pool"))
 	startWorkerPool(workersCtx, &workers, nil, bus.MOCh, cardWorker, cfg.moWorkers, logger.Named("mo-pool"))
-	for range cfg.gatewayWorkers {
+	// A sender per place in the SMPP window: fewer would keep it from filling.
+	for range cfg.pool.Connections * cfg.pool.WindowSize {
 		workers.Add(1)
 		go func() {
 			defer workers.Done()

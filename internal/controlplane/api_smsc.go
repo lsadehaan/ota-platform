@@ -55,6 +55,7 @@ type smscLinkView struct {
 	WindowInUse       int64      `json:"window_in_use"`
 	WindowCapacity    int64      `json:"window_capacity"`
 	QueueDepth        int64      `json:"queue_depth"`
+	LimitedBy         string     `json:"limited_by"` // while SMS wait: window, rate or ""
 	Sending           bool       `json:"sending"`
 	Reason            string     `json:"reason"`
 	RateCapSMSPerSec  *int       `json:"rate_cap_sms_per_sec"`
@@ -83,6 +84,13 @@ func (a *API) smscLinkView(ctx context.Context) (smscLinkView, error) {
 	}
 	if a.queueDepth != nil {
 		v.QueueDepth = a.queueDepth()
+	}
+	switch {
+	case v.QueueDepth == 0:
+	case v.ActiveConnections > 0 && v.WindowInUse >= int64(v.ActiveConnections*v.WindowSize):
+		v.LimitedBy = "window"
+	case a.throttle != nil && a.throttle.Queued() > 0:
+		v.LimitedBy = "rate"
 	}
 	return v, nil
 }

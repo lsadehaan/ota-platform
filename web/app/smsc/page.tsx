@@ -141,6 +141,12 @@ function RateCap({ link }: { link: SMSCLink }) {
   )
 }
 
+const LIMIT = {
+  "": "",
+  window: ", held back by the SMPP window",
+  rate: ", held back by a throttle or the rate cap",
+}
+
 export default function SMSCLinkPage() {
   const link = useQuery({ queryKey: ["smsc-link"], queryFn: smscAPI.link, refetchInterval: 3000 })
   if (link.isLoading) return <Loading />
@@ -172,7 +178,7 @@ export default function SMSCLinkPage() {
             <DefinitionList
               items={[
                 ["Connections", `${l.active_connections} of ${l.connections} bound`],
-                ["Waiting at the engine", `${l.queue_depth.toLocaleString()} SMS (throttles and transport)`],
+                ["Waiting at the engine", `${l.queue_depth.toLocaleString()} SMS${LIMIT[l.limited_by]}`],
                 ["SMSC", <span key="h" className="font-mono text-xs">{`${l.host}:${l.port}${l.tls ? " (TLS)" : ""}`}</span>],
                 ["System ID", <span key="s" className="font-mono text-xs">{l.system_id}</span>],
                 ["Source address", l.source_addr || "—"],
