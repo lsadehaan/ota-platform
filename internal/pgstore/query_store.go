@@ -13,15 +13,18 @@ import (
 	"gorm.io/gorm"
 
 	"ota-platform/internal/db"
+	"ota-platform/internal/msgid"
+	"ota-platform/internal/pipeline"
 	"ota-platform/internal/store"
 )
 
 // QueryStore implements controlplane.QueryStore backed by Postgres/TimescaleDB.
 //
-// card_execution_states is append-only: the latest row per (campaign, card)
-// is the card's state (view campaign_card_latest) and campaign_stats is a view
-// over it, so the store only ever inserts state rows. Methods that take a tx
-// run in the caller's transaction (nil = their own statement).
+// card_states is append-only: the latest row per (campaign, card) is the
+// card's state (function campaign_cards). Both card_states and
+// message_events are hypertables: every query on them has a lower bound for
+// their time, or it would look in every chunk there is. Methods that take a
+// tx run in the caller's transaction (nil = their own statement).
 type QueryStore struct {
 	db *gorm.DB
 }
@@ -103,8 +106,12 @@ func (s *QueryStore) ListCampaignCards(ctx context.Context, filter store.Campaig
 	if filter.PageSize <= 0 {
 		filter.PageSize = 20
 	}
-	where := "l.campaign_id = ?"
-	args := []any{filter.CampaignID}
+	since, err := s.CampaignSince(ctx, filter.CampaignID)
+	if err != nil {
+		return nil, 0, err
+	}
+	where := "TRUE"
+	args := []any{filter.CampaignID, since}
 	if filter.Status != "" {
 		where += " AND l.status = ?"
 		args = append(args, filter.Status)
@@ -112,7 +119,7 @@ func (s *QueryStore) ListCampaignCards(ctx context.Context, filter store.Campaig
 
 	var total int64
 	if err := s.db.WithContext(ctx).Raw(
-		"SELECT count(*) FROM campaign_card_latest l JOIN cards c ON c.id = l.card_id WHERE "+where, args...,
+		"SELECT count(*) FROM campaign_cards(?, ?) l JOIN cards c ON c.id = l.card_id WHERE "+where, args...,
 	).Scan(&total).Error; err != nil {
 		return nil, 0, fmt.Errorf("count campaign cards: %w", err)
 	}
@@ -120,18 +127,26 @@ func (s *QueryStore) ListCampaignCards(ctx context.Context, filter store.Campaig
 	var rows []campaignCardRow
 	q := `
 		SELECT l.card_id, c.iccid, c.imsi, c.msisdn, l.status, l.current_step, l.retry_count,
-		       l.last_msg_id, COALESCE(l.last_error, '') AS last_error, l.updated_at, COALESCE(l.por, m.por) AS por
-		FROM campaign_card_latest l
+		       l.last_msg_id, COALESCE(l.last_error, '') AS last_error, l.updated_at, l.por
+		FROM campaign_cards(?, ?) l
 		JOIN cards c ON c.id = l.card_id
-		LEFT JOIN LATERAL (
-			SELECT mh.por FROM message_history mh WHERE mh.id = l.last_msg_id LIMIT 1
-		) m ON l.last_msg_id IS NOT NULL
 		WHERE ` + where + `
 		ORDER BY c.iccid
 		LIMIT ? OFFSET ?`
 	args = append(args, filter.PageSize, (filter.Page-1)*filter.PageSize)
 	if err := s.db.WithContext(ctx).Raw(q, args...).Scan(&rows).Error; err != nil {
 		return nil, 0, fmt.Errorf("list campaign cards: %w", err)
+	}
+	// A state without a PoR shows the one of the card's last message, if any.
+	var msgs []uuid.UUID
+	for _, r := range rows {
+		if len(r.PoR) == 0 && r.LastMsgID != nil {
+			msgs = append(msgs, *r.LastMsgID)
+		}
+	}
+	pors, err := s.MessagePoRs(ctx, msgs)
+	if err != nil {
+		return nil, 0, err
 	}
 
 	out := make([]store.CampaignCardView, 0, len(rows))
@@ -150,6 +165,8 @@ func (s *QueryStore) ListCampaignCards(ctx context.Context, filter store.Campaig
 		}
 		if len(r.PoR) > 0 {
 			v.PoR = json.RawMessage(r.PoR)
+		} else if r.LastMsgID != nil {
+			v.PoR = pors[*r.LastMsgID]
 		}
 		out = append(out, v)
 	}
@@ -165,11 +182,15 @@ func (s *QueryStore) ListCardStates(ctx context.Context, tx *gorm.DB, campaignID
 		CurrentStep int       `gorm:"column:current_step"`
 		RetryCount  int       `gorm:"column:retry_count"`
 	}
+	since, err := CampaignSince(ctx, s.conn(ctx, tx), campaignID)
+	if err != nil {
+		return nil, err
+	}
 	if err := s.conn(ctx, tx).Raw(`
 		SELECT card_id, status, current_step, retry_count
-		FROM campaign_card_latest
-		WHERE campaign_id = ? AND status IN ?
-		ORDER BY card_id`, campaignID, statuses).Scan(&rows).Error; err != nil {
+		FROM campaign_cards(?, ?)
+		WHERE status IN ?
+		ORDER BY card_id`, campaignID, since, statuses).Scan(&rows).Error; err != nil {
 		return nil, fmt.Errorf("list card states: %w", err)
 	}
 	out := make([]store.CardStateView, 0, len(rows))
@@ -180,31 +201,34 @@ func (s *QueryStore) ListCardStates(ctx context.Context, tx *gorm.DB, campaignID
 }
 
 // InitializeCampaign appends the first state row (pending, transition_seq 0,
-// current_step = initialStep) for each card. Existing rows are left alone, so
-// it is idempotent.
+// current_step = initialStep) for each card. updatedAt is the campaign's start.
 func (s *QueryStore) InitializeCampaign(ctx context.Context, tx *gorm.DB, campaignID uuid.UUID, cardIDs []uuid.UUID, initialStep int, updatedAt time.Time) error {
-	const batchSize = 500
+	const batchSize = 10000
 	conn := s.conn(ctx, tx)
 	for i := 0; i < len(cardIDs); i += batchSize {
 		chunk := cardIDs[i:min(i+batchSize, len(cardIDs))]
-		var values strings.Builder
-		args := make([]any, 0, len(chunk)*4)
-		for j, cardID := range chunk {
-			if j > 0 {
-				values.WriteString(",")
-			}
-			values.WriteString("(?,?,'pending',?,0,0,?)")
-			args = append(args, cardID, campaignID, initialStep, updatedAt)
-		}
-		if err := conn.Exec(
-			"INSERT INTO card_execution_states (card_id, campaign_id, status, current_step, retry_count, transition_seq, updated_at) VALUES "+
-				values.String()+" ON CONFLICT (card_id, campaign_id, transition_seq) DO NOTHING",
-			args...,
-		).Error; err != nil {
+		if err := conn.Exec(`
+			INSERT INTO card_states (campaign_id, card_group, card_id, transition_seq, updated_at, status, current_step)
+			SELECT ?::uuid, card_group(id), id, 0, ?::timestamptz, 'pending', ?::int FROM unnest(?::uuid[]) AS id`,
+			campaignID, updatedAt, initialStep, uuidArray(chunk)).Error; err != nil {
 			return fmt.Errorf("insert initial card states: %w", err)
 		}
 	}
 	return nil
+}
+
+// uuidArray is ids as a Postgres array literal.
+func uuidArray(ids []uuid.UUID) string {
+	var b strings.Builder
+	b.WriteByte('{')
+	for i, id := range ids {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(id.String())
+	}
+	b.WriteByte('}')
+	return b.String()
 }
 
 // AbortCampaign appends a skipped row (last_error "aborted") for every card
@@ -212,13 +236,17 @@ func (s *QueryStore) InitializeCampaign(ctx context.Context, tx *gorm.DB, campai
 // leases. It returns the number of skipped cards.
 func (s *QueryStore) AbortCampaign(ctx context.Context, tx *gorm.DB, campaignID uuid.UUID, updatedAt time.Time) (int, error) {
 	conn := s.conn(ctx, tx)
+	since, err := CampaignSince(ctx, conn, campaignID)
+	if err != nil {
+		return 0, err
+	}
 	res := conn.Exec(`
-		INSERT INTO card_execution_states
-			(card_id, campaign_id, status, current_step, retry_count, last_msg_id, last_smpp_id, last_error, transition_seq, updated_at)
-		SELECT card_id, campaign_id, 'skipped', current_step, retry_count, last_msg_id, last_smpp_id, 'aborted', transition_seq + 1, ?
-		FROM campaign_card_latest
-		WHERE campaign_id = ? AND status NOT IN ('completed', 'failed', 'unknown', 'skipped')`,
-		updatedAt, campaignID)
+		INSERT INTO card_states
+			(card_id, card_group, campaign_id, status, current_step, retry_count, last_msg_id, last_error, transition_seq, updated_at)
+		SELECT card_id, card_group, campaign_id, 'skipped', current_step, retry_count, last_msg_id, 'aborted', transition_seq + 1, ?
+		FROM campaign_cards(?, ?)
+		WHERE status NOT IN ('completed', 'failed', 'unknown', 'skipped')`,
+		updatedAt, campaignID, since)
 	if res.Error != nil {
 		return 0, fmt.Errorf("skip card states: %w", res.Error)
 	}
@@ -234,13 +262,17 @@ func (s *QueryStore) ResetFailedCards(ctx context.Context, tx *gorm.DB, campaign
 	var rows []struct {
 		CardID uuid.UUID `gorm:"column:card_id"`
 	}
+	since, err := CampaignSince(ctx, s.conn(ctx, tx), campaignID)
+	if err != nil {
+		return nil, err
+	}
 	if err := s.conn(ctx, tx).Raw(`
-		INSERT INTO card_execution_states
-			(card_id, campaign_id, status, current_step, retry_count, last_msg_id, last_smpp_id, last_error, transition_seq, updated_at)
-		SELECT card_id, campaign_id, 'pending', ?, 0, NULL, '', '', transition_seq + 1, ?
-		FROM campaign_card_latest
-		WHERE campaign_id = ? AND status = 'failed'
-		RETURNING card_id`, step, updatedAt, campaignID).Scan(&rows).Error; err != nil {
+		INSERT INTO card_states
+			(card_id, card_group, campaign_id, status, current_step, retry_count, last_msg_id, last_error, transition_seq, updated_at)
+		SELECT card_id, card_group, campaign_id, 'pending', ?, 0, NULL, '', transition_seq + 1, ?
+		FROM campaign_cards(?, ?)
+		WHERE status = 'failed'
+		RETURNING card_id`, step, updatedAt, campaignID, since).Scan(&rows).Error; err != nil {
 		return nil, fmt.Errorf("reset failed cards: %w", err)
 	}
 	ids := make([]uuid.UUID, 0, len(rows))
@@ -252,32 +284,41 @@ func (s *QueryStore) ResetFailedCards(ctx context.Context, tx *gorm.DB, campaign
 
 // GetCardState reads the latest execution state of a card in any campaign.
 func (s *QueryStore) GetCardState(ctx context.Context, cardID uuid.UUID) (*store.CardStateRecord, error) {
-	var rows []db.CardExecutionState
-	if err := s.db.WithContext(ctx).
-		Where("card_id = ?", cardID).
-		Order("updated_at DESC, transition_seq DESC").
-		Limit(1).
-		Find(&rows).Error; err != nil {
-		return nil, fmt.Errorf("get card state: %w", err)
+	var since []time.Time
+	if err := s.db.WithContext(ctx).Raw(`SELECT COALESCE(c.started_at, c.created_at)
+		FROM campaign_targets t JOIN campaigns c ON c.id = t.campaign_id
+		WHERE t.card_id = ? ORDER BY 1 DESC`, cardID).Scan(&since).Error; err != nil {
+		return nil, fmt.Errorf("campaigns of the card: %w", err)
 	}
-	if len(rows) == 0 {
-		return nil, nil
+	// The newest campaign usually has it; an older one can still run.
+	var newest *store.CardStateRecord
+	for _, start := range since {
+		if newest != nil && newest.UpdatedAt.After(start) {
+			break
+		}
+		start = start.Add(-clockSlack)
+		var rows []store.CardStateRecord
+		if err := s.db.WithContext(ctx).Raw(`
+			SELECT l.card_id, l.campaign_id, l.status, l.current_step, l.retry_count, l.last_msg_id,
+			       l.last_error AS last_error_text, l.updated_at
+			FROM campaign_targets t CROSS JOIN LATERAL campaign_cards(t.campaign_id, ?) l
+			WHERE t.card_id = ? AND l.card_group = card_group(?) AND l.card_id = ?
+			ORDER BY l.updated_at DESC LIMIT 1`, start, cardID, cardID, cardID).Scan(&rows).Error; err != nil {
+			return nil, fmt.Errorf("get card state: %w", err)
+		}
+		if len(rows) > 0 {
+			newest = &rows[0]
+		}
 	}
-	row := rows[0]
-	return &store.CardStateRecord{
-		CardID:            row.CardID,
-		CampaignID:        &row.CampaignID,
-		Status:            row.Status,
-		CurrentStep:       row.CurrentStep,
-		RetryCount:        row.RetryCount,
-		LastMsgID:         row.LastMsgID,
-		LastSMPPMessageID: row.LastSMPPID,
-		LastErrorText:     row.LastError,
-		UpdatedAt:         row.UpdatedAt,
-	}, nil
+	return newest, nil
 }
 
-// ---------- Message queries (message_history hypertable) ----------
+// CampaignSince is the lower bound for the times of a campaign's states.
+func (s *QueryStore) CampaignSince(ctx context.Context, campaign uuid.UUID) (time.Time, error) {
+	return CampaignSince(ctx, s.db, campaign)
+}
+
+// ---------- Message queries (message_events hypertable) ----------
 
 type messageRow struct {
 	ID             uuid.UUID  `gorm:"column:id"`
@@ -299,16 +340,16 @@ type messageRow struct {
 	Transport      *string    `gorm:"column:transport"`
 	ServingNode    *string    `gorm:"column:serving_node"`
 	PoR            []byte     `gorm:"column:por"`
-	CreatedAt      time.Time  `gorm:"column:created_at"`
+	SentAt         time.Time  `gorm:"column:sent_at"`
 	UpdatedAt      time.Time  `gorm:"column:updated_at"`
 }
 
 const messageSelect = `
 	SELECT m.id, m.campaign_id, m.card_id, COALESCE(m.msisdn, c.msisdn, '') AS msisdn,
-	       COALESCE(c.iccid, '') AS iccid, m.direction, m.status, m.smpp_message_id,
-	       m.dlr_status, m.counter_hex, m.raw_payload, m.secured_payload, m.deliver_report,
-	       m.error_code, m.mt_id, m.mo_id, m.transport, m.serving_node, m.por, m.created_at, m.updated_at
-	FROM message_history m
+	       COALESCE(c.iccid, '') AS iccid, m.direction, m.status, m.smpp_message_id, m.dlr_status, m.counter_hex,
+	       m.raw_payload, m.secured_payload, m.deliver_report, m.error_code, m.mt_id, m.mo_id, m.transport,
+	       m.serving_node, m.por, m.sent_at, m.updated_at
+	FROM messages m
 	LEFT JOIN cards c ON c.id = m.card_id`
 
 func (r messageRow) record() store.MessageRecord {
@@ -331,7 +372,7 @@ func (r messageRow) record() store.MessageRecord {
 		MOID:           r.MOID,
 		Transport:      r.Transport,
 		ServingNode:    r.ServingNode,
-		CreatedAt:      r.CreatedAt,
+		CreatedAt:      r.SentAt,
 		UpdatedAt:      r.UpdatedAt,
 	}
 	if len(r.PoR) > 0 {
@@ -351,7 +392,7 @@ func records(rows []messageRow) []store.MessageRecord {
 // GetMessage retrieves a single message by ID (nil if unknown).
 func (s *QueryStore) GetMessage(ctx context.Context, msgID uuid.UUID) (*store.MessageRecord, error) {
 	var rows []messageRow
-	if err := s.db.WithContext(ctx).Raw(messageSelect+" WHERE m.id = ? LIMIT 1", msgID).Scan(&rows).Error; err != nil {
+	if err := s.db.WithContext(ctx).Raw(messageSelect+" WHERE m.id = ? AND m.sent_at = ?", msgID, msgid.Time(msgID)).Scan(&rows).Error; err != nil {
 		return nil, fmt.Errorf("get message: %w", err)
 	}
 	if len(rows) == 0 {
@@ -359,6 +400,63 @@ func (s *QueryStore) GetMessage(ctx context.Context, msgID uuid.UUID) (*store.Me
 	}
 	rec := rows[0].record()
 	return &rec, nil
+}
+
+// MessagePoRs returns the PoR of each of the messages that has one.
+func (s *QueryStore) MessagePoRs(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]json.RawMessage, error) {
+	out := map[uuid.UUID]json.RawMessage{}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	first, last := msgid.Time(ids[0]), msgid.Time(ids[0])
+	for _, id := range ids {
+		if t := msgid.Time(id); t.Before(first) {
+			first = t
+		} else if t.After(last) {
+			last = t
+		}
+	}
+	var rows []struct {
+		ID  uuid.UUID `gorm:"column:message_id"`
+		PoR []byte    `gorm:"column:por"`
+	}
+	if err := s.db.WithContext(ctx).Raw(`
+		SELECT message_id, por FROM message_events
+		WHERE message_id = ANY(?::uuid[]) AND sent_at BETWEEN ? AND ? AND event = ? AND por IS NOT NULL`,
+		uuidArray(ids), first, last, pipeline.EventAnswer).Scan(&rows).Error; err != nil {
+		return nil, fmt.Errorf("PoRs of messages: %w", err)
+	}
+	for _, r := range rows {
+		out[r.ID] = r.PoR
+	}
+	return out, nil
+}
+
+// unfilteredMessageDays is how far back a message list goes that names no
+// campaign, no card and no start time.
+const unfilteredMessageDays = 30
+
+// messagesSince is the lower bound of a message list: the start time asked
+// for, else what the campaign or the card was made at (they have no older
+// messages), else unfilteredMessageDays.
+func (s *QueryStore) messagesSince(ctx context.Context, filter store.MessageFilter) (time.Time, error) {
+	if !filter.From.IsZero() {
+		return filter.From, nil
+	}
+	table, id := "campaigns", filter.CampaignID
+	if id == nil {
+		table, id = "cards", filter.CardID
+	}
+	var since []time.Time
+	if id != nil {
+		if err := s.db.WithContext(ctx).Raw("SELECT created_at - INTERVAL '1 hour' FROM "+table+" WHERE id = ?", *id).Scan(&since).Error; err != nil {
+			return time.Time{}, fmt.Errorf("start of the messages: %w", err)
+		}
+	}
+	if len(since) == 0 {
+		return time.Now().AddDate(0, 0, -unfilteredMessageDays), nil
+	}
+	return since[0], nil
 }
 
 // ListMessages returns one page of messages matching the filter, newest first.
@@ -369,8 +467,12 @@ func (s *QueryStore) ListMessages(ctx context.Context, filter store.MessageFilte
 	if filter.PageSize <= 0 {
 		filter.PageSize = 20
 	}
-	conds := []string{"TRUE"}
-	var args []any
+	since, err := s.messagesSince(ctx, filter)
+	if err != nil {
+		return nil, 0, err
+	}
+	conds := []string{"m.sent_at >= ?"}
+	args := []any{since}
 	if filter.CampaignID != nil {
 		conds = append(conds, "m.campaign_id = ?")
 		args = append(args, *filter.CampaignID)
@@ -387,27 +489,25 @@ func (s *QueryStore) ListMessages(ctx context.Context, filter store.MessageFilte
 		conds = append(conds, "m.direction = ?")
 		args = append(args, filter.Direction)
 	}
+	if !filter.To.IsZero() {
+		conds = append(conds, "m.sent_at <= ?")
+		args = append(args, filter.To)
+	}
+	count := "SELECT count(*) FROM (SELECT * FROM message_events WHERE event = 0) m"
 	if filter.Status != "" {
+		count = "SELECT count(*) FROM messages m" // the status takes all events
 		conds = append(conds, "m.status = ?")
 		args = append(args, filter.Status)
-	}
-	if !filter.From.IsZero() {
-		conds = append(conds, "m.created_at >= ?")
-		args = append(args, filter.From)
-	}
-	if !filter.To.IsZero() {
-		conds = append(conds, "m.created_at <= ?")
-		args = append(args, filter.To)
 	}
 	where := " WHERE " + strings.Join(conds, " AND ")
 
 	var total int64
-	if err := s.db.WithContext(ctx).Raw("SELECT count(*) FROM message_history m"+where, args...).Scan(&total).Error; err != nil {
+	if err := s.db.WithContext(ctx).Raw(count+where, args...).Scan(&total).Error; err != nil {
 		return nil, 0, fmt.Errorf("count messages: %w", err)
 	}
 	var rows []messageRow
-	pageArgs := append(append([]any{}, args...), filter.PageSize, (filter.Page-1)*filter.PageSize)
-	if err := s.db.WithContext(ctx).Raw(messageSelect+where+" ORDER BY m.created_at DESC, m.id DESC LIMIT ? OFFSET ?", pageArgs...).
+	args = append(args, filter.PageSize, (filter.Page-1)*filter.PageSize)
+	if err := s.db.WithContext(ctx).Raw(messageSelect+where+" ORDER BY m.sent_at DESC, m.id DESC LIMIT ? OFFSET ?", args...).
 		Scan(&rows).Error; err != nil {
 		return nil, 0, fmt.Errorf("list messages: %w", err)
 	}
@@ -420,7 +520,8 @@ func (s *QueryStore) RecentActivity(ctx context.Context, limit int) ([]store.Mes
 		limit = 50
 	}
 	var rows []messageRow
-	if err := s.db.WithContext(ctx).Raw(messageSelect+" ORDER BY m.created_at DESC, m.id DESC LIMIT ?", limit).Scan(&rows).Error; err != nil {
+	if err := s.db.WithContext(ctx).Raw(messageSelect+" WHERE m.sent_at >= ? ORDER BY m.sent_at DESC, m.id DESC LIMIT ?",
+		time.Now().AddDate(0, 0, -unfilteredMessageDays), limit).Scan(&rows).Error; err != nil {
 		return nil, fmt.Errorf("recent activity: %w", err)
 	}
 	return records(rows), nil
@@ -430,12 +531,12 @@ func (s *QueryStore) RecentActivity(ctx context.Context, limit int) ([]store.Mes
 func (s *QueryStore) MessageMetrics(ctx context.Context, since time.Time) (store.MessageMetrics, error) {
 	var m store.MessageMetrics
 	row := s.db.WithContext(ctx).Raw(`
-		SELECT count(*),
+		SELECT count(*) FILTER (WHERE event = 0),
 		       count(*) FILTER (WHERE direction = 'MT'),
 		       count(*) FILTER (WHERE direction = 'MO'),
-		       count(*) FILTER (WHERE dlr_status = 'DELIVRD' OR status = 'delivered'),
-		       count(*) FILTER (WHERE dlr_status IS NOT NULL AND dlr_status NOT IN ('', 'DELIVRD'))
-		FROM message_history WHERE created_at >= ?`, since).Row()
+		       count(*) FILTER (WHERE event <> 2 AND dlr_status = 'DELIVRD'),
+		       count(*) FILTER (WHERE event <> 2 AND dlr_status <> 'DELIVRD')
+		FROM message_events WHERE sent_at >= ?`, since).Row()
 	if err := row.Scan(&m.Total, &m.MT, &m.MO, &m.Delivered, &m.Undelivered); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return store.MessageMetrics{}, nil
@@ -466,11 +567,11 @@ func (s *QueryStore) MinuteThroughput(ctx context.Context) ([]store.ThroughputPo
 
 func (s *QueryStore) throughput(ctx context.Context, since time.Time, campaignID *uuid.UUID, bucket string) ([]store.ThroughputPoint, error) {
 	q := `
-		SELECT time_bucket(?::interval, created_at) AS bucket,
+		SELECT time_bucket(?::interval, sent_at) AS bucket,
 		       count(*) FILTER (WHERE direction = 'MT'),
-		       count(*) FILTER (WHERE dlr_status = 'DELIVRD' OR status = 'delivered'),
-		       count(*) FILTER (WHERE dlr_status IS NOT NULL AND dlr_status NOT IN ('', 'DELIVRD'))
-		FROM message_history WHERE created_at >= ?`
+		       count(*) FILTER (WHERE event <> 2 AND dlr_status = 'DELIVRD'),
+		       count(*) FILTER (WHERE event <> 2 AND dlr_status <> 'DELIVRD')
+		FROM message_events WHERE sent_at >= ?`
 	args := []any{bucket, since}
 	if campaignID != nil {
 		q += " AND campaign_id = ?"
@@ -496,7 +597,7 @@ func (s *QueryStore) throughput(ctx context.Context, since time.Time, campaignID
 // ErrorSummary groups message errors since the given time (optionally of one
 // campaign) and lists the campaigns with the most failed cards.
 func (s *QueryStore) ErrorSummary(ctx context.Context, since time.Time, campaignID *uuid.UUID) (store.ErrorSummary, error) {
-	where := "created_at >= ?"
+	where := "sent_at >= ?"
 	args := []any{since}
 	if campaignID != nil {
 		where += " AND campaign_id = ?"
@@ -504,17 +605,25 @@ func (s *QueryStore) ErrorSummary(ctx context.Context, since time.Time, campaign
 	}
 	var out store.ErrorSummary
 	var err error
-	if out.StatusErrors, err = s.errorCounts(ctx,
-		"COALESCE(NULLIF(error_code, ''), status)", where+" AND status = 'failed'", args); err != nil {
+	// A message that failed and did better later (an answer after the timeout)
+	// has a later event with another status.
+	if out.StatusErrors, err = s.errorCounts(ctx, `
+		SELECT COALESCE(NULLIF(error_code, ''), status) AS key FROM (
+			SELECT last(status, event_at) FILTER (WHERE status IS NOT NULL) AS status,
+			       last(error_code, event_at) FILTER (WHERE error_code IS NOT NULL) AS error_code
+			FROM message_events WHERE event <> 2 AND message_id IN (
+				SELECT message_id FROM message_events WHERE `+where+` AND status = 'failed')
+				AND sent_at >= ? GROUP BY message_id) m
+		WHERE status = 'failed'`, append(append([]any{}, args...), since)); err != nil {
 		return out, fmt.Errorf("status error summary: %w", err)
 	}
 	if out.DLRErrors, err = s.errorCounts(ctx,
-		"dlr_status", where+" AND dlr_status IS NOT NULL AND dlr_status NOT IN ('', 'DELIVRD')", args); err != nil {
+		"SELECT dlr_status AS key FROM message_events WHERE "+where+" AND event <> 2 AND dlr_status <> 'DELIVRD'", args); err != nil {
 		return out, fmt.Errorf("DLR error summary: %w", err)
 	}
-	if out.PoRErrors, err = s.errorCounts(ctx,
-		"COALESCE(por->>'status_text', por->>'status_code')",
-		where+" AND por IS NOT NULL AND COALESCE((por->>'status_code')::int, 0) <> 0", args); err != nil {
+	if out.PoRErrors, err = s.errorCounts(ctx, `
+		SELECT COALESCE(por->>'status_text', por->>'status_code') AS key FROM message_events
+		WHERE `+where+" AND por IS NOT NULL AND COALESCE((por->>'status_code')::int, 0) <> 0", args); err != nil {
 		return out, fmt.Errorf("PoR error summary: %w", err)
 	}
 
@@ -535,10 +644,11 @@ func (s *QueryStore) ErrorSummary(ctx context.Context, since time.Time, campaign
 	return out, nil
 }
 
-func (s *QueryStore) errorCounts(ctx context.Context, keyExpr, where string, args []any) ([]store.ErrorCount, error) {
+// errorCounts counts the keys that query returns.
+func (s *QueryStore) errorCounts(ctx context.Context, query string, args []any) ([]store.ErrorCount, error) {
 	out := []store.ErrorCount{}
-	q := fmt.Sprintf(`SELECT %s AS key, count(*) AS count FROM message_history WHERE %s GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 50`, keyExpr, where)
-	if err := s.db.WithContext(ctx).Raw(q, args...).Scan(&out).Error; err != nil {
+	if err := s.db.WithContext(ctx).Raw("SELECT key, count(*) AS count FROM ("+query+") q GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 50", args...).
+		Scan(&out).Error; err != nil {
 		return nil, err
 	}
 	return out, nil

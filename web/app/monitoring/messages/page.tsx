@@ -31,7 +31,7 @@ function Messages() {
     <div>
       <PageHeader
         title="Messages"
-        description={`SMS sent to cards (MT) and received from them (MO), newest first. Select one for the packet and the decoded PoR. ${
+        description={`SMS sent to cards (MT) and received from them (MO), newest first. Without a campaign: the last 30 days. Select one for the packet and the decoded PoR. ${
           config.message_retention_days ? `Kept for ${config.message_retention_days} days.` : "Kept until removed."
         }`}
       />

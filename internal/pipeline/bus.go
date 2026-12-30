@@ -18,22 +18,23 @@ type Bus struct {
 	MOCh        chan CardEvent
 	MessageLog  MessageLogShards
 	CardStateCh chan CardStateChange
+	// MessageLogOff: nothing is written to the message log.
+	MessageLogOff bool
 }
 
 // MessageLogShards are the message log channels, one per message writer.
-// Every action for one message goes to the same one, so the writer sees them
-// in the order they were sent: an update finds its create in the same batch
-// or already stored, and a later update is not overtaken by an earlier one.
-type MessageLogShards []chan MessageLogAction
+// Every event of one message goes to the same one, so they are stored in
+// order: who sees a later event also sees the message.
+type MessageLogShards []chan MessageEvent
 
 // For returns the channel for the message with this id.
-func (s MessageLogShards) For(id string) chan<- MessageLogAction {
+func (s MessageLogShards) For(id string) chan<- MessageEvent {
 	h := fnv.New32a()
 	_, _ = h.Write([]byte(id))
 	return s[h.Sum32()%uint32(len(s))]
 }
 
-// Len returns the actions queued in all of them.
+// Len returns the events queued in all of them.
 func (s MessageLogShards) Len() int {
 	n := 0
 	for _, ch := range s {
@@ -48,21 +49,23 @@ type BusConfig struct {
 	MessageLog     int // buffer of the message log, over all writers
 	MessageWriters int // message log channels, one per writer
 	CardStates     int // buffer of the card state channel
+	MessageLogOff  bool
 }
 
 func NewBus(cfg BusConfig) *Bus {
 	msgLog := make(MessageLogShards, cfg.MessageWriters)
 	for i := range msgLog {
-		msgLog[i] = make(chan MessageLogAction, max(cfg.MessageLog/len(msgLog), 1))
+		msgLog[i] = make(chan MessageEvent, max(cfg.MessageLog/len(msgLog), 1))
 	}
 	return &Bus{
-		ActivateCh:  make(chan CardEvent, cfg.Events),
-		FollowUps:   NewEventQueue(),
-		SendSMSCh:   make(chan SendSMSMessage, cfg.Events),
-		DLRCh:       make(chan CardEvent, cfg.Events),
-		MOCh:        make(chan CardEvent, cfg.Events),
-		MessageLog:  msgLog,
-		CardStateCh: make(chan CardStateChange, cfg.CardStates),
+		ActivateCh:    make(chan CardEvent, cfg.Events),
+		FollowUps:     NewEventQueue(),
+		SendSMSCh:     make(chan SendSMSMessage, cfg.Events),
+		DLRCh:         make(chan CardEvent, cfg.Events),
+		MOCh:          make(chan CardEvent, cfg.Events),
+		MessageLog:    msgLog,
+		CardStateCh:   make(chan CardStateChange, cfg.CardStates),
+		MessageLogOff: cfg.MessageLogOff,
 	}
 }
 

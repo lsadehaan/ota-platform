@@ -33,7 +33,7 @@ func (p *SMSProducer) Publish(ctx context.Context, message interface{}) error {
 
 func (p *SMSProducer) Close() error { return nil }
 
-// LogProducer sends MessageLogAction to the message's channel, satisfying
+// LogProducer sends MessageEvent to the message's channel, satisfying
 // executor.Producer. Non-blocking: drops events when the channel is full rather
 // than stalling the executor hot path (which cascades into SMPP backpressure and
 // throughput collapse).
@@ -53,12 +53,12 @@ func (p *LogProducer) Publish(ctx context.Context, message interface{}) error {
 	if p.disabled {
 		return nil
 	}
-	msg, ok := message.(MessageLogAction)
+	msg, ok := message.(MessageEvent)
 	if !ok {
-		return fmt.Errorf("LogProducer: expected MessageLogAction, got %T", message)
+		return fmt.Errorf("LogProducer: expected MessageEvent, got %T", message)
 	}
 	select {
-	case p.shards.For(msg.messageID()) <- msg:
+	case p.shards.For(msg.MessageID) <- msg:
 		return nil
 	default:
 		p.dropped.Add(1)
@@ -66,16 +66,16 @@ func (p *LogProducer) Publish(ctx context.Context, message interface{}) error {
 	}
 }
 
-// PublishDurable queues the action, waiting for room instead of dropping it,
+// PublishDurable queues the event, waiting for room instead of dropping it,
 // and returns once it is committed.
-func (p *LogProducer) PublishDurable(ctx context.Context, action MessageLogAction) error {
+func (p *LogProducer) PublishDurable(ctx context.Context, event MessageEvent) error {
 	if p.disabled {
 		return nil
 	}
 	done := make(chan error, 1)
-	action.Done = done
+	event.Done = done
 	select {
-	case p.shards.For(action.messageID()) <- action:
+	case p.shards.For(event.MessageID) <- event:
 	case <-ctx.Done():
 		return ctx.Err()
 	}

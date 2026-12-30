@@ -16,6 +16,7 @@ import (
 
 	"ota-platform/internal/keyrotation"
 	"ota-platform/internal/keystore"
+	"ota-platform/internal/msgid"
 	"ota-platform/internal/pipeline"
 	"ota-platform/pkg/globalplatform"
 )
@@ -279,8 +280,9 @@ func TestCounterResync(t *testing.T) {
 
 	// The card refused a counter as too low.
 	por := `{"status_code": 2, "status_text": "counter low", "ok": false, "tar": "B00011", "counter": "0000000010", "transport": "deliver_report"}`
-	e.exec(`INSERT INTO message_history (id, card_id, direction, status, por, created_at, updated_at)
-		VALUES (?, ?, 'MO', 'received', ?::jsonb, now(), now())`, uuid.New(), card, por)
+	mo := msgid.New()
+	e.exec(`INSERT INTO message_events (message_id, sent_at, event_at, event, card_id, direction, status, por)
+		VALUES (?, message_time(?), now(), 0, ?, 'MO', 'received', ?::jsonb)`, mo, mo, card, por)
 	a := e.must(200, "GET", path, nil).list()[0].(map[string]any)
 	lp, _ := a["last_por"].(map[string]any)
 	if a["out_of_step"] != true || lp["counter"] != "0000000010" || lp["status_code"] != float64(2) {

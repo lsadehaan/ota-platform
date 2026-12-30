@@ -59,11 +59,11 @@ type Producer interface {
 	Close() error
 }
 
-// MessageLog queues message_history writes (pipeline.MessageLogAction).
+// MessageLog queues message events (pipeline.MessageEvent).
 type MessageLog interface {
 	Producer
 	// PublishDurable queues the action and returns once it is committed.
-	PublishDurable(ctx context.Context, action pipeline.MessageLogAction) error
+	PublishDurable(ctx context.Context, event pipeline.MessageEvent) error
 }
 
 // CardStateWriter queues card state changes for the batched Postgres writer.

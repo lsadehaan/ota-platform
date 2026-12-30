@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"go.uber.org/zap/zaptest"
 
+	"ota-platform/internal/msgid"
 	"ota-platform/internal/testdb"
 )
 
@@ -85,8 +86,8 @@ func TestProjector(t *testing.T) {
 		if por != "" {
 			p = por
 		}
-		mustExec(t, db, `INSERT INTO card_execution_states (card_id, campaign_id, status, transition_seq, last_error, por, updated_at)
-			VALUES ($1, $2, $3, $4, $5, $6, now())`, card, camp, status, seq, lastError, p)
+		mustExec(t, db, `INSERT INTO card_states (card_group, card_id, campaign_id, status, transition_seq, last_error, por, updated_at)
+			VALUES (card_group($1), $1, $2, $3, $4, $5, $6, now())`, card, camp, status, seq, lastError, p)
 	}
 	step := func() {
 		t.Helper()
@@ -121,10 +122,12 @@ func TestProjector(t *testing.T) {
 	}
 
 	// Card 0: delivered via switch 99971..., then completed.
-	msg := uuid.NewString()
-	mustExec(t, db, `INSERT INTO message_history (id, campaign_id, card_id, direction, status, created_at) VALUES ($1, $2, $3, 'MT', 'sent', now())`, msg, camp, cards[0])
+	msg := msgid.New()
+	mustExec(t, db, `INSERT INTO message_events (message_id, sent_at, event_at, event, campaign_id, card_id, direction, status)
+		VALUES ($1, message_time($1), now(), 0, $2, $3, 'MT', 'sent')`, msg, camp, cards[0])
 	state(cards[0], 2, "awaiting_dlr", "", "")
-	mustExec(t, db, "UPDATE message_history SET serving_node = '9997100001' WHERE id = $1", msg)
+	mustExec(t, db, `INSERT INTO message_events (message_id, sent_at, event_at, event, campaign_id, card_id, serving_node)
+		VALUES ($1, message_time($1), now(), 3, $2, $3, '9997100001')`, msg, camp, cards[0])
 	state(cards[0], 3, "completed", "", `{"ok":true}`)
 	// Card 1: the PoR carries its radio cell (GSM 001-01 LAC 0x1234 CI 0x5678) and refuses.
 	state(cards[1], 2, "failed", "", `{"ok":false,"response_data_hex":"130700f11012345678"}`)
@@ -333,8 +336,8 @@ func TestSwitch(t *testing.T) {
 		mustExec(t, db, "INSERT INTO cards (id, iccid, imsi, msisdn, profile_id) VALUES ($1, $2, $3, $4, $5)",
 			card, fmt.Sprintf("89000000000000009%02d", i), fmt.Sprintf("0010100000009%02d", i), fmt.Sprintf("99900009%02d", i), profile)
 		for seq := 1; seq <= 2; seq++ {
-			mustExec(t, db, `INSERT INTO card_execution_states (card_id, campaign_id, status, transition_seq, updated_at)
-				VALUES ($1, $2, $3, $4, now())`, card, camp, []string{"pending", "completed"}[seq-1], seq)
+			mustExec(t, db, `INSERT INTO card_states (card_group, card_id, campaign_id, status, transition_seq, updated_at)
+				VALUES (card_group($1), $1, $2, $3, $4, now())`, card, camp, []string{"pending", "completed"}[seq-1], seq)
 		}
 	}
 	if n := queued(); n != 0 {
@@ -376,8 +379,8 @@ func TestSwitch(t *testing.T) {
 	turnOff(t, db)
 	svc.Changed(false)
 	waitFor(false)
-	mustExec(t, db, `INSERT INTO card_execution_states (card_id, campaign_id, status, transition_seq, updated_at)
-		SELECT card_id, campaign_id, 'pending', 3, now() FROM card_execution_states WHERE campaign_id = $1 LIMIT 1`, camp)
+	mustExec(t, db, `INSERT INTO card_states (card_group, card_id, campaign_id, status, transition_seq, updated_at)
+		SELECT card_group, card_id, campaign_id, 'pending', 3, now() FROM card_states WHERE campaign_id = $1 LIMIT 1`, camp)
 	if n := queued(); n != 0 {
 		t.Fatalf("globe off again: %d cards queued", n)
 	}

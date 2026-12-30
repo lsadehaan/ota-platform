@@ -9,11 +9,13 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/metric"
 	"go.uber.org/zap"
 	"gorm.io/gorm"
 
+	"ota-platform/internal/cardgroup"
 	"ota-platform/internal/pipeline"
 )
 
@@ -33,14 +35,14 @@ type CardStateWriterConfig struct {
 var errWriterStopped = errors.New("card state writer stopped before the change was stored")
 
 // RunCardStateWriter consumes CardStateChange events from the channel and
-// batch-appends them to card_execution_states (campaign_stats is a view over it).
+// appends them to card_states in batches.
 // It flushes when the batch reaches cfg.MaxBatch or the flush interval fires,
 // and at once when a change waits for its commit (Done set): it then takes
 // what else is queued along (group commit), so the wait is about one write.
 func RunCardStateWriter(ctx context.Context, ch <-chan pipeline.CardStateChange, database *gorm.DB, cfg CardStateWriterConfig, logger *zap.Logger) {
 	meter := otel.Meter("ota-engine")
 	rowsWritten, _ := meter.Int64Counter("ota.state_writer.rows_written",
-		metric.WithDescription("Total card_execution_states rows written"))
+		metric.WithDescription("card_states rows written"))
 	flushDuration, _ := meter.Float64Histogram("ota.state_writer.flush_duration_ms",
 		metric.WithDescription("Duration of card state writer flush in ms"))
 	batchSizeHist, _ := meter.Float64Histogram("ota.state_writer.batch_size",
@@ -164,111 +166,65 @@ func RunCardStateWriter(ctx context.Context, ch <-chan pipeline.CardStateChange,
 	}
 }
 
-// writeCardStateBatch deduplicates events per (card_id, campaign_id), appends
-// card_execution_states rows (no UPDATEs).
+// writeCardStateBatch appends the newest change of each card and campaign in
+// the batch to card_states. A change has its time from the moment it happened,
+// so writing it again finds the row that is already there.
 func writeCardStateBatch(ctx context.Context, database *gorm.DB, events []pipeline.CardStateChange, logger *zap.Logger) error {
-	// Deduplicate: keep the latest event per (card_id, campaign_id) by TransitionSeq.
 	type key struct{ cardID, campaignID string }
 	latest := make(map[key]*pipeline.CardStateChange, len(events))
 	for i := range events {
 		ev := &events[i]
 		k := key{ev.CardID, ev.CampaignID}
-		if existing, ok := latest[k]; !ok {
-			latest[k] = ev
-		} else if ev.TransitionSeq > existing.TransitionSeq ||
-			(ev.TransitionSeq == existing.TransitionSeq && ev.Timestamp.After(existing.Timestamp)) {
+		if old, ok := latest[k]; !ok || ev.TransitionSeq > old.TransitionSeq ||
+			(ev.TransitionSeq == old.TransitionSeq && ev.Timestamp.After(old.Timestamp)) {
 			latest[k] = ev
 		}
 	}
 
-	// The rows, in the order of columns.
-	columns := []string{
-		"card_id", "campaign_id", "status", "current_step", "retry_count",
-		"last_msg_id", "last_smpp_id", "last_error", "transition_seq", "updated_at", "por",
-		"counter", "may_have_run",
-	}
-	copyRows := make([][]interface{}, 0, len(latest))
+	n := len(latest)
+	var (
+		campaigns, cards     = make([]uuid.UUID, 0, n), make([]uuid.UUID, 0, n)
+		groups               = make([]int16, 0, n)
+		seqs, counters       = make([]int64, 0, n), make([]int64, 0, n)
+		times                = make([]time.Time, 0, n)
+		status, errs, mayRun = make([]string, 0, n), make([]string, 0, n), make([]string, 0, n)
+		steps, retries       = make([]int32, 0, n), make([]int32, 0, n)
+		msgs                 = make([]*uuid.UUID, 0, n)
+		pors                 = make([]*string, 0, n)
+	)
 	for _, ev := range latest {
-		cardID, err := uuid.Parse(ev.CardID)
-		if err != nil {
-			logger.Warn("skip card state: bad card_id", zap.String("card_id", ev.CardID), zap.Error(err))
+		card, err := uuid.Parse(ev.CardID)
+		camp, campErr := uuid.Parse(ev.CampaignID)
+		if err != nil || campErr != nil {
+			logger.Error("card state without a card or campaign id", zap.String("card_id", ev.CardID), zap.String("campaign_id", ev.CampaignID))
 			continue
 		}
-		campID, err := uuid.Parse(ev.CampaignID)
-		if err != nil {
-			logger.Warn("skip card state: bad campaign_id", zap.String("campaign_id", ev.CampaignID), zap.Error(err))
-			continue
-		}
-
-		var lastMsgID *uuid.UUID
-		if ev.LastMsgID != "" {
-			if parsed, pErr := uuid.Parse(ev.LastMsgID); pErr == nil {
-				lastMsgID = &parsed
-			}
-		}
-
-		var por interface{}
+		var por *string
 		if ev.PoR != nil {
-			if b, err := json.Marshal(ev.PoR); err == nil {
-				por = string(b)
+			b, err := json.Marshal(ev.PoR)
+			if err != nil {
+				return fmt.Errorf("marshal PoR: %w", err)
 			}
+			s := string(b)
+			por = &s
 		}
-		copyRows = append(copyRows, []interface{}{
-			cardID, campID, ev.Status, ev.CurrentStep, ev.RetryCount,
-			lastMsgID, ev.LastSMPPID, ev.LastError, ev.TransitionSeq, ev.Timestamp, por,
-			ev.Counter, strings.Join(ev.MayHaveRun, ","),
-		})
+		campaigns, cards, groups = append(campaigns, camp), append(cards, card), append(groups, cardgroup.Of(card))
+		seqs, counters, times = append(seqs, ev.TransitionSeq), append(counters, ev.Counter), append(times, ev.Timestamp)
+		status, errs, mayRun = append(status, ev.Status), append(errs, ev.LastError), append(mayRun, strings.Join(ev.MayHaveRun, ","))
+		steps, retries = append(steps, int32(ev.CurrentStep)), append(retries, int32(ev.RetryCount))
+		msgs, pors = append(msgs, optionalID(ev.LastMsgID)), append(pors, por)
 	}
-
-	if len(copyRows) == 0 {
+	if len(cards) == 0 {
 		return nil
 	}
-	err := copyRowsInto(ctx, database, "card_execution_states", columns, copyRows)
-	if isDuplicateKey(err) {
-		// Rows stored before a crash and written again by recovery: COPY
-		// cannot skip them, INSERT can.
-		logger.Info("card states already stored, writing the rest", zap.Error(err))
-		return insertNewCardStates(ctx, database, copyRows)
-	}
-	return err
-}
-
-// insertNewCardStates inserts the rows that are not stored yet. Chunks rows to
-// stay under PostgreSQL's 65,535 bind parameter limit.
-func insertNewCardStates(ctx context.Context, database *gorm.DB, copyRows [][]interface{}) error {
-	const cols = 13
-	const maxRows = 65535 / cols // 5041 rows per chunk
-
-	for start := 0; start < len(copyRows); start += maxRows {
-		end := start + maxRows
-		if end > len(copyRows) {
-			end = len(copyRows)
-		}
-		chunk := copyRows[start:end]
-
-		placeholders := make([]string, 0, len(chunk))
-		args := make([]interface{}, 0, len(chunk)*cols)
-		for i, row := range chunk {
-			base := i * cols
-			placeholders = append(placeholders, fmt.Sprintf(
-				"($%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d::jsonb,$%d,$%d)",
-				base+1, base+2, base+3, base+4, base+5,
-				base+6, base+7, base+8, base+9, base+10, base+11, base+12, base+13,
-			))
-			args = append(args, row...)
-		}
-
-		sql := fmt.Sprintf(`INSERT INTO card_execution_states
-			(card_id, campaign_id, status, current_step, retry_count,
-			 last_msg_id, last_smpp_id, last_error, transition_seq, updated_at, por,
-			 counter, may_have_run)
-			VALUES %s
-			ON CONFLICT (card_id, campaign_id, transition_seq) DO NOTHING`,
-			strings.Join(placeholders, ","))
-
-		if err := database.WithContext(ctx).Exec(sql, args...).Error; err != nil {
-			return err
-		}
-	}
-	return nil
+	return withPgx(ctx, database, func(conn *pgx.Conn) error {
+		_, err := conn.Exec(ctx, `
+			INSERT INTO card_states (campaign_id, card_group, card_id, transition_seq, updated_at, status, current_step,
+				retry_count, counter, last_msg_id, last_error, may_have_run, por)
+			SELECT * FROM unnest($1::uuid[], $2::smallint[], $3::uuid[], $4::bigint[], $5::timestamptz[], $6::text[], $7::int[],
+				$8::int[], $9::bigint[], $10::uuid[], $11::text[], $12::text[], $13::jsonb[])
+			ON CONFLICT DO NOTHING`,
+			campaigns, groups, cards, seqs, times, status, steps, retries, counters, msgs, errs, mayRun, pors)
+		return err
+	})
 }

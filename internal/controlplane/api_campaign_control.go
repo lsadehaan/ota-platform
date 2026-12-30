@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"go.uber.org/zap"
 	"gorm.io/gorm"
 
@@ -149,6 +150,7 @@ type resultRow struct {
 	RetryCount  int
 	LastError   string
 	UpdatedAt   time.Time
+	LastMsgID   *uuid.UUID
 	PoR         []byte
 }
 
@@ -173,6 +175,12 @@ func (a *API) exportCampaignResults(c *gin.Context) {
 	var steps int64
 	a.db.WithContext(ctx).Model(&db.CampaignCommand{}).Where("campaign_id = ?", id).Count(&steps)
 
+	since, err := a.query.CampaignSince(ctx, id)
+	if err != nil {
+		a.fail(c, err)
+		return
+	}
+
 	c.Header("Content-Type", "text/csv; charset=utf-8")
 	c.Header("Content-Disposition", fmt.Sprintf("attachment; filename=%q", "campaign-"+fileSafe(camp.Name)+"-results.csv"))
 	w := csv.NewWriter(c.Writer)
@@ -186,19 +194,30 @@ func (a *API) exportCampaignResults(c *gin.Context) {
 		var batch []resultRow
 		if err := a.db.WithContext(ctx).Raw(`
 			SELECT c.iccid, c.imsi, c.msisdn, l.status, l.current_step, l.retry_count,
-			       COALESCE(l.last_error, '') AS last_error, l.updated_at, COALESCE(l.por, m.por) AS por
-			FROM campaign_card_latest l
+			       l.last_error, l.updated_at, l.last_msg_id, l.por
+			FROM campaign_cards(?, ?) l
 			JOIN cards c ON c.id = l.card_id
-			LEFT JOIN LATERAL (
-				SELECT mh.por FROM message_history mh WHERE mh.id = l.last_msg_id LIMIT 1
-			) m ON l.last_msg_id IS NOT NULL
-			WHERE l.campaign_id = ? AND c.iccid > ?
+			WHERE c.iccid > ?
 			ORDER BY c.iccid
-			LIMIT 2000`, id, after).Scan(&batch).Error; err != nil {
+			LIMIT 2000`, id, since, after).Scan(&batch).Error; err != nil {
+			a.logger.Error("export campaign results", zap.String("campaign_id", id.String()), zap.Error(err))
+			return
+		}
+		var msgs []uuid.UUID
+		for _, r := range batch {
+			if len(r.PoR) == 0 && r.LastMsgID != nil {
+				msgs = append(msgs, *r.LastMsgID)
+			}
+		}
+		pors, err := a.query.MessagePoRs(ctx, msgs)
+		if err != nil {
 			a.logger.Error("export campaign results", zap.String("campaign_id", id.String()), zap.Error(err))
 			return
 		}
 		for _, r := range batch {
+			if len(r.PoR) == 0 && r.LastMsgID != nil {
+				r.PoR = pors[*r.LastMsgID]
+			}
 			var por pipeline.PoR
 			porStatus, porOK := "", ""
 			if len(r.PoR) > 0 && !bytes.Equal(r.PoR, []byte("null")) && json.Unmarshal(r.PoR, &por) == nil {

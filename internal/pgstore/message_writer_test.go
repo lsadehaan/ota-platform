@@ -2,83 +2,179 @@ package pgstore
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"go.uber.org/zap"
+	"gorm.io/gorm"
 
+	"ota-platform/internal/execstate"
+	"ota-platform/internal/msgid"
 	"ota-platform/internal/pipeline"
+	"ota-platform/internal/store"
 	"ota-platform/internal/testdb"
 )
 
-// A durable message log update returns once it is committed, without waiting
-// for the flush interval: also when its create is still pending in the same
-// writer (the update is merged into it). An update whose row was never
-// created says so.
-func TestMessageWriterDurableUpdate(t *testing.T) {
-	database := testdb.DB(t)
-	campaignID, cardID := uuid.NewString(), uuid.NewString()
-	t.Cleanup(func() { database.Exec(`DELETE FROM message_history WHERE card_id = ?`, cardID) })
+func deleteMessages(t *testing.T, database *gorm.DB, cardID string) {
+	t.Cleanup(func() { database.Exec(`DELETE FROM message_events WHERE card_id = ?`, cardID) })
+}
 
-	ch := make(chan pipeline.MessageLogAction, 10)
+func made(cardID string) pipeline.MessageEvent {
+	return pipeline.MessageEvent{MessageID: msgid.New(), CardID: cardID, Event: pipeline.EventMade, At: time.Now(),
+		Direction: "MT", MSISDN: "31600000001", Status: "sent", RawPayload: []byte{1}, SecuredPayload: []byte{2}}
+}
+
+// The events of a message read as one message, in the order they happened,
+// however they were written.
+func TestMessageIsItsEvents(t *testing.T) {
+	database := testdb.DB(t)
+	ctx := context.Background()
+	cardID := uuid.NewString()
+	deleteMessages(t, database, cardID)
+	m := made(cardID)
+	at := func(s int) time.Time { return m.At.Add(time.Duration(s) * time.Second) }
+	text := func(s string) *string { return &s }
+	event := func(kind int16, s int) pipeline.MessageEvent {
+		return pipeline.MessageEvent{MessageID: m.MessageID, CardID: cardID, Event: kind, At: at(s)}
+	}
+	accepted, receipt, timeout, answer := event(pipeline.EventAccepted, 1), event(pipeline.EventReceipt, 2), event(pipeline.EventTimeout, 3), event(pipeline.EventAnswer, 4)
+	accepted.Part, accepted.Parts, accepted.SMPPMessageID, accepted.Status = 1, 1, "smsc-"+m.MessageID, "submitted"
+	receipt.DLRStatus, receipt.Error, receipt.ServingNode, receipt.DeliverReport = "UNKNOWN", text("not known"), "3197", []byte{3}
+	timeout.Status, timeout.Error = "timeout", text("no answer")
+	answer.Status, answer.Error, answer.MOID, answer.PoR = "processed", text(""), msgid.New(), &pipeline.PoR{OK: true, LastSW: "9000"}
+
+	q := NewQueryStore(database)
+	id := uuid.MustParse(m.MessageID)
+	if err := insertMessageEvents(ctx, database, []pipeline.MessageEvent{answer, accepted}, zap.NewNop()); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := q.GetMessage(ctx, id); err != nil || got != nil {
+		t.Fatalf("a message without its first event: %+v %v", got, err)
+	}
+	// The second batch has rows that are stored already, as after a commit
+	// whose answer was lost.
+	if err := insertMessageEvents(ctx, database, []pipeline.MessageEvent{timeout, m, answer, receipt, accepted}, zap.NewNop()); err != nil {
+		t.Fatal(err)
+	}
+	var n int64
+	database.Raw(`SELECT count(*) FROM message_events WHERE card_id = ?`, cardID).Scan(&n)
+	if n != 5 {
+		t.Fatalf("%d events, want 5", n)
+	}
+	got, err := q.GetMessage(ctx, id)
+	if err != nil || got == nil {
+		t.Fatalf("message: %v %v", got, err)
+	}
+	if got.Status != "processed" || *got.ErrorCode != "" || *got.DLRStatus != "UNKNOWN" || *got.ServingNode != "3197" ||
+		*got.SMPPMessageID != accepted.SMPPMessageID || got.MOID.String() != answer.MOID || len(got.PoR) == 0 ||
+		got.Direction != "MT" || got.MSISDN != m.MSISDN || !got.CreatedAt.Equal(msgid.Time(id)) || got.UpdatedAt.Sub(at(4)).Abs() > time.Millisecond {
+		t.Fatalf("message: %+v", got)
+	}
+	card := uuid.MustParse(cardID)
+	for status, want := range map[string]int64{"": 1, "processed": 1, "timeout": 0} {
+		if _, total, err := q.ListMessages(ctx, store.MessageFilter{CardID: &card, Status: status, From: m.At.Add(-time.Hour)}); err != nil || total != want {
+			t.Fatalf("list with status %q: %d %v", status, total, err)
+		}
+	}
+	pors, err := q.MessagePoRs(ctx, []uuid.UUID{id, uuid.New()})
+	if err != nil || len(pors) != 1 || len(pors[id]) == 0 {
+		t.Fatalf("PoRs: %v %v", pors, err)
+	}
+
+	// A receipt that comes after a restart finds the message, but not one
+	// that is too old.
+	g := NewGatewayCoordinationStore(database)
+	mt, err := g.FindMT(ctx, accepted.SMPPMessageID)
+	if err != nil || mt == nil || *mt != (execstate.SMPPMapping{MsgID: m.MessageID, CardID: cardID, Part: 1, Parts: 1}) {
+		t.Fatalf("FindMT: %+v %v", mt, err)
+	}
+	old := accepted
+	v7 := uuid.MustParse(msgid.New())
+	ms := time.Now().Add(-execstate.MessageLife - time.Hour).UnixMilli()
+	for i := range 6 {
+		v7[i] = byte(ms >> (40 - 8*i))
+	}
+	old.MessageID, old.SMPPMessageID = v7.String(), "old-"+m.MessageID
+	if err := insertMessageEvents(ctx, database, []pipeline.MessageEvent{old}, zap.NewNop()); err != nil {
+		t.Fatal(err)
+	}
+	if mt, err := g.FindMT(ctx, old.SMPPMessageID); err != nil || mt != nil {
+		t.Fatalf("FindMT of an old message: %+v %v", mt, err)
+	}
+}
+
+// An event that is waited for is committed at once, with what is queued
+// before it; the flush interval does not matter.
+func TestMessageWriterDurable(t *testing.T) {
+	database := testdb.DB(t)
+	cardID := uuid.NewString()
+	deleteMessages(t, database, cardID)
+	ch := make(chan pipeline.MessageEvent, 10)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	// An hour: only a durable action makes the writer flush in this test.
 	go RunMessageWriter(ctx, ch, database, MessageWriterConfig{MaxBatch: 100, FlushInterval: time.Hour}, zap.NewNop())
 	logs := pipeline.NewLogProducer(pipeline.MessageLogShards{ch}, false)
-
-	storedPoR := func(id string) (status string, por bool) {
-		t.Helper()
-		var row struct {
-			Status string
-			PoR    *string `gorm:"column:por"`
-		}
-		if err := database.Raw(`SELECT status, por::text AS por FROM message_history WHERE id = ?`, id).Scan(&row).Error; err != nil {
-			t.Fatal(err)
-		}
-		return row.Status, row.PoR != nil
-	}
-	mt := func() string {
-		id := uuid.NewString()
-		if err := logs.Publish(ctx, pipeline.MessageLogAction{Action: "create", Log: &pipeline.MessageLogEntry{
-			ID: id, CampaignID: campaignID, CardID: cardID, Direction: "MT", Status: "sent", CreatedAt: time.Now()}}); err != nil {
-			t.Fatal(err)
-		}
-		return id
-	}
-	porUpdate := func(id string) pipeline.MessageLogAction {
-		return pipeline.MessageLogAction{Action: "update", ID: id, Updates: map[string]interface{}{
-			"status": "processed", "por": &pipeline.PoR{StatusCode: 0, OK: true, LastSW: "9000"}}}
+	m := made(cardID)
+	if err := logs.Publish(ctx, m); err != nil {
+		t.Fatal(err)
 	}
 	wctx, wcancel := context.WithTimeout(ctx, 5*time.Second)
 	defer wcancel()
-
-	// The create is still pending: the update goes into it, both committed.
-	first := mt()
-	if err := logs.PublishDurable(wctx, porUpdate(first)); err != nil {
-		t.Fatalf("durable update with a pending create: %v", err)
-	}
-	if status, por := storedPoR(first); status != "processed" || !por {
-		t.Fatalf("after the durable update: status %q, PoR stored %v", status, por)
-	}
-
-	// The row is stored already: the update is written at once.
-	second := mt()
-	if err := logs.PublishDurable(wctx, pipeline.MessageLogAction{Action: "update", ID: second,
-		Updates: map[string]interface{}{"status": "submitted"}}); err != nil {
+	if err := logs.PublishDurable(wctx, pipeline.MessageEvent{MessageID: m.MessageID, CardID: cardID, Event: pipeline.EventAnswer,
+		At: time.Now(), Status: "processed", PoR: &pipeline.PoR{OK: true}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := logs.PublishDurable(wctx, porUpdate(second)); err != nil {
-		t.Fatalf("durable update of a stored row: %v", err)
+	got, err := NewQueryStore(database).GetMessage(ctx, uuid.MustParse(m.MessageID))
+	if err != nil || got == nil || got.Status != "processed" || len(got.PoR) == 0 {
+		t.Fatalf("after the durable event: %+v %v", got, err)
 	}
-	if status, por := storedPoR(second); status != "processed" || !por {
-		t.Fatalf("after the durable update: status %q, PoR stored %v", status, por)
-	}
+}
 
-	// No row to update.
-	if err := logs.PublishDurable(wctx, porUpdate(uuid.NewString())); !errors.Is(err, errMessageRowMissing) {
-		t.Fatalf("update without a row: %v, want %v", err, errMessageRowMissing)
+// Events that cannot be stored are tried again at the next flushes; who waits
+// gets the error at once.
+func TestMessageWriterRetries(t *testing.T) {
+	database := testdb.DB(t)
+	cardID := uuid.NewString()
+	deleteMessages(t, database, cardID)
+	if err := database.Exec(`ALTER TABLE message_events RENAME TO message_events_hidden`).Error; err != nil {
+		t.Fatal(err)
+	}
+	restored := false
+	restore := func() {
+		if !restored {
+			restored = true
+			if err := database.Exec(`ALTER TABLE message_events_hidden RENAME TO message_events`).Error; err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	defer restore()
+
+	ch := make(chan pipeline.MessageEvent, 10)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		RunMessageWriter(ctx, ch, database, MessageWriterConfig{MaxBatch: 100, FlushInterval: time.Hour}, zap.NewNop())
+		close(done)
+	}()
+	kept := made(cardID)
+	ch <- kept
+	ack := make(chan error, 1)
+	waited := made(cardID)
+	waited.Done = ack
+	ch <- waited
+	if err := <-ack; err == nil {
+		t.Fatal("an event was acknowledged without a table")
+	}
+	restore()
+	cancel() // the shutdown flush tries again
+	<-done
+	var ids []string
+	if err := database.Raw(`SELECT message_id::text FROM message_events WHERE card_id = ?`, cardID).Scan(&ids).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(ids) != 1 || ids[0] != kept.MessageID {
+		t.Fatalf("stored %v, want only %s", ids, kept.MessageID)
 	}
 }

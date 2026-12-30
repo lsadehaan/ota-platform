@@ -17,10 +17,13 @@ import (
 )
 
 // fakeCoordination finds the message for any part, as after its first receipt.
-type fakeCoordination struct{}
+type fakeCoordination struct{ parts int }
 
-func (fakeCoordination) FindMT(context.Context, string) (*execstate.SMPPMapping, error) {
-	return &execstate.SMPPMapping{MsgID: "mt", CardID: "card", CampaignID: "camp"}, nil
+func (f fakeCoordination) FindMT(_ context.Context, id string) (*execstate.SMPPMapping, error) {
+	return &execstate.SMPPMapping{MsgID: "mt", CardID: "card", CampaignID: "camp", Part: int(id[2] - '0'), Parts: f.parts}, nil
+}
+func (fakeCoordination) PartReceipts(context.Context, string) ([]execstate.PartReceipt, error) {
+	return nil, nil
 }
 func (fakeCoordination) ActiveCampaign(context.Context, string) (string, error) { return "", nil }
 
@@ -58,7 +61,7 @@ func send(t *testing.T, n int, smsc *fakeSMSC, receipts ...receipt) []pipeline.C
 // sendWith is send with the stage outcomes counted by rec (nil: not counted).
 func sendWith(t *testing.T, rec *stagemetrics.Recorder, n int, smsc *fakeSMSC, receipts ...receipt) []pipeline.CardEvent {
 	t.Helper()
-	g := NewInProcessGateway(smpp.Config{}, smpp.PoolConfig{}, pipeline.NewBus(testBus), fakeCoordination{}, nil, zaptest.NewLogger(t))
+	g := NewInProcessGateway(smpp.Config{}, smpp.PoolConfig{}, pipeline.NewBus(testBus), fakeCoordination{n}, nil, zaptest.NewLogger(t))
 	g.SetStageMetrics(rec)
 	g.smppPool = smsc
 	msg := pipeline.SendSMSMessage{MsgID: "mt", CardID: "card", CampaignID: "camp"}
@@ -250,3 +253,45 @@ func TestReceiptCarriesMAPError(t *testing.T) {
 
 // testBus: small channels, enough for these tests.
 var testBus = pipeline.BusConfig{Events: 100, MessageLog: 100, MessageWriters: 1, CardStates: 100}
+
+// restarted is the log of an engine that sent a message of three parts, had
+// the receipts of some, and was restarted.
+type restarted struct{ receipts []execstate.PartReceipt }
+
+func (restarted) FindMT(_ context.Context, id string) (*execstate.SMPPMapping, error) {
+	return &execstate.SMPPMapping{MsgID: "mt", CardID: "card", CampaignID: "camp", Part: int(id[2] - '0'), Parts: 3}, nil
+}
+func (r restarted) PartReceipts(context.Context, string) ([]execstate.PartReceipt, error) {
+	return r.receipts, nil
+}
+func (restarted) ActiveCampaign(context.Context, string) (string, error) { return "", nil }
+
+// After a restart one part's receipt does not decide for the whole message.
+func TestPartReceiptsAfterRestart(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		stored []execstate.PartReceipt
+		now    []receipt
+		status string // "" = no event
+	}{
+		{"others open", nil, []receipt{{1, "DELIVRD", false}}, ""},
+		{"the last one", []execstate.PartReceipt{{Part: 1, Status: "DELIVRD"}, {Part: 3, Status: "DELIVRD"}}, []receipt{{2, "DELIVRD", false}}, "DELIVRD"},
+		{"one was unknown", []execstate.PartReceipt{{Part: 1, Status: "UNKNOWN"}}, []receipt{{2, "DELIVRD", false}, {3, "DELIVRD", false}}, "UNKNOWN"},
+		{"already decided", []execstate.PartReceipt{{Part: 1, Status: "UNDELIV"}}, []receipt{{2, "DELIVRD", false}, {3, "DELIVRD", false}}, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			g := NewInProcessGateway(smpp.Config{}, smpp.PoolConfig{}, pipeline.NewBus(testBus), restarted{c.stored}, nil, zaptest.NewLogger(t))
+			for _, r := range c.now {
+				g.handleDLR(&smpp.Deliver{ESMClass: 0x04, TLVs: smpp.TLVSet{},
+					Payload: []byte(fmt.Sprintf("id:id%d sub:001 dlvrd:000 submit date:2612101200 done date:2612101200 stat:%s err:000 text:", r.part, r.status))})
+			}
+			got := ""
+			for len(g.bus.DLRCh) > 0 {
+				got += (<-g.bus.DLRCh).DLRStatus
+			}
+			if got != c.status {
+				t.Fatalf("outcome %q, want %q", got, c.status)
+			}
+		})
+	}
+}

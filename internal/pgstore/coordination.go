@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	"gorm.io/gorm"
 
 	"ota-platform/internal/db"
@@ -28,7 +29,7 @@ type CoordinationStore struct {
 	// Campaign status: Postgres-backed with short TTL local cache
 	statusCache sync.Map // campaignID -> *statusEntry
 
-	// Card state per (campaign, card): local cache over card_execution_states
+	// Card state per (campaign, card): local cache over card_states
 	cardStates sync.Map // campaignID + "/" + cardID -> *execstate.CardState
 	evictAt    sync.Map // key -> time.Time: final states leave the cache after finalStateTTL
 	janitor    sync.Once
@@ -194,8 +195,16 @@ func (s *CoordinationStore) GetCardState(ctx context.Context, campaignID, cardID
 	}
 
 	var row db.CardExecutionState
-	err := s.db.WithContext(ctx).Where("campaign_id = ? AND card_id = ?", campaignID, cardID).
-		Order("transition_seq DESC").First(&row).Error
+	camp, err := uuid.Parse(campaignID)
+	if err != nil {
+		return nil, nil
+	}
+	since, err := CampaignSince(ctx, s.db, camp)
+	if err != nil {
+		return nil, err
+	}
+	err = s.db.WithContext(ctx).Raw(`SELECT * FROM campaign_cards(?, ?) WHERE card_group = card_group(?) AND card_id = ?`,
+		camp, since, cardID, cardID).Take(&row).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, nil

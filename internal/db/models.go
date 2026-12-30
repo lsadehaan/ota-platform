@@ -197,7 +197,6 @@ type CardExecutionState struct {
 	CurrentStep   int        `gorm:"not null;default:0" json:"current_step"`
 	RetryCount    int        `gorm:"not null;default:0" json:"retry_count"`
 	LastMsgID     *uuid.UUID `gorm:"type:uuid" json:"last_msg_id,omitempty"`
-	LastSMPPID    string     `gorm:"column:last_smpp_id" json:"last_smpp_id"`
 	LastError     string     `json:"last_error"`
 	TransitionSeq int64      `gorm:"not null;default:0" json:"transition_seq"`
 	Counter       int64      `gorm:"not null;default:0" json:"counter"`
@@ -272,7 +271,7 @@ func (CAPFile) TableName() string            { return "cap_files" }
 func (Script) TableName() string             { return "scripts" }
 func (CardGroup) TableName() string          { return "card_groups" }
 func (CardGroupMember) TableName() string    { return "card_group_members" }
-func (CardExecutionState) TableName() string { return "card_execution_states" }
+func (CardExecutionState) TableName() string { return "card_states" }
 func (CampaignStatsRow) TableName() string   { return "campaign_stats" }
 func (CardLease) TableName() string          { return "card_leases" }
 func (APIKey) TableName() string             { return "api_keys" }

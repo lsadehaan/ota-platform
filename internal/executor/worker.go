@@ -24,6 +24,7 @@ import (
 	"ota-platform/internal/db"
 	"ota-platform/internal/execstate"
 	"ota-platform/internal/keystore"
+	"ota-platform/internal/msgid"
 	"ota-platform/internal/pipeline"
 	"ota-platform/internal/stagemetrics"
 	"ota-platform/pkg/gsm0348"
@@ -351,7 +352,7 @@ func (w *CardWorker) sendSMS(ctx context.Context, event *pipeline.CardEvent, out
 	opStart := time.Now()
 	if err := w.smsProducer.Publish(ctx, out.msg); err != nil {
 		defer lockCard(event.CardID)()
-		w.logLogUpdate(ctx, event.CardID, out.msg.MsgID, map[string]interface{}{"status": "send_failed", "error_code": err.Error()})
+		w.logEvent(ctx, messageEvent(event, out.msg.MsgID, pipeline.EventNotSent, "send_failed", err.Error()))
 		if st, gerr := w.coord.GetCardState(ctx, event.CampaignID, event.CardID); gerr != nil || st == nil ||
 			st.LastMsgID != out.msg.MsgID || st.Status != "awaiting_dlr" {
 			return gerr // the card moved on meanwhile
@@ -497,7 +498,7 @@ func (w *CardWorker) handleActivate(ctx context.Context, event *pipeline.CardEve
 
 	// 7. Secured packet. For an SCP81 campaign the secured data is the
 	// card's administration session trigger.
-	msgID := uuid.New().String()
+	msgID := msgid.New()
 	userData := cmd.Script
 	if campaignParams.CampaignType == "scp81" {
 		if w.scp81 == nil {
@@ -573,13 +574,13 @@ func (w *CardWorker) handleActivate(ctx context.Context, event *pipeline.CardEve
 		return nil, err
 	}
 
-	logEntry := pipeline.MessageLogEntry{
-		ID:             msgID,
+	made := pipeline.MessageEvent{
+		MessageID:      msgID,
 		CampaignID:     event.CampaignID,
 		CardID:         event.CardID,
+		Event:          pipeline.EventMade,
+		At:             now,
 		Direction:      "MT",
-		CreatedAt:      now,
-		UpdatedAt:      now,
 		RawPayload:     userData,
 		SecuredPayload: packet,
 		CounterHex:     hex.EncodeToString(counter[:]),
@@ -603,18 +604,15 @@ func (w *CardWorker) handleActivate(ctx context.Context, event *pipeline.CardEve
 		Parts:      smsParts,
 	}
 
-	// The log row goes first: the report can come back before a later
-	// create would be written.
+	// The message is logged before it leaves, so before any other event of it.
 	opStart = time.Now()
-	if err := w.logProducer.Publish(ctx, pipeline.MessageLogAction{Action: "create", Log: &logEntry}); err != nil {
-		w.logger.Warn("failed to publish message log create", zap.Error(err))
-	}
+	w.logEvent(ctx, made)
 	w.telemetry.recordOp(ctx, "activate", "log", time.Since(opStart))
 
 	w.broadcastCard(event.CampaignID, event.CardID, map[string]interface{}{
 		"status": "awaiting_dlr", "current_step": event.Step, "msg_id": msgID, "msisdn": cardKeys.MSISDN,
 	})
-	return &outgoingSMS{msg: smsMsg, counterHex: logEntry.CounterHex}, nil
+	return &outgoingSMS{msg: smsMsg, counterHex: made.CounterHex}, nil
 }
 
 // handleDLR processes a delivery report for the card's last MT and then the
@@ -641,25 +639,15 @@ func (w *CardWorker) handleReceipt(ctx context.Context, event *pipeline.CardEven
 		return fmt.Errorf("get card state: %w", err)
 	}
 
-	// The MT row gets the report details in any case.
-	if event.MsgID != "" {
-		updates := map[string]interface{}{
-			"dlr_status":      event.DLRStatus,
-			"smpp_message_id": event.SMPPMessageID,
-		}
-		if event.DeliverReportHex != "" {
-			if b, err := hex.DecodeString(event.DeliverReportHex); err == nil {
-				updates["deliver_report"] = b
-			}
-		}
-		if event.DLRStatus != "DELIVRD" {
-			updates["error_code"] = dlrErrorText(event)
-		}
-		if event.ServingNode != "" {
-			updates["serving_node"] = event.ServingNode
-		}
-		w.logLogUpdate(ctx, event.CardID, event.MsgID, updates)
+	// The report is logged in any case.
+	receipt := messageEvent(event, event.MsgID, pipeline.EventReceipt, "", "")
+	receipt.DLRStatus, receipt.ServingNode = event.DLRStatus, event.ServingNode
+	receipt.DeliverReport = mustHex(event.DeliverReportHex)
+	if event.DLRStatus != "DELIVRD" {
+		text := dlrErrorText(event)
+		receipt.Error = &text
 	}
+	w.logEvent(ctx, receipt)
 	w.broadcastCard(event.CampaignID, event.CardID, map[string]interface{}{
 		"msg_id": event.MsgID, "dlr_status": event.DLRStatus,
 	})
@@ -793,26 +781,24 @@ func (w *CardWorker) handleMO(ctx context.Context, event *pipeline.CardEvent) er
 	if transport == "" {
 		transport = "mo_sms"
 	}
-	moID := uuid.New().String()
-	moNow := time.Now().UTC()
-	moEntry := pipeline.MessageLogEntry{
-		ID:         moID,
+	moID := msgid.New()
+	mo := pipeline.MessageEvent{
+		MessageID:  moID,
 		CampaignID: event.CampaignID,
 		CardID:     event.CardID,
+		Event:      pipeline.EventMade,
+		At:         time.Now().UTC(),
 		Direction:  "MO",
-		CreatedAt:  moNow,
-		UpdatedAt:  moNow,
 		RawPayload: payload,
 		MSISDN:     event.SourceMSISDN,
 		Transport:  transport,
-		Status:     "received",
 	}
 	logMO := func(status, errText string) {
-		moEntry.Status = status
-		moEntry.ErrorCode = errText
-		if err := w.logProducer.Publish(ctx, pipeline.MessageLogAction{Action: "create", Log: &moEntry}); err != nil {
-			w.logger.Warn("failed to publish MO log", zap.Error(err))
+		mo.Status = status
+		if errText != "" {
+			mo.Error = &errText
 		}
+		w.logEvent(ctx, mo)
 	}
 
 	if event.CampaignID == "" {
@@ -831,7 +817,7 @@ func (w *CardWorker) handleMO(ctx context.Context, event *pipeline.CardEvent) er
 	if mtID == "" {
 		mtID = state.LastMsgID
 	}
-	moEntry.MTID = mtID
+	mo.MTID = mtID
 	stale := func() error {
 		logMO("stale", "answer to an earlier message")
 		return nil
@@ -895,7 +881,9 @@ func (w *CardWorker) handleMO(ctx context.Context, event *pipeline.CardEvent) er
 		errText := fmt.Sprintf("the card answered, but the answer could not be decoded: %v", err)
 		logMO("undecodable", errText)
 		w.stage.Count(ctx, stagemetrics.Delivered) // the card answered
-		w.storeLogUpdate(ctx, event.CardID, mtID, map[string]interface{}{"status": "failed", "error_code": errText, "mo_id": moID})
+		answer := messageEvent(event, mtID, pipeline.EventAnswer, "failed", errText)
+		answer.MOID = moID
+		w.storeEvent(ctx, answer)
 		status := "unknown"
 		if campaignCtx.params.CampaignType == "scp81" {
 			status = "failed" // a trigger changes nothing on the card
@@ -908,7 +896,7 @@ func (w *CardWorker) handleMO(ctx context.Context, event *pipeline.CardEvent) er
 	}
 
 	por := decodePoR(resp, transport)
-	moEntry.PoR = por
+	mo.PoR = por
 	w.logger.Info("received PoR",
 		zap.String("campaign_id", event.CampaignID),
 		zap.String("card_id", event.CardID),
@@ -938,9 +926,9 @@ func (w *CardWorker) handleMO(ctx context.Context, event *pipeline.CardEvent) er
 	}
 	// The PoR is stored before the card's next state: once the card (and so
 	// the campaign) shows as finished, its MT shows the PoR.
-	w.storeLogUpdate(ctx, event.CardID, mtID, map[string]interface{}{
-		"status": mtStatus, "por": por, "por_data": resp.Data, "mo_id": moID, "error_code": errText,
-	})
+	answer := messageEvent(event, mtID, pipeline.EventAnswer, mtStatus, errText)
+	answer.PoR, answer.MOID = por, moID
+	w.storeEvent(ctx, answer)
 	w.broadcastCard(event.CampaignID, event.CardID, map[string]interface{}{"por": por})
 
 	if campaignCtx.params.CampaignType == "scp81" {
@@ -1067,7 +1055,7 @@ func (w *CardWorker) handleTimeout(ctx context.Context, event *pipeline.CardEven
 	case "in_session":
 		errText = fmt.Sprintf("the admin session did not finish within %d s", secs)
 	}
-	w.logLogUpdate(ctx, event.CardID, event.MsgID, map[string]interface{}{"status": "timeout", "error_code": errText})
+	w.logEvent(ctx, messageEvent(event, event.MsgID, pipeline.EventTimeout, "timeout", errText))
 	w.telemetry.recordRetry(ctx, "timeout")
 	return w.retryOrFail(ctx, event.CampaignID, event.CardID, errText, true, false)
 }
@@ -1271,7 +1259,7 @@ func (w *CardWorker) wake(ctx context.Context, q QueuedCard) {
 }
 
 // transition records the card's next state: in the process cache at once and
-// in card_execution_states through the batched writer.
+// in card_states through the batched writer.
 func (w *CardWorker) transition(ctx context.Context, campaignID, cardID string, prev *execstate.CardState, next execstate.CardState, errText string, ts time.Time, por *pipeline.PoR) error {
 	next = sequenced(campaignID, prev, next)
 	if err := w.coord.SetCardState(ctx, campaignID, cardID, &next); err != nil {
@@ -1334,30 +1322,43 @@ func stateChange(campaignID, cardID string, st execstate.CardState, errText stri
 	}
 }
 
-func (w *CardWorker) logLogUpdate(ctx context.Context, cardID, msgID string, updates map[string]interface{}) {
-	if msgID == "" {
+// messageEvent is an event of the message msgID, happening now. status and
+// errText are left out when empty, except that the card's answer clears the
+// error of an earlier event.
+func messageEvent(e *pipeline.CardEvent, msgID string, kind int16, status, errText string) pipeline.MessageEvent {
+	ev := pipeline.MessageEvent{MessageID: msgID, CardID: e.CardID, CampaignID: e.CampaignID, Event: kind,
+		At: time.Now().UTC(), Status: status}
+	if errText != "" || kind == pipeline.EventAnswer {
+		ev.Error = &errText
+	}
+	return ev
+}
+
+// logEvent queues an event for the message log.
+func (w *CardWorker) logEvent(ctx context.Context, ev pipeline.MessageEvent) {
+	if ev.MessageID == "" {
 		return
 	}
-	if err := w.logProducer.Publish(ctx, pipeline.MessageLogAction{Action: "update", ID: msgID, Updates: updates}); err != nil {
-		w.logger.Warn("failed to publish message log update", zap.Error(err))
+	if err := w.logProducer.Publish(ctx, ev); err != nil {
+		w.logger.Warn("message event not logged", zap.Error(err))
 	}
 }
 
-// storeLogWait bounds how long storeLogUpdate waits for the commit.
-const storeLogWait = 10 * time.Second
+// storeEventWait bounds how long storeEvent waits for the commit.
+const storeEventWait = 10 * time.Second
 
-// storeLogUpdate is logLogUpdate returning once the update is committed, for
-// an update that must be visible before the card state that follows it.
-// The card goes on if the commit does not come in time.
-func (w *CardWorker) storeLogUpdate(ctx context.Context, cardID, msgID string, updates map[string]interface{}) {
-	if msgID == "" {
+// storeEvent is logEvent returning once the event is committed, for an event
+// that must be visible before the card state that follows it. The card goes on
+// if the commit does not come in time.
+func (w *CardWorker) storeEvent(ctx context.Context, ev pipeline.MessageEvent) {
+	if ev.MessageID == "" {
 		return
 	}
-	ctx, cancel := context.WithTimeout(ctx, storeLogWait)
+	ctx, cancel := context.WithTimeout(ctx, storeEventWait)
 	defer cancel()
-	if err := w.logProducer.PublishDurable(ctx, pipeline.MessageLogAction{Action: "update", ID: msgID, Updates: updates}); err != nil {
-		w.logger.Warn("message log update not stored before the card state", zap.String("card_id", cardID),
-			zap.String("msg_id", msgID), zap.Error(err))
+	if err := w.logProducer.PublishDurable(ctx, ev); err != nil {
+		w.logger.Warn("message event not stored before the card state", zap.String("card_id", ev.CardID),
+			zap.String("msg_id", ev.MessageID), zap.Error(err))
 	}
 }
 

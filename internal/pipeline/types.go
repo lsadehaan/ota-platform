@@ -104,7 +104,6 @@ type CardStateChange struct {
 	CurrentStep   int       `json:"current_step,omitempty"`
 	RetryCount    int       `json:"retry_count,omitempty"`
 	LastMsgID     string    `json:"last_msg_id,omitempty"`
-	LastSMPPID    string    `json:"last_smpp_message_id,omitempty"`
 	LastError     string    `json:"last_error,omitempty"`
 	LastErrCode   string    `json:"last_error_code,omitempty"`
 	Timestamp     time.Time `json:"timestamp"`
@@ -119,7 +118,7 @@ type CardStateChange struct {
 }
 
 // PoR is a decoded proof of receipt (ETSI TS 102 225 response packet), as
-// stored in message_history.por and returned by the API.
+// stored with its message and returned by the API.
 type PoR struct {
 	StatusCode       int    `json:"status_code"`
 	StatusText       string `json:"status_text"`
@@ -133,43 +132,49 @@ type PoR struct {
 	Transport        string `json:"transport"` // deliver_report | mo_sms
 }
 
-// MessageLogAction represents the type of message log operation.
-type MessageLogAction struct {
-	Action string           `json:"action"` // "create" or "update"
-	Log    *MessageLogEntry `json:"log,omitempty"`
-	// For updates:
-	ID      string                 `json:"id,omitempty"`
-	Updates map[string]interface{} `json:"updates,omitempty"`
-	// Done, when set, gets the outcome once the action is committed (or
-	// could not be): the writer flushes at once for it.
-	Done chan<- error `json:"-"`
-}
+// Events of a message (message_events.event). Each happens at most once to a
+// message, EventAccepted and EventPartReceipt once per part.
+const (
+	EventMade        int16 = 0 // the MT was made, or the MO received
+	EventAccepted    int16 = 1 // the SMSC accepted a part
+	EventPartReceipt int16 = 2 // receipt of one part of a long message
+	EventReceipt     int16 = 3 // the outcome of the delivery, from the receipts
+	EventAnswer      int16 = 4 // the card answered
+	EventTimeout     int16 = 5 // nothing came in time
+	EventNotSent     int16 = 6 // the engine could not hand the message over
+)
 
-// messageID is the id of the message the action writes.
-func (a MessageLogAction) messageID() string {
-	if a.Log != nil {
-		return a.Log.ID
-	}
-	return a.ID
-}
+// MessageEvent is one row of the message log. Rows are only ever added; a
+// message is what its events say together. A field left empty says nothing
+// (Error: nil).
+type MessageEvent struct {
+	MessageID  string // UUIDv7 (msgid.New)
+	CardID     string
+	CampaignID string
+	Event      int16
+	Part       int16     // EventAccepted, EventPartReceipt: from 1
+	At         time.Time // when it happened
 
-// MessageLogEntry is the representation of a message log row.
-type MessageLogEntry struct {
-	ID             string    `json:"id"`
-	CampaignID     string    `json:"campaign_id,omitempty"`
-	CardID         string    `json:"card_id"`
-	Direction      string    `json:"direction"`
-	CreatedAt      time.Time `json:"created_at,omitempty"`
-	UpdatedAt      time.Time `json:"updated_at,omitempty"`
-	RawPayload     []byte    `json:"raw_payload"`               // raw binary (no base64)
-	SecuredPayload []byte    `json:"secured_payload,omitempty"` // raw binary (no base64)
-	CounterHex     string    `json:"counter_hex,omitempty"`
-	Status         string    `json:"status"`
-	SMPPMessageID  string    `json:"smpp_message_id,omitempty"`
-	MSISDN         string    `json:"msisdn,omitempty"`
-	MTID           string    `json:"mt_id,omitempty"`     // MO: the MT it answers
-	Transport      string    `json:"transport,omitempty"` // MO: deliver_report | mo_sms
-	DeliverReport  []byte    `json:"deliver_report,omitempty"`
-	PoR            *PoR      `json:"por,omitempty"`
-	ErrorCode      string    `json:"error_code,omitempty"`
+	// EventMade:
+	Direction      string // MT or MO
+	MSISDN         string
+	CounterHex     string
+	RawPayload     []byte
+	SecuredPayload []byte
+	MTID           string // MO: the MT it answers
+	Transport      string // MO: deliver_report or mo_sms
+
+	Status        string
+	Error         *string // "" clears an earlier one
+	SMPPMessageID string  // EventAccepted
+	Parts         int16   // EventAccepted: SMS of the message
+	DLRStatus     string
+	DeliverReport []byte
+	ServingNode   string
+	MOID          string // EventAnswer: the MO with it
+	PoR           *PoR
+
+	// Done, when set, gets the outcome once the event is committed (or could
+	// not be): the writer flushes at once for it.
+	Done chan<- error
 }

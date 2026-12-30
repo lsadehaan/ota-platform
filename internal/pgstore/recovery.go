@@ -78,20 +78,21 @@ func recoverCampaign(ctx context.Context, database *gorm.DB, campaign db.Campaig
 	)
 
 	// 1. Query latest state per card using DISTINCT ON.
+	since, err := CampaignSince(ctx, database, campaign.ID)
+	if err != nil {
+		return err
+	}
 	var cards []cardLatestState
-	err := database.WithContext(ctx).Raw(`
-		SELECT DISTINCT ON (card_id) card_id, status, current_step, retry_count
-		FROM card_execution_states
-		WHERE campaign_id = ?
-		ORDER BY card_id, transition_seq DESC
-	`, campaign.ID).Scan(&cards).Error
+	err = database.WithContext(ctx).Raw(`
+		SELECT card_id, status, current_step, retry_count FROM campaign_cards(?, ?) ORDER BY card_id
+	`, campaign.ID, since).Scan(&cards).Error
 	if err != nil {
 		return fmt.Errorf("query card execution states: %w", err)
 	}
 
 	// 2. Cards still to send: pending, or queued behind another campaign.
 	// Cards waiting for a report or PoR are not resent: the answer is still
-	// matched (through message_history) and the sweeper times them out.
+	// matched (through the message log) and the sweeper times them out.
 	var events []pipeline.CardEvent
 	for _, card := range cards {
 		if card.Status != "pending" && card.Status != "queued" {

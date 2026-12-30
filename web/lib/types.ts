@@ -201,6 +201,7 @@ export interface EngineSettings {
   start_approval: StartApproval
   default_send_window: SendWindow | null
   message_retention_days: number
+  card_state_retention_days: number
   campaign_globe: boolean
   updated_by: string | null
   updated_at: string | null

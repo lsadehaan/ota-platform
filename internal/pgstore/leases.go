@@ -32,10 +32,11 @@ var _ executor.LeaseStore = (*LeaseStore)(nil)
 // holderActiveSQL is true when the lease's campaign still works on the card:
 // running with the card pending or waiting for an answer, or paused with an
 // answer still due.
+// It takes the lower bound of unfinishedSince.
 const holderActiveSQL = `EXISTS (
 	SELECT 1 FROM campaigns c
-	JOIN campaign_card_latest l ON l.campaign_id = c.id AND l.card_id = card_leases.card_id
-	WHERE c.id = card_leases.campaign_id
+	CROSS JOIN LATERAL campaign_cards(c.id, ?) l
+	WHERE c.id = card_leases.campaign_id AND l.card_group = card_group(card_leases.card_id) AND l.card_id = card_leases.card_id
 	  AND ((c.status = 'running' AND l.status IN ('pending', 'awaiting_dlr', 'awaiting_por', 'awaiting_session', 'in_session'))
 	    OR (c.status = 'paused' AND l.status IN ('awaiting_dlr', 'awaiting_por', 'awaiting_session', 'in_session'))))`
 
@@ -48,19 +49,23 @@ func (s *LeaseStore) Acquire(ctx context.Context, cardID, campaignID string) (bo
 	if err != nil {
 		return false, "", err
 	}
+	since, err := unfinishedSince(ctx, s.db)
+	if err != nil {
+		return false, "", err
+	}
 	if holder != campaignID {
 		var earlier []string
 		if err := s.db.WithContext(ctx).Raw(`
-			SELECT l.campaign_id::text
-			FROM campaign_card_latest l
-			JOIN campaigns c ON c.id = l.campaign_id
-			JOIN campaigns me ON me.id = ?
-			WHERE l.card_id = ? AND l.campaign_id <> me.id
+			SELECT c.id::text
+			FROM campaigns me
+			JOIN campaigns c ON c.id <> me.id
+			CROSS JOIN LATERAL campaign_cards(c.id, ?) l
+			WHERE l.card_group = card_group(?) AND l.card_id = ? AND me.id = ?
 			  AND c.status = 'running' AND l.status IN ('pending', 'queued')
 			  AND (COALESCE(c.started_at, c.created_at), c.created_at, c.id)
 			    < (COALESCE(me.started_at, me.created_at), me.created_at, me.id)
 			ORDER BY COALESCE(c.started_at, c.created_at), c.created_at
-			LIMIT 1`, campaignID, cardID).Scan(&earlier).Error; err != nil {
+			LIMIT 1`, since, cardID, cardID, campaignID).Scan(&earlier).Error; err != nil {
 			return false, "", fmt.Errorf("earlier campaigns for card: %w", err)
 		}
 		if len(earlier) > 0 {
@@ -75,7 +80,7 @@ func (s *LeaseStore) Acquire(ctx context.Context, cardID, campaignID string) (bo
 		       acquired_at = CASE WHEN card_leases.campaign_id = EXCLUDED.campaign_id
 		                          THEN card_leases.acquired_at ELSE now() END
 		 WHERE card_leases.campaign_id = EXCLUDED.campaign_id OR NOT `+holderActiveSQL+`
-		RETURNING campaign_id::text`, cardID, campaignID).Scan(&owner).Error
+		RETURNING campaign_id::text`, cardID, campaignID, since).Scan(&owner).Error
 	if err != nil {
 		return false, "", fmt.Errorf("acquire card lease: %w", err)
 	}
@@ -117,14 +122,18 @@ func (s *LeaseStore) Holder(ctx context.Context, cardID string) (string, error) 
 
 // NextQueued returns the card's waiting campaign that started first, or nil.
 func (s *LeaseStore) NextQueued(ctx context.Context, cardID string) (*executor.QueuedCard, error) {
+	since, err := unfinishedSince(ctx, s.db)
+	if err != nil {
+		return nil, err
+	}
 	var rows []executor.QueuedCard
-	err := s.db.WithContext(ctx).Raw(`
+	err = s.db.WithContext(ctx).Raw(`
 		SELECT l.campaign_id::text AS campaign_id, l.card_id::text AS card_id,
 		       l.current_step AS step, l.retry_count AS retry_count
-		FROM campaign_card_latest l JOIN campaigns c ON c.id = l.campaign_id
-		WHERE l.card_id = ? AND l.status = 'queued' AND c.status = 'running'
+		FROM campaigns c CROSS JOIN LATERAL campaign_cards(c.id, ?) l
+		WHERE l.card_group = card_group(?) AND l.card_id = ? AND l.status = 'queued' AND c.status = 'running'
 		ORDER BY c.started_at NULLS LAST, c.created_at
-		LIMIT 1`, cardID).Scan(&rows).Error
+		LIMIT 1`, since, cardID, cardID).Scan(&rows).Error
 	if err != nil {
 		return nil, fmt.Errorf("next queued campaign: %w", err)
 	}
@@ -138,17 +147,21 @@ func (s *LeaseStore) NextQueued(ctx context.Context, cardID string) (*executor.Q
 // free or held by a stale lease. It catches wake-ups that were missed (a
 // crash between release and wake-up, an aborted holder).
 func (s *LeaseStore) ReadyQueued(ctx context.Context) ([]executor.QueuedCard, error) {
+	since, err := unfinishedSince(ctx, s.db)
+	if err != nil {
+		return nil, err
+	}
 	var rows []executor.QueuedCard
-	err := s.db.WithContext(ctx).Raw(`
+	err = s.db.WithContext(ctx).Raw(`
 		SELECT DISTINCT ON (l.card_id)
 		       l.campaign_id::text AS campaign_id, l.card_id::text AS card_id,
 		       l.current_step AS step, l.retry_count AS retry_count
-		FROM campaign_card_latest l JOIN campaigns c ON c.id = l.campaign_id
-		WHERE l.campaign_id = ANY(ARRAY(SELECT id FROM campaigns WHERE status = 'running'))
+		FROM campaigns c CROSS JOIN LATERAL campaign_cards(c.id, ?) l
+		WHERE c.status = 'running'
 		  AND l.status = 'queued'
 		  AND NOT EXISTS (SELECT 1 FROM card_leases WHERE card_leases.card_id = l.card_id
-		                  AND (card_leases.campaign_id = l.campaign_id OR ` + holderActiveSQL + `))
-		ORDER BY l.card_id, c.started_at NULLS LAST, c.created_at`).Scan(&rows).Error
+		                  AND (card_leases.campaign_id = l.campaign_id OR `+holderActiveSQL+`))
+		ORDER BY l.card_id, c.started_at NULLS LAST, c.created_at`, since, since).Scan(&rows).Error
 	if err != nil {
 		return nil, fmt.Errorf("ready queued cards: %w", err)
 	}
@@ -158,14 +171,18 @@ func (s *LeaseStore) ReadyQueued(ctx context.Context) ([]executor.QueuedCard, er
 // Overdue returns cards that have waited longer than timeout for a delivery
 // report or a proof of receipt, in running or paused campaigns.
 func (s *LeaseStore) Overdue(ctx context.Context, timeout time.Duration) ([]executor.OverdueCard, error) {
+	since, err := unfinishedSince(ctx, s.db)
+	if err != nil {
+		return nil, err
+	}
 	var rows []executor.OverdueCard
-	err := s.db.WithContext(ctx).Raw(`
+	err = s.db.WithContext(ctx).Raw(`
 		SELECT l.campaign_id::text AS campaign_id, l.card_id::text AS card_id,
 		       COALESCE(l.last_msg_id::text, '') AS msg_id, l.status AS status
-		FROM campaign_card_latest l
-		WHERE l.campaign_id = ANY(ARRAY(SELECT id FROM campaigns WHERE status IN ('running', 'paused')))
+		FROM campaigns c CROSS JOIN LATERAL campaign_cards(c.id, ?) l
+		WHERE c.status IN ('running', 'paused')
 		  AND l.status IN ('awaiting_dlr', 'awaiting_por', 'awaiting_session', 'in_session')
-		  AND l.updated_at < ?`, time.Now().Add(-timeout)).Scan(&rows).Error
+		  AND l.updated_at < ?`, since, time.Now().Add(-timeout)).Scan(&rows).Error
 	if err != nil {
 		return nil, fmt.Errorf("overdue cards: %w", err)
 	}

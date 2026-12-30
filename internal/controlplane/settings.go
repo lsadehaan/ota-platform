@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"go.uber.org/zap"
 	"gorm.io/gorm"
 
 	"ota-platform/internal/geo"
@@ -37,12 +38,13 @@ const (
 var approvalPolicies = []string{approvalOff, approvalKeyChanges, approvalAll}
 
 type engineSettings struct {
-	StartApproval        string          `gorm:"column:start_approval"`
-	DefaultSendWindow    json.RawMessage `gorm:"column:default_send_window;type:jsonb"`
-	MessageRetentionDays int             `gorm:"column:message_retention_days"`
-	CampaignGlobe        bool            `gorm:"column:campaign_globe"`
-	UpdatedBy            *string         `gorm:"column:updated_by"`
-	UpdatedAt            *time.Time      `gorm:"column:updated_at"`
+	StartApproval          string          `gorm:"column:start_approval"`
+	DefaultSendWindow      json.RawMessage `gorm:"column:default_send_window;type:jsonb"`
+	MessageRetentionDays   int             `gorm:"column:message_retention_days"`
+	CardStateRetentionDays int             `gorm:"column:card_state_retention_days"`
+	CampaignGlobe          bool            `gorm:"column:campaign_globe"`
+	UpdatedBy              *string         `gorm:"column:updated_by"`
+	UpdatedAt              *time.Time      `gorm:"column:updated_at"`
 }
 
 func (engineSettings) TableName() string { return "engine_settings" }
@@ -53,15 +55,6 @@ func loadSettings(ctx context.Context, database *gorm.DB) (engineSettings, error
 		return s, fmt.Errorf("read the engine settings: %w", err)
 	}
 	return s, nil
-}
-
-// ApplyStoredRetention applies the stored message retention (at start).
-func ApplyStoredRetention(ctx context.Context, database *gorm.DB) error {
-	s, err := loadSettings(ctx, database)
-	if err != nil {
-		return err
-	}
-	return ApplyMessageRetention(ctx, database, s.MessageRetentionDays)
 }
 
 // keyChangeCampaign says whether a campaign changes card keys.
@@ -95,12 +88,13 @@ func approvalPendingSQL(policy string) string {
 
 type settingsView struct {
 	// Changed in the console (admin).
-	StartApproval        string               `json:"start_approval"`
-	DefaultSendWindow    *pipeline.SendWindow `json:"default_send_window"`
-	MessageRetentionDays int                  `json:"message_retention_days"`
-	CampaignGlobe        bool                 `json:"campaign_globe"`
-	UpdatedBy            *string              `json:"updated_by"`
-	UpdatedAt            *time.Time           `json:"updated_at"`
+	StartApproval          string               `json:"start_approval"`
+	DefaultSendWindow      *pipeline.SendWindow `json:"default_send_window"`
+	MessageRetentionDays   int                  `json:"message_retention_days"`
+	CardStateRetentionDays int                  `json:"card_state_retention_days"`
+	CampaignGlobe          bool                 `json:"campaign_globe"`
+	UpdatedBy              *string              `json:"updated_by"`
+	UpdatedAt              *time.Time           `json:"updated_at"`
 	// The SMSC link's rate cap, changed on the SMSC link page.
 	SMSCRateCap *int `json:"smsc_rate_cap_sms_per_sec"`
 	// From the engine's environment.
@@ -163,7 +157,8 @@ func (a *API) settingsView(ctx context.Context) (settingsView, error) {
 	version, commit := buildInfo()
 	return settingsView{
 		StartApproval: s.StartApproval, DefaultSendWindow: win, MessageRetentionDays: s.MessageRetentionDays,
-		CampaignGlobe: s.CampaignGlobe, UpdatedBy: s.UpdatedBy, UpdatedAt: utcPtr(s.UpdatedAt), SMSCRateCap: link.RateCap,
+		CardStateRetentionDays: s.CardStateRetentionDays,
+		CampaignGlobe:          s.CampaignGlobe, UpdatedBy: s.UpdatedBy, UpdatedAt: utcPtr(s.UpdatedAt), SMSCRateCap: link.RateCap,
 		ProductName: a.runtime.ProductName, SimViewURL: a.runtime.SimViewURL, Lab: a.runtime.Lab,
 		Instance: a.instance, Version: version, Commit: commit, DefaultMaxAttempts: 1,
 		Environment: engineEnvironment(),
@@ -181,8 +176,8 @@ func (a *API) getSettings(c *gin.Context) {
 }
 
 // putSettings: PUT /settings (admin) with any of start_approval,
-// default_send_window (null removes it), message_retention_days and
-// campaign_globe. A new retention applies to the message log at once;
+// default_send_window (null removes it), message_retention_days,
+// card_state_retention_days and campaign_globe. A new retention applies at once;
 // turning the globe on rebuilds its projection from the current card states.
 func (a *API) putSettings(c *gin.Context) {
 	var req map[string]json.RawMessage
@@ -236,6 +231,16 @@ func (a *API) putSettings(c *gin.Context) {
 				updates["message_retention_days"] = n
 				changes = append(changes, "message retention "+retentionText(before.MessageRetentionDays)+" → "+retentionText(n))
 			}
+		case "card_state_retention_days":
+			var n int
+			if json.Unmarshal(raw, &n) != nil || n < 0 || n > 3650 {
+				a.fail(c, errInvalid("card_state_retention_days must be 0 (keep) to 3650."))
+				return
+			}
+			if n != before.CardStateRetentionDays {
+				updates["card_state_retention_days"] = n
+				changes = append(changes, "card state retention "+retentionText(before.CardStateRetentionDays)+" → "+retentionText(n))
+			}
 		case "campaign_globe":
 			var on bool
 			if json.Unmarshal(raw, &on) != nil {
@@ -258,11 +263,6 @@ func (a *API) putSettings(c *gin.Context) {
 			if err := tx.Model(&engineSettings{}).Where("id = 1").Updates(updates).Error; err != nil {
 				return err
 			}
-			if n, ok := updates["message_retention_days"].(int); ok {
-				if err := ApplyMessageRetention(ctx, tx, n); err != nil {
-					return err
-				}
-			}
 			if on, ok := updates["campaign_globe"].(bool); ok {
 				if on {
 					return geo.TurnOn(ctx, tx.Statement.ConnPool)
@@ -281,6 +281,10 @@ func (a *API) putSettings(c *gin.Context) {
 		}
 		if on, ok := updates["campaign_globe"].(bool); ok && a.geo != nil {
 			a.geo.Changed(on)
+		}
+		// The hourly job would do it as well.
+		if err := ApplyRetention(ctx, a.db); err != nil {
+			a.logger.Error("old messages and card states not dropped", zap.Error(err))
 		}
 		sort.Strings(changes)
 		auditObject(c, "settings", "engine", strings.Join(changes, "; "))

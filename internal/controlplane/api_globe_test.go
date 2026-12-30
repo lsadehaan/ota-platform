@@ -35,7 +35,7 @@ func TestGlobeAPI(t *testing.T) {
 	// Off by default: every globe request says so, and only an admin may turn it on.
 	triggers := func() int {
 		var n int
-		e.db.Raw(`SELECT count(*) FROM pg_trigger WHERE tgname IN ('card_execution_states_geo', 'message_history_geo')`).Scan(&n)
+		e.db.Raw(`SELECT count(*) FROM pg_trigger WHERE tgname IN ('card_states_geo', 'message_events_geo')`).Scan(&n)
 		return n
 	}
 	if e.must(200, "GET", "/api/v1/settings", nil).data()["campaign_globe"] != false || triggers() != 0 {

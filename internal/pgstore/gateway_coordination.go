@@ -3,10 +3,14 @@ package pgstore
 import (
 	"context"
 	"fmt"
+	"time"
 
+	"github.com/google/uuid"
 	"gorm.io/gorm"
 
 	"ota-platform/internal/execstate"
+	"ota-platform/internal/msgid"
+	"ota-platform/internal/pipeline"
 )
 
 // GatewayCoordinationStore answers the gateway's two durable lookups: which
@@ -20,27 +24,38 @@ func NewGatewayCoordinationStore(database *gorm.DB) *GatewayCoordinationStore {
 	return &GatewayCoordinationStore{db: database}
 }
 
-// FindMT returns the MT that was submitted with this SMSC message id, or nil.
+// FindMT returns the message of the last execstate.MessageLife that was
+// submitted with this SMSC message id, or nil.
 func (s *GatewayCoordinationStore) FindMT(ctx context.Context, smppMsgID string) (*execstate.SMPPMapping, error) {
-	var rows []struct {
-		ID         string `gorm:"column:id"`
-		CampaignID string `gorm:"column:campaign_id"`
-		CardID     string `gorm:"column:card_id"`
-		MSISDN     string `gorm:"column:msisdn"`
-	}
+	var rows []execstate.SMPPMapping
 	err := s.db.WithContext(ctx).Raw(`
-		SELECT id::text, COALESCE(campaign_id::text, '') AS campaign_id, card_id::text, COALESCE(msisdn, '') AS msisdn
-		FROM message_history
-		WHERE smpp_message_id = ? AND direction = 'MT'
-		ORDER BY created_at DESC LIMIT 1`, smppMsgID).Scan(&rows).Error
+		SELECT message_id::text AS msg_id, COALESCE(campaign_id::text, '') AS campaign_id, card_id::text, part, parts
+		FROM message_events
+		WHERE smpp_message_id = ? AND sent_at >= ?
+		ORDER BY sent_at DESC LIMIT 1`, smppMsgID, time.Now().Add(-execstate.MessageLife)).Scan(&rows).Error
 	if err != nil {
 		return nil, fmt.Errorf("find MT by SMSC id: %w", err)
 	}
 	if len(rows) == 0 {
 		return nil, nil
 	}
-	r := rows[0]
-	return &execstate.SMPPMapping{MsgID: r.ID, CampaignID: r.CampaignID, CardID: r.CardID, MSISDN: r.MSISDN}, nil
+	return &rows[0], nil
+}
+
+// PartReceipts returns the receipts stored for the parts of a message.
+func (s *GatewayCoordinationStore) PartReceipts(ctx context.Context, msgID string) ([]execstate.PartReceipt, error) {
+	id, err := uuid.Parse(msgID)
+	if err != nil {
+		return nil, fmt.Errorf("message id: %w", err)
+	}
+	var rows []execstate.PartReceipt
+	if err := s.db.WithContext(ctx).Raw(`
+		SELECT part, dlr_status AS status, COALESCE(error_code, '') AS error_code FROM message_events
+		WHERE message_id = ? AND sent_at = ? AND event = ? ORDER BY event_at`,
+		id, msgid.Time(id), pipeline.EventPartReceipt).Scan(&rows).Error; err != nil {
+		return nil, fmt.Errorf("receipts of the parts: %w", err)
+	}
+	return rows, nil
 }
 
 // ActiveCampaign returns the campaign holding the card's lease, or "".

@@ -2,7 +2,10 @@
 // executor, the control plane, the transport and the Postgres stores.
 package execstate
 
-import "errors"
+import (
+	"errors"
+	"time"
+)
 
 // ErrCacheMiss is returned by a cache lookup that finds no entry.
 var ErrCacheMiss = errors.New("cache miss")
@@ -78,11 +81,22 @@ type CampaignParams struct {
 	ToKVN int `json:"to_kvn,omitempty"`
 }
 
-// SMPPMapping stores the correlation between an SMPP message ID and the
-// campaign/card it belongs to.
+// MessageLife is how long after a message was made a receipt or an answer may
+// still belong to it.
+const MessageLife = 7 * 24 * time.Hour
+
+// SMPPMapping says which part of which message an SMSC message id is.
 type SMPPMapping struct {
-	MsgID      string `json:"msg_id"`
-	CampaignID string `json:"campaign_id"`
-	CardID     string `json:"card_id"`
-	MSISDN     string `json:"msisdn"`
+	MsgID      string
+	CampaignID string
+	CardID     string
+	Part       int // from 1
+	Parts      int // SMS of the message
+}
+
+// PartReceipt is the receipt of one part of a message.
+type PartReceipt struct {
+	Part      int
+	Status    string
+	ErrorCode string
 }

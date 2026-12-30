@@ -38,7 +38,7 @@ func truncateAll(t *testing.T, db *gorm.DB) {
 	t.Helper()
 	err := db.Exec(`TRUNCATE profiles, applications, cards, card_counters, campaigns, campaign_commands,
 		campaign_targets, cap_files, scripts, card_groups, card_group_members, campaign_shards,
-		card_execution_states, sms_submission_ledger, message_history, card_leases, api_keys, key_import_batches,
+		card_states, message_events, card_leases, api_keys, key_import_batches,
 		users, user_sessions CASCADE`).Error
 	if err != nil {
 		t.Fatalf("truncate: %v", err)
@@ -47,6 +47,7 @@ func truncateAll(t *testing.T, db *gorm.DB) {
 		t.Fatalf("reset smsc_link: %v", err)
 	}
 	if err := db.Exec(`UPDATE engine_settings SET start_approval = 'off', default_send_window = NULL, message_retention_days = 0,
+		card_state_retention_days = 0,
 		updated_by = NULL, updated_at = NULL`).Error; err != nil {
 		t.Fatalf("reset engine_settings: %v", err)
 	}
