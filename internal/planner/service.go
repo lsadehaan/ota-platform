@@ -3,8 +3,6 @@ package planner
 import (
 	"context"
 	"encoding/json"
-	"os"
-	"strconv"
 	"sync"
 	"time"
 
@@ -55,7 +53,7 @@ type Service struct {
 	shardsPublished metric.Int64Counter
 }
 
-func NewService(database *gorm.DB, publisher Publisher, preloader ShardPreloader, throttle *pipeline.Throttle, logger *zap.Logger) *Service {
+func NewService(database *gorm.DB, publisher Publisher, preloader ShardPreloader, throttle *pipeline.Throttle, pollInterval time.Duration, logger *zap.Logger) *Service {
 	meter := otel.Meter("campaign-planner")
 	shardsClaimed, err := meter.Int64Counter("ota.planner.shards_claimed", metric.WithDescription("Planner shards claimed"))
 	if err != nil {
@@ -71,7 +69,7 @@ func NewService(database *gorm.DB, publisher Publisher, preloader ShardPreloader
 		preloader:       preloader,
 		throttle:        throttle,
 		logger:          logger,
-		pollInterval:    plannerPollInterval(),
+		pollInterval:    pollInterval,
 		active:          make(map[uuid.UUID]bool),
 		shardsClaimed:   shardsClaimed,
 		shardsPublished: shardsPublished,
@@ -85,15 +83,6 @@ func (s *Service) SetLinkGate(g *pipeline.LinkGate) { s.link = g }
 // SetSendWindows makes the planner hold a campaign's cards outside its send
 // window. The planner names a campaign's window when it starts dispatching it.
 func (s *Service) SetSendWindows(w *pipeline.SendWindows) { s.windows = w }
-
-func plannerPollInterval() time.Duration {
-	if v := os.Getenv("PLANNER_POLL_INTERVAL_MS"); v != "" {
-		if ms, err := strconv.Atoi(v); err == nil && ms > 0 {
-			return time.Duration(ms) * time.Millisecond
-		}
-	}
-	return 500 * time.Millisecond
-}
 
 // Run starts dispatchers for running campaigns with pending shards until ctx
 // ends, then waits for them to stop.

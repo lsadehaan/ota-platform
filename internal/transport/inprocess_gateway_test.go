@@ -58,7 +58,7 @@ func send(t *testing.T, n int, smsc *fakeSMSC, receipts ...receipt) []pipeline.C
 // sendWith is send with the stage outcomes counted by rec (nil: not counted).
 func sendWith(t *testing.T, rec *stagemetrics.Recorder, n int, smsc *fakeSMSC, receipts ...receipt) []pipeline.CardEvent {
 	t.Helper()
-	g := NewInProcessGateway(smpp.Config{}, smpp.PoolConfig{}, pipeline.NewBus(), fakeCoordination{}, nil, zaptest.NewLogger(t))
+	g := NewInProcessGateway(smpp.Config{}, smpp.PoolConfig{}, pipeline.NewBus(testBus), fakeCoordination{}, nil, zaptest.NewLogger(t))
 	g.SetStageMetrics(rec)
 	g.smppPool = smsc
 	msg := pipeline.SendSMSMessage{MsgID: "mt", CardID: "card", CampaignID: "camp"}
@@ -156,7 +156,7 @@ func TestSubmitFailureOutcome(t *testing.T) {
 
 // The serving MSC/VLR of vendor TLV 0x1402 goes out with the receipt's event.
 func TestReceiptServingNode(t *testing.T) {
-	g := NewInProcessGateway(smpp.Config{}, smpp.PoolConfig{}, pipeline.NewBus(), fakeCoordination{}, nil, zaptest.NewLogger(t))
+	g := NewInProcessGateway(smpp.Config{}, smpp.PoolConfig{}, pipeline.NewBus(testBus), fakeCoordination{}, nil, zaptest.NewLogger(t))
 	g.smppPool = &fakeSMSC{}
 	msg := pipeline.SendSMSMessage{MsgID: "mt", CardID: "card", CampaignID: "camp", Parts: []pipeline.SMSPart{{Sequence: 1, Total: 1}}}
 	if err := g.HandleSendSMS(context.Background(), msg); err != nil {
@@ -234,7 +234,7 @@ func TestReceiptCarriesMAPError(t *testing.T) {
 		{"none", nil, 0},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			g := NewInProcessGateway(smpp.Config{}, smpp.PoolConfig{}, pipeline.NewBus(), fakeCoordination{}, nil, zaptest.NewLogger(t))
+			g := NewInProcessGateway(smpp.Config{}, smpp.PoolConfig{}, pipeline.NewBus(testBus), fakeCoordination{}, nil, zaptest.NewLogger(t))
 			d := &smpp.Deliver{ESMClass: 0x04, TLVs: smpp.TLVSet{},
 				Payload: []byte("id:id1 sub:001 dlvrd:000 submit date:2612101200 done date:2612101200 stat:UNDELIV err:001 text:")}
 			if c.nec != nil {
@@ -247,3 +247,6 @@ func TestReceiptCarriesMAPError(t *testing.T) {
 		})
 	}
 }
+
+// testBus: small channels, enough for these tests.
+var testBus = pipeline.BusConfig{Events: 100, MessageLog: 100, MessageWriters: 1, CardStates: 100}

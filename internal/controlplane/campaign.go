@@ -13,15 +13,13 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
-	"ota-platform/internal/config"
 	"ota-platform/internal/db"
 	"ota-platform/internal/execstate"
 	"ota-platform/internal/pipeline"
 )
 
 const (
-	defaultCampaignShardSize = 1000
-	schedulerInterval        = 5 * time.Second
+	schedulerInterval = 5 * time.Second
 )
 
 // Persisted card statuses the control plane reactivates.
@@ -31,14 +29,6 @@ var (
 	abortableStatuses  = []string{"draft", "scheduled", "running", "paused"}
 )
 
-func campaignShardSize() int {
-	size := config.GetEnvInt("CAMPAIGN_SHARD_SIZE", defaultCampaignShardSize)
-	if size <= 0 {
-		return defaultCampaignShardSize
-	}
-	return size
-}
-
 // CampaignService runs the campaign lifecycle: start, pause, resume, abort,
 // retry and scheduled starts. Card-level work is done by the planner and
 // executor from the shards it writes; completion is set by the engine.
@@ -47,12 +37,14 @@ type CampaignService struct {
 	coord  CoordinationStore
 	query  QueryStore
 	wsHub  *WSHub
+	// shardSize: cards per planner shard (CAMPAIGN_SHARD_SIZE).
+	shardSize int
 	logger *zap.Logger
 }
 
 // NewCampaignService creates a new CampaignService.
-func NewCampaignService(database *gorm.DB, coord CoordinationStore, queryStore QueryStore, wsHub *WSHub, logger *zap.Logger) *CampaignService {
-	return &CampaignService{db: database, coord: coord, query: queryStore, wsHub: wsHub, logger: logger}
+func NewCampaignService(database *gorm.DB, coord CoordinationStore, queryStore QueryStore, wsHub *WSHub, shardSize int, logger *zap.Logger) *CampaignService {
+	return &CampaignService{db: database, coord: coord, query: queryStore, wsHub: wsHub, shardSize: shardSize, logger: logger}
 }
 
 // lockCampaign loads the campaign row FOR UPDATE.
@@ -118,7 +110,7 @@ func activation(campaignID uuid.UUID, cardID uuid.UUID, step, retryCount int, no
 }
 
 // createShards appends planner shards for events after the campaign's last shard.
-func createShards(ctx context.Context, tx *gorm.DB, campaignID uuid.UUID, events []pipeline.CardEvent) error {
+func (cs *CampaignService) createShards(ctx context.Context, tx *gorm.DB, campaignID uuid.UUID, events []pipeline.CardEvent) error {
 	if len(events) == 0 {
 		return nil
 	}
@@ -127,7 +119,7 @@ func createShards(ctx context.Context, tx *gorm.DB, campaignID uuid.UUID, events
 		Select("COALESCE(MAX(sequence), 0)").Scan(&last).Error; err != nil {
 		return fmt.Errorf("last shard sequence: %w", err)
 	}
-	size := campaignShardSize()
+	size := cs.shardSize
 	for i := 0; i < len(events); i += size {
 		chunk := events[i:min(i+size, len(events))]
 		items, err := json.Marshal(chunk)
@@ -175,7 +167,7 @@ func (cs *CampaignService) StartCampaign(ctx context.Context, id uuid.UUID) erro
 			return err
 		}
 		cs.cacheCommands(ctx, id, cmds)
-		return forEachTargetBatch(ctx, tx, id, campaignShardSize(), func(batch []uuid.UUID) error {
+		return forEachTargetBatch(ctx, tx, id, cs.shardSize, func(batch []uuid.UUID) error {
 			cards += len(batch)
 			if err := cs.query.InitializeCampaign(ctx, tx, id, batch, first, now); err != nil {
 				return err
@@ -184,7 +176,7 @@ func (cs *CampaignService) StartCampaign(ctx context.Context, id uuid.UUID) erro
 			for _, cardID := range batch {
 				events = append(events, activation(id, cardID, first, 0, now))
 			}
-			return createShards(ctx, tx, id, events)
+			return cs.createShards(ctx, tx, id, events)
 		})
 	})
 	if err == nil && cards == 0 {
@@ -265,7 +257,7 @@ func (cs *CampaignService) activateWaiting(ctx context.Context, tx *gorm.DB, id 
 		}
 		events = append(events, activation(id, st.CardID, step, st.RetryCount, now))
 	}
-	return createShards(ctx, tx, id, events)
+	return cs.createShards(ctx, tx, id, events)
 }
 
 // AbortCampaign ends a campaign that has not finished: its unfinished cards
@@ -339,7 +331,7 @@ func (cs *CampaignService) RetryFailed(ctx context.Context, id uuid.UUID) error 
 		for _, cardID := range reset {
 			events = append(events, activation(id, cardID, first, 0, now))
 		}
-		return createShards(ctx, tx, id, events)
+		return cs.createShards(ctx, tx, id, events)
 	})
 	if err != nil {
 		return err

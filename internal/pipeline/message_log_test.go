@@ -14,7 +14,7 @@ func TestLogProducerKeepsAMessageOnOneChannel(t *testing.T) {
 	for i := range shards {
 		shards[i] = make(chan MessageLogAction, 100)
 	}
-	p := NewLogProducer(shards)
+	p := NewLogProducer(shards, false)
 	ctx := context.Background()
 	for i := range 20 {
 		id := fmt.Sprintf("msg-%d", i)
