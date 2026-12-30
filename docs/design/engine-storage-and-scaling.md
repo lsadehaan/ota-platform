@@ -34,9 +34,14 @@ PoR), `timeout`, `failed`, and `received` for a message from a card.
   so they are in the same chunk. `event_at` says when the event happened.
 - Message ids are UUIDv7. The first 48 bits are `sent_at` in milliseconds, so an id alone names its chunk and
   `GET /messages/{id}` reads one chunk.
+  `sent_at` is always computed from the id, never taken from a clock a second time.
 - Unique key `(message_id, event, event_at, sent_at)`. An event gets its time when it happens, not when it is
-  written, so writing it again finds the row that is already there.
-- Reading combines the rows of a message: for each column the last value that was set.
+  written, so writing it again finds the row that is already there. An SMSC that repeats a receipt adds a second row
+  with the same content, which changes nothing.
+- Reading combines the rows of a message: for each column the last value that was set, in the order of `event_at`.
+- Every part of a long message has its own `accepted` row with the SMSC's id, and its own receipt row. After a restart
+  the outcome of the message is worked out from those. Today only the first part's id is stored, and after a restart
+  its receipt alone decides.
 - A receipt after a restart is matched by the SMSC's id among messages of the last 7 days (`MessageLife`). go-smsc
   tries an absent phone for a day, SMSCs rarely for more than two or three.
 
@@ -49,9 +54,8 @@ A hypertable on `updated_at`, only ever added to, replacing `card_execution_stat
   load, one card's state and the lists of a campaign.
 - **Same event, same time.** The key has to contain the time column, so a row written twice is only recognised if its
   time is the same. The time is set once, when the state changes, and travels with it.
-- **Two writers must not use one `transition_seq`.** With the time in the key the database would keep both rows. So only
-  one writer at a time may write a card of a campaign: the owner of its group, or a control-plane transaction (abort,
-  retry) that holds the rows of `campaign_totals` for it.
+- **Two writers must not use one `transition_seq`.** With the time in the key the database would keep both rows. So a
+  card of a campaign has one writer at a time, see "Changes by the API".
 - Every query names the campaign's start as lower bound for `updated_at`.
 
 ### Retention and compression
@@ -67,8 +71,9 @@ campaign are kept for ever.
 ### `campaign_totals`: progress
 
 One row per campaign and card group with the number of cards in each status. Reading progress adds up at most 256 rows.
-They change in the same statement as the card states. The difference is worked out by Postgres from the rows it really
-added, so a batch written twice counts once.
+They change in the same statement as the card states. Each new state comes with the status it replaces; the statement
+moves one card from the old to the new status for each row it really added, so a batch written twice counts once. That
+is right as long as the engine knows the stored status before each change, which is what "one writer" guarantees.
 
 When a campaign ends, the engine counts the states once and compares. A difference is an error: the campaign is not
 closed, the log and `/debug/stuck` say so.
@@ -105,14 +110,22 @@ taken.
 Every batch of card states is **one statement** that
 
 1. locks the rows of its groups in `engine_groups` for share, only where engine and epoch are still its own,
-2. locks the rows of its campaigns and groups in `campaign_totals`, only where the campaign has not been aborted,
+2. locks the rows of its campaigns and groups in `campaign_totals`, only where they are not `closed`,
 3. adds the states that pass both, and leaves out rows that are already there,
 4. adds the differences to the totals,
 5. returns what it did with each row.
 
 Taking a group updates its row, so it waits for batches under way and later ones no longer match. The row lock is
 needed: Postgres reads a locked row again after waiting. An advisory lock would not do, because the statement would
-still see the epoch from before it waited.
+still see the epoch from before it waited. The same rule decides where the abort is stored: Postgres only reads the
+**locked** row again, so `closed` is a column of `campaign_totals` and not a look at `campaigns.status`.
+
+Taking a group has a fixed order: raise the epoch and commit; then load, in a new statement; then start working. A load
+from before the commit could miss a send that was just being stored, and the card would get a second counter. Work left
+over from an earlier time as owner carries the old epoch and is thrown away.
+
+Changes of a card's keys (`keyrotation`) check the epoch in their own transactions too: a former owner must not activate
+a key set.
 
 An engine that froze and lost its groups can therefore not store a send. Since the SMS only leaves after the store,
 it cannot start one either. When a batch finds groups lost, the engine drops them from memory.
@@ -124,6 +137,21 @@ counter and cannot know whether the SMS left. It treats it like any SMS without 
 `ENGINE_RESPONSE_TIMEOUT_SEC`, then send **the same packet with the same counter** again if the card checks counters,
 else end the card as `unknown`. It never takes a new counter for that step. If the old engine wakes up and still
 sends its SMS, that is the same packet, which the card refuses the second time.
+
+### Changes by the API
+
+The API can change states from any engine, in the database, without asking the owner:
+
+| Action | What it writes | Why it does not collide with the owner |
+|---|---|---|
+| Start | first state of every card, totals | no engine knows the campaign before the commit |
+| Retry failed cards | `pending` for cards whose stored state is `failed` | the owner has already dropped them: it forgets a card when its final state is committed, and never writes it again |
+| Abort | sets `closed` on the campaign's totals, then `skipped` for every card that has not ended | after `closed` no batch of an owner passes, so a send that is not stored yet never leaves. The owner drops the campaign |
+| Pause, resume, throttle, send window | nothing on cards | |
+
+Owners find out by polling: `campaigns.work_rev` goes up with every start and retry, and an engine that has loaded a
+lower number loads the campaign again. A direct call between engines only makes it faster, so a lost call loses nothing.
+While it loads, no card is dropped from memory, and what is in memory wins over what was read.
 
 ### Memory
 
@@ -163,8 +191,8 @@ The engine refuses to start on a server with `fsync=off`. Cost: measured in step
 | Overdue answers | each owner, from memory |
 | API | any engine; reads from the database, changes in the database |
 | Live updates | each engine passes its events to engines that have listeners |
-| SCP81 session | the engine that gets the connection passes the requests to the owner of the card |
-| Key rotation | key changes run on the owner; its transactions already lock the card's keys |
+| SCP81 session | the engine that gets the connection passes the requests to the owner of the card. An engine does not give a group back while one of its cards has an open session. If the owner dies the session is lost, as in a restart today: the card times out and gets a new trigger |
+| Key rotation | key changes run on the owner and check the epoch |
 | Completion check, scheduler, retention, globe projector, simulator | one engine at a time, with a lock in the database |
 
 ## Decisions

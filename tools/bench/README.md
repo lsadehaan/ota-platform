@@ -1,0 +1,27 @@
+# Campaign benchmark
+
+Runs the engine, TimescaleDB and go-smsc's mock SMSC on one Linux host and measures campaigns: cards per second, time
+from SMS to final state, CPU of each process, the most expensive statements, and how long the console waits for the
+progress of a campaign. With an empty database or with a history of about 50 million rows.
+
+Needs Docker, Python 3 and root (it reads the containers' CPU time and copies data directories). It uses the ports
+2775, 5432 and 8080, so don't run it on a host where something else does. The history needs about 100 GB of disk.
+
+```sh
+tools/bench/build.sh bin                 # on any machine with Go; copy bin/ and tools/bench/ to the host
+sudo ./bench.py prepare --bin bin --snapshot empty
+sudo ./bench.py prepare --bin bin --snapshot full --history 62    # 12.4 million card runs, 49.6 million rows
+sudo ./bench.py run --bin bin --snapshot empty --label empty-fast
+sudo ./bench.py run --bin bin --snapshot full  --label full-slow --delay-ms 5000
+```
+
+| Option | |
+|---|---|
+| `--delay-ms` | time from submit to receipt. With 50 ms nearly every receipt comes before the message is written to the database; a real network takes 2 s and more |
+| `--pg synchronous_commit=off` | a Postgres setting; repeat for more |
+| `--env ENGINE_ACTIVATE_WORKERS=128` | an engine setting |
+| `--runs` | campaigns one after the other over the same cards. The first one is cold |
+
+Every run starts from a fresh copy of the snapshot. `migrate` brings a snapshot to the schema of a newer build.
+
+Results of the engine's storage work: [docs/design/engine-storage-and-scaling.md](../../docs/design/engine-storage-and-scaling.md).
