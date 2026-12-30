@@ -378,7 +378,7 @@ func TestCardQueuesBehindRunningCampaign(t *testing.T) {
 
 	msgA := h.state("campA", "card1").LastMsgID
 	h.handle(pipeline.CardEvent{Type: "card.dlr_received", CampaignID: "campA", CardID: "card1", MsgID: msgA, DLRStatus: "DELIVRD", HasPoR: true})
-	if st := h.state("campA", "card1"); st.Status != "awaiting_mo" {
+	if st := h.state("campA", "card1"); st.Status != "awaiting_por" {
 		t.Fatalf("A after DLR: %s", st.Status)
 	}
 	h.handle(pipeline.CardEvent{Type: "card.mo_received", CampaignID: "campA", CardID: "card1", MsgID: msgA,
@@ -511,7 +511,7 @@ func TestReceiptWithPoR(t *testing.T) {
 	for _, r := range h.states.rows {
 		seq = append(seq, fmt.Sprintf("%d:%s", r.TransitionSeq, r.Status))
 	}
-	if fmt.Sprint(seq) != "[1:awaiting_dlr 2:awaiting_mo 3:completed]" {
+	if fmt.Sprint(seq) != "[1:awaiting_dlr 2:awaiting_por 3:completed]" {
 		t.Fatalf("transitions %v", seq)
 	}
 	if por := h.states.rows[2].PoR; por == nil || por.Transport != "deliver_report" {

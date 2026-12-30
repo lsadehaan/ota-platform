@@ -698,7 +698,7 @@ func (w *CardWorker) handleReceipt(ctx context.Context, event *pipeline.CardEven
 		// still come, and it settles the question.
 		if cmd != nil && cmd.ExpectResponse {
 			next := *state
-			next.Status = "awaiting_mo"
+			next.Status = "awaiting_por"
 			note := ""
 			if unknown {
 				note = dlrErrorText(event) + "; waiting for the card's answer"
@@ -706,7 +706,7 @@ func (w *CardWorker) handleReceipt(ctx context.Context, event *pipeline.CardEven
 			if err := w.transition(ctx, event.CampaignID, event.CardID, state, next, note, time.Now(), nil); err != nil {
 				return err
 			}
-			w.broadcastCard(event.CampaignID, event.CardID, map[string]interface{}{"status": "awaiting_mo"})
+			w.broadcastCard(event.CampaignID, event.CardID, map[string]interface{}{"status": "awaiting_por"})
 			return nil
 		}
 		if cmd != nil && campaignCtx.params.CampaignType == "scp81" {
@@ -1059,7 +1059,7 @@ func (w *CardWorker) handleTimeout(ctx context.Context, event *pipeline.CardEven
 	switch state.Status {
 	case "awaiting_dlr":
 		w.stage.Count(ctx, stagemetrics.Failed)
-	case "awaiting_mo":
+	case "awaiting_por":
 		errText = fmt.Sprintf("no proof of receipt from the card within %d s", secs)
 		w.stage.Count(ctx, stagemetrics.NoPoR)
 	case "awaiting_session":
@@ -1400,7 +1400,7 @@ func counterBytes(v int64) []byte {
 }
 
 func isAwaiting(status string) bool {
-	return status == "awaiting_dlr" || status == "awaiting_mo" || isSessionState(status)
+	return status == "awaiting_dlr" || status == "awaiting_por" || isSessionState(status)
 }
 
 // isSessionState: SCP81 trigger delivered (awaiting_session) or admin

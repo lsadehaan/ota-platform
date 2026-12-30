@@ -69,7 +69,7 @@ func (f *leaseFixture) state(campaign, card, status string, age time.Duration) {
 	k := campaign + card
 	f.seq[k]++
 	var msg interface{}
-	if status == "awaiting_dlr" || status == "awaiting_mo" {
+	if status == "awaiting_dlr" || status == "awaiting_por" {
 		msg = uuid.NewString()
 	}
 	f.exec(`INSERT INTO card_execution_states (card_id, campaign_id, status, current_step, retry_count, last_msg_id, transition_seq, updated_at)
@@ -154,7 +154,7 @@ func TestLeaseStaleTakeover(t *testing.T) {
 	card := f.card()
 	a := f.campaign("running", time.Now().Add(-2*time.Minute))
 	b := f.campaign("running", time.Now().Add(-time.Minute))
-	f.state(a, card, "awaiting_mo", 0)
+	f.state(a, card, "awaiting_por", 0)
 	if ok, _, _ := s.Acquire(ctx, card, a); !ok {
 		t.Fatal("A acquire")
 	}
@@ -184,7 +184,7 @@ func TestOverdue(t *testing.T) {
 	c1, c2, c3 := f.card(), f.card(), f.card()
 	a := f.campaign("running", time.Now())
 	f.state(a, c1, "awaiting_dlr", 5*time.Minute) // overdue
-	f.state(a, c2, "awaiting_mo", 10*time.Second) // not yet
+	f.state(a, c2, "awaiting_por", 10*time.Second) // not yet
 	f.state(a, c3, "pending", 5*time.Minute)      // not waiting
 	rows, err := s.Overdue(ctx, time.Minute)
 	if err != nil {

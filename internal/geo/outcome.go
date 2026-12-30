@@ -93,9 +93,9 @@ func (c Counts) IsZero() bool { return c == Counts{} }
 // executor), which a test pins.
 func Classify(status, lastError string, por []byte) Outcome {
 	switch status {
-	case "pending", "activating", "queued":
+	case "pending", "queued":
 		return NotStarted
-	case "in_progress", "awaiting_dlr", "awaiting_mo", "awaiting_por", "awaiting_session", "in_session":
+	case "awaiting_dlr", "awaiting_por", "awaiting_session", "in_session":
 		return Waiting
 	case "completed":
 		return Done

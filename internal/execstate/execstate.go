@@ -11,7 +11,7 @@ var ErrCacheMiss = errors.New("cache miss")
 type CardState struct {
 	CampaignID    string `json:"campaign_id"`
 	CurrentStep   int    `json:"current_step"`
-	Status        string `json:"status"` // pending, sending, awaiting_dlr, awaiting_mo, completed, failed, unknown
+	Status        string `json:"status"` // pending, queued, awaiting_dlr, awaiting_por, completed, failed, unknown
 	RetryCount    int    `json:"retry_count"`
 	LastMsgID     string `json:"last_msg_id"`
 	LastEventID   string `json:"last_event_id"`

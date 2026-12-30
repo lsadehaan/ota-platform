@@ -105,9 +105,9 @@ func (s *QueryStore) ListCampaignCards(ctx context.Context, filter store.Campaig
 	}
 	where := "l.campaign_id = ?"
 	args := []any{filter.CampaignID}
-	if len(filter.Statuses) > 0 {
-		where += " AND l.status IN ?"
-		args = append(args, filter.Statuses)
+	if filter.Status != "" {
+		where += " AND l.status = ?"
+		args = append(args, filter.Status)
 	}
 
 	var total int64

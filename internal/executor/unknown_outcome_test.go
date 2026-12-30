@@ -37,7 +37,7 @@ func TestUnknownWaitsForTheAnswer(t *testing.T) {
 	h := newHarness(t, 3, "camp")
 	h.activate("camp", "card1", 0)
 	h.receipt("UNKNOWN")
-	h.expect("awaiting_mo", "waiting for the card's answer")
+	h.expect("awaiting_por", "waiting for the card's answer")
 	if acts := h.activations(); len(acts) != 0 {
 		t.Fatalf("resent: %+v", acts)
 	}
