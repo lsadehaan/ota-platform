@@ -3,11 +3,11 @@
 How the engine uses its database, so that a campaign runs faster, stays fast on a full database, and several engines
 can share the work. Results per step are at the end.
 
-Status: plan. Each step is its own pull request and is measured before the next one starts.
+Status: steps a to d are done, e is a plan. Each step is its own pull request and is measured before the next one starts.
 
-## What is wrong today
+## What was wrong
 
-Per card the engine makes five to seven round trips to Postgres, most of them for one small row:
+Before this work the engine made five to seven round trips to Postgres per card, most of them for one small row:
 
 | Work | Where | Cost (200,000 cards, 4 x86 cores, December 2026) |
 |---|---|---|
@@ -18,7 +18,7 @@ Per card the engine makes five to seven round trips to Postgres, most of them fo
 | Message log | `UPDATE message_history WHERE id = ?` per receipt, without the time: looks in every chunk | grows with the age of the database |
 | Receipt after a restart | `WHERE smpp_message_id = ?`, without the time | the same |
 
-Nothing stops a second engine on the same database. Both would send to the same cards.
+Nothing stopped a second engine on the same database. Both would have sent to the same cards.
 
 What must stay: the state a card is sent in, with its counter, is committed **before** the SMS leaves
 (`recordSend`). Otherwise a crash could make a card run a command twice.
@@ -99,40 +99,49 @@ It is fixed for the life of a database. The group is stored on the rows, so that
 databases.
 
 `card_groups` in this schema already means groups that users make. The new tables are called `engine_groups` (group,
-engine, epoch) and `engines` (engine, address, expiry).
+engine) and `engines` (engine, name, expiry).
 
 ## One writer for a card
 
 ### Ownership
 
-An engine registers in `engines` and extends its claim every 3 s for 15 s, by the clock of the database. The groups name
-their engine and an **epoch**, which goes up each time a group changes hands. A group whose engine has expired can be
-taken.
+An engine registers in `engines` with a **new id at every start** and extends its claim every 3 s for 15 s, by the clock
+of the database. The groups name their engine. An engine whose claim has expired can be removed by another one: its row
+is deleted, and its groups are free.
+
+With one engine (step d) it takes all groups when it starts. If another engine has a live claim it waits and says so in
+its log. After a normal stop the claim is given back; after a `kill -9` the next start waits up to 15 s.
 
 ### Fencing
 
-Every batch of card states is **one statement** that
+The id of a start is the epoch: it is never used again, and it is worth something as long as its row exists. Every
+batch of card states is **one statement** that
 
-1. locks the rows of its groups in `engine_groups` for share, only where engine and epoch are still its own,
-2. locks the rows of its campaigns and groups in `campaign_totals`, only where they are not `closed`,
+1. locks the engine's own row in `engines` (`FOR KEY SHARE`); if it is gone, nothing is stored,
+2. locks the rows of its campaigns and groups in `campaign_totals`, and passes only those that are not `closed`,
 3. adds the states that pass both, and leaves out rows that are already there,
 4. adds the differences to the totals,
-5. returns what it did with each row.
+5. returns what it did.
 
-Taking a group updates its row, so it waits for batches under way and later ones no longer match. The row lock is
-needed: Postgres reads a locked row again after waiting. An advisory lock would not do, because the statement would
-still see the epoch from before it waited. The same rule decides where the abort is stored: Postgres only reads the
-**locked** row again, so `closed` is a column of `campaign_totals` and not a look at `campaigns.status`.
+Removing an engine deletes that row, so it waits for batches under way, and later ones find no row. Extending the claim
+only changes `expires_at`, which does not wait for `FOR KEY SHARE`. The row lock is needed: Postgres reads a locked row
+again after waiting. An advisory lock would not do, because the statement would still see the row from before it waited.
+The same rule decides where the abort is stored: Postgres only reads the **locked** row again, so `closed` is a column
+of `campaign_totals` and not a look at `campaigns.status`.
 
-Taking a group has a fixed order: raise the epoch and commit; then load, in a new statement; then start working. A load
-from before the commit could miss a send that was just being stored, and the card would get a second counter. Work left
-over from an earlier time as owner carries the old epoch and is thrown away.
+The first plan had an epoch on each group and locked the groups of the batch. A batch has cards of nearly all 256
+groups, so that was up to 256 row locks per batch for the same protection. Handing over single groups between living
+engines (step e) does not need it: the engine that gives a group away has stopped its work and stored everything before
+it does.
 
-Changes of a card's keys (`keyrotation`) check the epoch in their own transactions too: a former owner must not activate
+Taking over has a fixed order: remove the old engine and commit; then load, in a new statement; then start working. A
+load from before the commit could miss a send that was just being stored, and the card would get a second counter.
+
+Changes of a card's keys (`keyrotation`) lock the same row in their own transactions: a former owner must not activate
 a key set.
 
-An engine that froze and lost its groups can therefore not store a send. Since the SMS only leaves after the store,
-it cannot start one either. When a batch finds groups lost, the engine drops them from memory.
+An engine that froze and lost its claim can therefore not store a send. Since the SMS only leaves after the store,
+it cannot start one either. An engine that finds its claim gone stops.
 
 ### Between commit and send
 
@@ -161,13 +170,13 @@ While it loads, no card is dropped from memory, and what is in memory wins over 
 
 The owner of a group keeps, per running or paused campaign:
 
-- the cards still to send, as a sorted list of ids (16 bytes per card),
+- the cards that had not ended when it was loaded, as a sorted list of ids (17 bytes per card),
 - the state of each card that has been touched and has not ended.
 
 That answers without the database: is the card in another campaign, which one started first, who waits for it, what
 counter was sent, which answers are overdue. `card_leases`, `campaign_shards`, the lease queries, the sweeper's queries
-and the restart recovery go away. Taking a group and restarting are the same thing: load the latest states of the
-group's unfinished campaigns.
+and the restart recovery go away. Taking the cards and restarting are the same thing: load the latest states of the
+unfinished campaigns.
 
 A card leaves memory once its final state is **committed**, not before.
 
@@ -180,7 +189,7 @@ up to 0.6 s before it is on disk. The writers of card states use their own conne
 - counters are taken before the send is stored, so their WAL is on disk with it,
 - losing the last message events costs a match of a late receipt, and the card then ends `unknown`.
 
-The engine refuses to start on a server with `fsync=off`. Cost: measured in step (d).
+The engine refuses to start on a server with `fsync=off`. The cost is in the results.
 
 ## Several engines (step e)
 
@@ -196,7 +205,7 @@ The engine refuses to start on a server with `fsync=off`. Cost: measured in step
 | API | any engine; reads from the database, changes in the database |
 | Live updates | each engine passes its events to engines that have listeners |
 | SCP81 session | the engine that gets the connection passes the requests to the owner of the card. An engine does not give a group back while one of its cards has an open session. If the owner dies the session is lost, as in a restart today: the card times out and gets a new trigger |
-| Key rotation | key changes run on the owner and check the epoch |
+| Key rotation | key changes run on the owner and lock its row in `engines` |
 | Completion check, scheduler, retention, globe projector, simulator | one engine at a time, with a lock in the database |
 
 ## Decisions
@@ -207,7 +216,8 @@ The engine refuses to start on a server with `fsync=off`. Cost: measured in step
 | D2 | `sent_at` partitions message events | all rows of a message in one chunk | event time: a message spread over chunks |
 | D3 | UUIDv7 for message ids; the migration gives old messages new ids | an id is enough to find the chunk | the time as a second parameter in the API |
 | D4 | the engine drops old chunks, not TimescaleDB's policy | never drops an unfinished campaign | policy |
-| D5 | no `campaign_shards` | the groups are the shards | shards per group: 256 rows for each small campaign |
+| D5 | the fence is the engine's row, its id is new at every start | one row lock per batch | an epoch per group: up to 256 locks per batch |
+| D6 | no `campaign_shards` | the groups are the shards | shards per group: 256 rows for each small campaign |
 
 Open, for the owner:
 
@@ -223,7 +233,7 @@ Open, for the owner:
 | a | Benchmark: empty database and 50 million old rows | baseline |
 | b | `message_events`, `card_states`, retention, compression | same |
 | c | `campaign_totals` | same |
-| d | Card groups, epochs, state in memory; one engine | same |
+| d | Card groups, the engine's claim, state in memory; one engine | same |
 | e | Several engines | 1, 2 and 4 engines, and the failure tests |
 
 ## Results

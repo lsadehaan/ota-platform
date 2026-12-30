@@ -57,11 +57,11 @@ const cardViewSelect = `
 		SELECT cp.id FROM campaigns cp
 		JOIN campaign_targets t ON t.campaign_id = cp.id AND t.card_id = c.id
 		CROSS JOIN LATERAL (
-			SELECT s.status, s.counter FROM card_states s
+			SELECT s.status, s.counter, s.current_step, s.retry_count FROM card_states s
 			WHERE s.campaign_id = cp.id AND s.card_group = card_group(c.id) AND s.card_id = c.id AND s.updated_at >= ?
 			ORDER BY s.transition_seq DESC, s.updated_at DESC LIMIT 1) st
 		WHERE cp.status IN ('running', 'paused')
-		  AND (st.status IN ('awaiting_dlr', 'awaiting_por', 'awaiting_session', 'in_session') OR st.status = 'pending' AND st.counter <> 0)
+		  AND (st.status IN ('awaiting_dlr', 'awaiting_por', 'awaiting_session', 'in_session') OR st.status = 'pending' AND (st.current_step > 1 OR st.retry_count > 0 OR st.counter <> 0))
 		ORDER BY cp.started_at LIMIT 1
 	) busy ON true`
 

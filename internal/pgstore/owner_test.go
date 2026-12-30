@@ -254,6 +254,46 @@ func TestPausedAndAbortedCampaignsGiveWay(t *testing.T) {
 	}
 }
 
+// After a restart a card stays with the campaign that was between two commands
+// to it, also when an earlier one that had given way runs again.
+func TestRestartKeepsTheBusyCampaign(t *testing.T) {
+	f := newCardFixture(t)
+	card := f.card()
+	a := f.campaign("running", time.Now().Add(-10*time.Minute))
+	b := f.campaign("running", time.Now().Add(-9*time.Minute))
+	f.state(a, card, "pending", 5*time.Minute)
+	f.state(b, card, "pending", time.Minute)
+	f.exec(`UPDATE card_states SET current_step = 2 WHERE card_id = ?`, card)
+	o := startOwner(t, f.db)
+	if ok, holder := f.acquire(o, card, a); ok || holder != b {
+		t.Fatalf("A came between two commands of B: %v %s", ok, holder)
+	}
+	if ok, _ := f.acquire(o, card, b); !ok {
+		t.Fatal("B could not go on")
+	}
+}
+
+// Campaigns wait for the loading of one that started before them.
+func TestLaterCampaignWaitsForLoad(t *testing.T) {
+	f := newCardFixture(t)
+	card := f.card()
+	a := f.campaign("running", time.Now().Add(-2*time.Minute))
+	b := f.campaign("running", time.Now().Add(-time.Minute))
+	f.state(a, card, "pending", 0)
+	f.state(b, card, "pending", 0)
+	o := startOwner(t, f.db)
+	c := o.campaign(a)
+	loaded := c.cards
+	c.cards = nil
+	if run := o.Runnable(); len(run) != 0 {
+		t.Fatalf("runnable while A loads: %+v", run)
+	}
+	c.cards = loaded
+	if run := o.Runnable(); len(run) != 2 {
+		t.Fatalf("runnable: %+v", run)
+	}
+}
+
 func TestOverdue(t *testing.T) {
 	f := newCardFixture(t)
 	c1, c2, c3 := f.card(), f.card(), f.card()

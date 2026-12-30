@@ -29,6 +29,8 @@ const (
 	campaignsEvery = 500 * time.Millisecond
 	// engineLock is the advisory lock for changes of who owns the groups.
 	engineLock = 74_212
+	// firstStep is the sequence of every campaign's first command.
+	firstStep = 1
 )
 
 // ErrNotOwner: this engine's claim is gone, another one owns its cards.
@@ -81,10 +83,9 @@ type ownedCampaign struct {
 	workRev    int64
 
 	// The cards that had not ended when the campaign was loaded, by id. A card
-	// that nothing has happened to is only here: pending at step first.
+	// that nothing has happened to is only here: pending at the first step.
 	cards []uuid.UUID
 	marks []cardMark
-	first int
 	next  int // cards before it were given to the planner
 
 	touched map[uuid.UUID]*ownedCard
@@ -347,19 +348,13 @@ func (o *Owner) load(ctx context.Context, c *ownedCampaign, rev int64) error {
 	firstLoad := c.cards == nil
 	if firstLoad {
 		c.cards = make([]uuid.UUID, 0, len(rows))
-		for i := range rows {
-			if rows[i].untouched() {
-				c.first = rows[i].state.CurrentStep
-				break
-			}
-		}
 	}
 	added := 0
 	for i := range rows {
 		r := &rows[i]
 		if firstLoad {
 			c.cards = append(c.cards, r.id)
-			if r.untouched() && r.state.CurrentStep == c.first {
+			if r.untouched() {
 				c.marks = append(c.marks, cardWaits)
 				added++
 				continue
@@ -372,7 +367,7 @@ func (o *Owner) load(ctx context.Context, c *ownedCampaign, rev int64) error {
 			c.marks[n] = cardTouched
 		}
 		st := r.state
-		c.touched[r.id] = &ownedCard{state: &st, at: r.at, holds: st.Status == "pending" && st.TransitionSeq > 0 && st.Counter != 0}
+		c.touched[r.id] = &ownedCard{state: &st, at: r.at, holds: r.busy()}
 		if st.Status == "pending" || st.Status == "queued" {
 			c.todo = append(c.todo, r.id)
 		}
@@ -384,7 +379,14 @@ func (o *Owner) load(ctx context.Context, c *ownedCampaign, rev int64) error {
 }
 
 func (r *loadedCard) untouched() bool {
-	return r.state.Status == "pending" && r.state.TransitionSeq == 0 && r.state.RetryCount == 0 && r.state.Counter == 0
+	return r.state.Status == "pending" && r.state.TransitionSeq == 0
+}
+
+// busy: the campaign had sent to the card and not finished with it, so it had
+// the card. See blockedBy for two campaigns that say so.
+func (r *loadedCard) busy() bool {
+	st := &r.state
+	return waitsForAnswer(st.Status) || st.Status == "pending" && (st.CurrentStep > firstStep || st.RetryCount > 0 || st.Counter != 0)
 }
 
 func (o *Owner) readOpenCards(ctx context.Context, c *ownedCampaign) ([]loadedCard, error) {
@@ -432,7 +434,7 @@ func (c *ownedCampaign) look(card uuid.UUID) *ownedCard {
 		return &known
 	}
 	if n, ok := c.find(card); ok && c.marks[n] == cardWaits {
-		return &ownedCard{state: &execstate.CardState{CampaignID: c.key, CurrentStep: c.first, Status: "pending"}, at: c.startedAt}
+		return &ownedCard{state: &execstate.CardState{CampaignID: c.key, CurrentStep: firstStep, Status: "pending"}, at: c.startedAt}
 	}
 	return nil
 }
@@ -627,8 +629,10 @@ func (o *Owner) Acquire(_ context.Context, cardID, campaignID string) (bool, str
 // it, else the first that started before me and still has to send to it.
 func (o *Owner) blockedBy(card uuid.UUID, me *ownedCampaign) string {
 	me.mu.Lock()
-	mine := me.touched[card]
-	mineAlready := mine != nil && mine.holds
+	mine := ownedCard{}
+	if t := me.touched[card]; t != nil {
+		mine = *t
+	}
 	me.mu.Unlock()
 	earlier, blocker := true, ""
 	for _, c := range o.campaigns() {
@@ -643,8 +647,14 @@ func (o *Owner) blockedBy(card uuid.UUID, me *ownedCampaign) string {
 		case t == nil:
 		case waitsForAnswer(t.state.Status):
 			return c.key
-		case mineAlready || !running || t.state.Status != "pending" && t.state.Status != "queued":
-		case t.holds && t.state.Status == "pending", earlier && blocker == "":
+		case !running || t.state.Status != "pending" && t.state.Status != "queued":
+		case t.holds && t.state.Status == "pending":
+			// Only after a restart both can have it: one gave way when it was
+			// paused, which is not stored. The other one was busy later.
+			if !mine.holds || t.at.After(mine.at) {
+				return c.key
+			}
+		case earlier && !mine.holds && blocker == "":
 			blocker = c.key
 		}
 	}
@@ -753,11 +763,17 @@ func (o *Owner) ActiveCampaign(_ context.Context, cardID string) (string, error)
 
 // ---- the planner's side ----
 
-// Runnable lists the running campaigns that have cards for the planner.
+// Runnable lists the running campaigns that have cards for the planner. While
+// one is being loaded those that started after it wait: they could have the
+// same cards.
 func (o *Owner) Runnable() []pipeline.RunnableCampaign {
 	var out []pipeline.RunnableCampaign
 	for _, c := range o.campaigns() {
 		c.mu.Lock()
+		if c.cards == nil {
+			c.mu.Unlock()
+			break
+		}
 		if c.status == "running" && (c.next < len(c.cards) || len(c.todo) > 0) {
 			out = append(out, pipeline.RunnableCampaign{ID: c.key, Throttle: c.throttle, SendWindow: c.sendWindow})
 		}
@@ -793,7 +809,7 @@ func (o *Owner) TakeCards(campaignID string, n int) []pipeline.CardEvent {
 	}
 	for ; len(out) < n && c.next < len(c.cards); c.next++ {
 		if c.marks[c.next] == cardWaits {
-			add(c.cards[c.next], c.first, 0)
+			add(c.cards[c.next], firstStep, 0)
 		}
 	}
 	return out
