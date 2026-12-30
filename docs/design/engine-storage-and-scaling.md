@@ -1,0 +1,199 @@
+# Engine storage and scaling
+
+How the engine uses its database, so that a campaign runs faster, stays fast on a full database, and several engines
+can share the work. Results per step are at the end.
+
+Status: plan. Each step is its own pull request and is measured before the next one starts.
+
+## What is wrong today
+
+Per card the engine makes five to seven round trips to Postgres, most of them for one small row:
+
+| Work | Where | Cost (200,000 cards, 4 x86 cores, December 2026) |
+|---|---|---|
+| Take and release the card's lease, find the next campaign waiting for it | `pgstore/leases.go`, about five statements per card | about half of the time of the top statements |
+| Progress | view `campaign_stats` counts the latest state of every card of the campaign | 0.6 to 0.7 s per call, about 30 % |
+| Card states | `COPY` in batches, two indexes that are nearly the same | about 20 % |
+| First look at a card | `GetCardState` reads its latest state | one query per card |
+| Message log | `UPDATE message_history WHERE id = ?` per receipt, without the time: looks in every chunk | grows with the age of the database |
+| Receipt after a restart | `WHERE smpp_message_id = ?`, without the time | the same |
+
+Nothing stops a second engine on the same database. Both would send to the same cards.
+
+What must stay: the state a card is sent in, with its counter, is committed **before** the SMS leaves
+(`recordSend`). Otherwise a crash could make a card run a command twice.
+
+## Tables
+
+### `message_events`: what happened to a message
+
+A hypertable. One row per event, only ever added: `sent`, `accepted` (by the SMSC), `receipt`, `answered` (the card's
+PoR), `timeout`, `failed`, and `received` for a message from a card.
+
+- The time column is `sent_at`, the moment the **message** was made. All events of a message carry the same `sent_at`,
+  so they are in the same chunk. `event_at` says when the event happened.
+- Message ids are UUIDv7. The first 48 bits are `sent_at` in milliseconds, so an id alone names its chunk and
+  `GET /messages/{id}` reads one chunk.
+- Unique key `(message_id, event, event_at, sent_at)`. An event gets its time when it happens, not when it is
+  written, so writing it again finds the row that is already there.
+- Reading combines the rows of a message: for each column the last value that was set.
+- A receipt after a restart is matched by the SMSC's id among messages of the last 7 days (`MessageLife`). go-smsc
+  tries an absent phone for a day, SMSCs rarely for more than two or three.
+
+### `card_states`: every step of a card in a campaign
+
+A hypertable on `updated_at`, only ever added to, replacing `card_execution_states`.
+
+- `card_group`: the group of the card (below), on every row.
+- One index, the unique key `(campaign_id, card_group, card_id, transition_seq, updated_at)`. It serves the group
+  load, one card's state and the lists of a campaign.
+- **Same event, same time.** The key has to contain the time column, so a row written twice is only recognised if its
+  time is the same. The time is set once, when the state changes, and travels with it.
+- **Two writers must not use one `transition_seq`.** With the time in the key the database would keep both rows. So only
+  one writer at a time may write a card of a campaign: the owner of its group, or a control-plane transaction (abort,
+  retry) that holds the rows of `campaign_totals` for it.
+- Every query names the campaign's start as lower bound for `updated_at`.
+
+### Retention and compression
+
+Chunks older than the retention setting are dropped, chunks older than 8 days are compressed (one day more than
+`MessageLife`, so late events never go to a compressed chunk).
+
+TimescaleDB's own retention policy only looks at the age. It would also drop the states of a campaign that has been
+running for longer than that, and the engine would lose those cards. So the engine drops chunks itself, once an hour:
+older than the setting **and** older than the start of the oldest campaign that has not ended. The totals of a
+campaign are kept for ever.
+
+### `campaign_totals`: progress
+
+One row per campaign and card group with the number of cards in each status. Reading progress adds up at most 256 rows.
+They change in the same statement as the card states. The difference is worked out by Postgres from the rows it really
+added, so a batch written twice counts once.
+
+When a campaign ends, the engine counts the states once and compares. A difference is an error: the campaign is not
+closed, the log and `/debug/stuck` say so.
+
+### Card groups
+
+`card_group = byte 0 XOR byte 15` of the card id, 0 to 255, the same in Go and SQL. Card ids are random (UUIDv4), so
+any byte would do; the XOR also spreads ids that count up (tests) or start with a time.
+
+Why 256:
+
+- With E engines each has 256/E groups; the difference between two engines is at most one group: 0.4 % of the cards.
+  Up to about 16 engines the busiest one has at most 6 % more than the average.
+- One row in `campaign_totals` per group: 256 per campaign, small enough to add up for every request.
+- Moving one group is a small unit of work: 1/256 of the cards to load.
+- Fewer groups (64) would be uneven from 8 engines on, more (4,096) would make totals and claims expensive for nothing.
+
+It is fixed for the life of a database. The group is stored on the rows, so that groups can later live in different
+databases.
+
+`card_groups` in this schema already means groups that users make. The new tables are called `engine_groups` (group,
+engine, epoch) and `engines` (engine, address, expiry).
+
+## One writer for a card
+
+### Ownership
+
+An engine registers in `engines` and extends its claim every 3 s for 15 s, by the clock of the database. The groups name
+their engine and an **epoch**, which goes up each time a group changes hands. A group whose engine has expired can be
+taken.
+
+### Fencing
+
+Every batch of card states is **one statement** that
+
+1. locks the rows of its groups in `engine_groups` for share, only where engine and epoch are still its own,
+2. locks the rows of its campaigns and groups in `campaign_totals`, only where the campaign has not been aborted,
+3. adds the states that pass both, and leaves out rows that are already there,
+4. adds the differences to the totals,
+5. returns what it did with each row.
+
+Taking a group updates its row, so it waits for batches under way and later ones no longer match. The row lock is
+needed: Postgres reads a locked row again after waiting. An advisory lock would not do, because the statement would
+still see the epoch from before it waited.
+
+An engine that froze and lost its groups can therefore not store a send. Since the SMS only leaves after the store,
+it cannot start one either. When a batch finds groups lost, the engine drops them from memory.
+
+### Between commit and send
+
+The engine can stop after the commit and before the SMS leaves. The new owner finds the card in `awaiting_dlr` with its
+counter and cannot know whether the SMS left. It treats it like any SMS without a receipt: wait for
+`ENGINE_RESPONSE_TIMEOUT_SEC`, then send **the same packet with the same counter** again if the card checks counters,
+else end the card as `unknown`. It never takes a new counter for that step. If the old engine wakes up and still
+sends its SMS, that is the same packet, which the card refuses the second time.
+
+### Memory
+
+The owner of a group keeps, per running or paused campaign:
+
+- the cards still to send, as a sorted list of ids (16 bytes per card),
+- the state of each card that has been touched and has not ended.
+
+That answers without the database: is the card in another campaign, which one started first, who waits for it, what
+counter was sent, which answers are overdue. `card_leases`, `campaign_shards`, the lease queries, the sweeper's queries
+and the restart recovery go away. Taking a group and restarting are the same thing: load the latest states of the
+group's unfinished campaigns.
+
+A card leaves memory once its final state is **committed**, not before.
+
+### Durability
+
+A send has to survive a crash of Postgres and of the server. `synchronous_commit=off` breaks that: a commit is reported
+up to 0.6 s before it is on disk. The writers of card states use their own connections with
+`synchronous_commit=on`, whatever the server's default is. Everything else may keep the server's setting:
+
+- counters are taken before the send is stored, so their WAL is on disk with it,
+- losing the last message events costs a match of a late receipt, and the card then ends `unknown`.
+
+The engine refuses to start on a server with `fsync=off`. Cost: measured in step (d).
+
+## Several engines (step e)
+
+| Part | How |
+|---|---|
+| Groups | each engine takes free groups up to its share; an engine with more than its share gives groups back after it has written everything for them |
+| Receipts and answers at the wrong engine | passed to the owner over HTTP, signed with a key from `OTA_CLUSTER_KEY`; answered to the SMSC after the owner has them |
+| Campaign throttle, rate cap | slots are reserved in the database in blocks of up to a quarter of a second, so the sum is exact and one engine can use what another leaves |
+| Pause | campaign status, read by each engine every 0.5 s, and a direct call to the others |
+| Abort | in the database: after its commit no engine can store a send of the campaign |
+| Planner | goes over the engine's own groups; no shards |
+| Overdue answers | each owner, from memory |
+| API | any engine; reads from the database, changes in the database |
+| Live updates | each engine passes its events to engines that have listeners |
+| SCP81 session | the engine that gets the connection passes the requests to the owner of the card |
+| Key rotation | key changes run on the owner; its transactions already lock the card's keys |
+| Completion check, scheduler, retention, globe projector, simulator | one engine at a time, with a lock in the database |
+
+## Decisions
+
+| | Decision | Why | Alternative |
+|---|---|---|---|
+| D1 | one statement per batch (`INSERT … SELECT FROM unnest`) instead of `COPY` | fence, states and totals in one round trip; the totals follow from what was really added | `COPY` in a transaction with four more round trips |
+| D2 | `sent_at` partitions message events | all rows of a message in one chunk | event time: a message spread over chunks |
+| D3 | UUIDv7 for message ids; the migration gives old messages new ids | an id is enough to find the chunk | the time as a second parameter in the API |
+| D4 | the engine drops old chunks, not TimescaleDB's policy | never drops an unfinished campaign | policy |
+| D5 | no `campaign_shards` | the groups are the shards | shards per group: 256 rows for each small campaign |
+
+Open, for the owner:
+
+- **Retention of card states.** After it, a campaign still shows its totals but no longer its cards. Proposal: a second
+  setting next to the one for messages, 0 (keep) by default.
+- **Upgrade.** The migration converts the data of a lab in one go with the engine stopped. There is no way back to an
+  engine from before it other than a backup.
+
+## Steps
+
+| | Step | Measured |
+|---|---|---|
+| a | Benchmark: empty database and 50 million old rows | baseline |
+| b | `message_events`, `card_states`, retention, compression | same |
+| c | `campaign_totals` | same |
+| d | Card groups, epochs, state in memory; one engine | same |
+| e | Several engines | 1, 2 and 4 engines, and the failure tests |
+
+## Results
+
+Filled in by each step.
