@@ -3,6 +3,7 @@ package planner
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"sync"
 	"testing"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 	"gorm.io/gorm"
 
 	"ota-platform/internal/pipeline"
@@ -208,4 +210,34 @@ type blockingPublisher struct{}
 func (blockingPublisher) Publish(ctx context.Context, _ interface{}) error {
 	<-ctx.Done()
 	return ctx.Err()
+}
+
+type failingPreloader struct{}
+
+func (failingPreloader) PreloadShard(context.Context, string, []string) error {
+	return errors.New("one unreadable key")
+}
+
+// A failed preload is an error in the log, and the shard's cards still go out.
+func TestFailedPreloadIsReportedAndPublished(t *testing.T) {
+	database := testdb.DB(t)
+	camp := campaign(t, database, "running", nil, 1, 3)
+	core, logs := observer.New(zap.ErrorLevel)
+	pub := &recordingPublisher{}
+	svc := NewService(database, pub, failingPreloader{}, pipeline.NewThrottle(), 20*time.Millisecond, zap.New(core))
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		svc.Run(ctx)
+		close(done)
+	}()
+	published := waitFor(t, 5*time.Second, func() bool { return pub.count(camp) == 3 })
+	cancel()
+	<-done
+	if !published {
+		t.Fatalf("published %d of 3 cards", pub.count(camp))
+	}
+	if logs.FilterMessageSnippet("shard preload failed").Len() != 1 {
+		t.Fatalf("errors logged: %v", logs.All())
+	}
 }

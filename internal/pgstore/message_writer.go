@@ -10,8 +10,6 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/stdlib"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/metric"
 	"go.uber.org/zap"
@@ -38,12 +36,19 @@ func RunMessageWriter(ctx context.Context, ch <-chan pipeline.MessageLogAction, 
 		metric.WithDescription("Duration of message writer flush in ms"))
 	batchSizeHist, _ := meter.Float64Histogram("ota.msg_writer.batch_size",
 		metric.WithDescription("Number of rows per flush"))
+	writeFailures, _ := meter.Int64Counter("ota.msg_writer.write_failures",
+		metric.WithDescription("Failed message_history batch writes"))
+	rowsLost, _ := meter.Int64Counter("ota.msg_writer.rows_lost",
+		metric.WithDescription("Messages given up after repeated write failures"))
 
 	// Separate creates and updates for efficient batching.
 	creates := make(map[string]*msgWriterRow, cfg.MaxBatch)
 	updates := make(map[string]map[string]interface{}, cfg.MaxBatch)
 	const maxUpdateAttempts = 5
 	updateAttempts := make(map[string]int)
+	// Creates that could not be stored are kept for a few flushes as well.
+	const maxCreateAttempts = 5
+	createAttempts := 0
 	// Actions waiting for their commit (Done set), answered after the flush.
 	type waiter struct {
 		id   string
@@ -62,8 +67,13 @@ func RunMessageWriter(ctx context.Context, ch <-chan pipeline.MessageLogAction, 
 			n := len(creates)
 			start := time.Now()
 			if createErr = flushMessageCreates(ctx, database, creates, logger); createErr != nil {
-				logger.Error("message create batch failed", zap.Error(createErr), zap.Int("batch_size", n))
+				createAttempts++
+				logger.Error("message create batch failed", zap.Error(createErr), zap.Int("batch_size", n), zap.Int("attempt", createAttempts))
+				if writeFailures != nil {
+					writeFailures.Add(context.Background(), 1)
+				}
 			} else {
+				createAttempts = 0
 				elapsed := float64(time.Since(start).Microseconds()) / 1000.0
 				if flushDuration != nil {
 					flushDuration.Record(ctx, elapsed)
@@ -75,11 +85,25 @@ func RunMessageWriter(ctx context.Context, ch <-chan pipeline.MessageLogAction, 
 					rowsWritten.Add(ctx, int64(n))
 				}
 			}
-			for k := range creates {
-				if createErr != nil {
-					failed[k] = createErr
+			if createErr == nil {
+				clear(creates)
+			} else {
+				// Who waits for a create gets the error and decides; the other
+				// rows are tried again.
+				for _, w := range waiting {
+					if _, ok := creates[w.id]; ok {
+						failed[w.id] = createErr
+						delete(creates, w.id)
+					}
 				}
-				delete(creates, k)
+				if createAttempts >= maxCreateAttempts {
+					logger.Error("messages lost: they could not be stored", zap.Error(createErr), zap.Int("messages", len(creates)))
+					if rowsLost != nil {
+						rowsLost.Add(context.Background(), int64(len(creates)))
+					}
+					clear(creates)
+					createAttempts = 0
+				}
 			}
 		}
 		if len(updates) > 0 {
@@ -222,7 +246,7 @@ func RunMessageWriter(ctx context.Context, ch <-chan pipeline.MessageLogAction, 
 			for {
 				takeQueued()
 				flush()
-				if len(ch) == 0 {
+				if len(ch) == 0 && len(creates) == 0 {
 					break
 				}
 			}
@@ -335,9 +359,7 @@ func convertLogEntry(entry *pipeline.MessageLogEntry) (*msgWriterRow, error) {
 	return row, nil
 }
 
-// flushMessageCreates uses COPY FROM STDIN (pgx CopyFrom) for maximum
-// throughput into the message_history TimescaleDB hypertable.
-// COPY is 10-50x faster than bulk INSERT for large batches.
+// flushMessageCreates appends the rows to the message_history hypertable.
 func flushMessageCreates(ctx context.Context, database *gorm.DB, rows map[string]*msgWriterRow, logger *zap.Logger) error {
 	if len(rows) == 0 {
 		return nil
@@ -356,39 +378,19 @@ func flushMessageCreates(ctx context.Context, database *gorm.DB, rows map[string
 		copyRows = append(copyRows, row.values())
 	}
 
-	sqlDB, err := database.DB()
-	if err != nil {
-		return fmt.Errorf("get sql.DB: %w", err)
+	err := copyRowsInto(ctx, database, "message_history", columns, copyRows)
+	if isDuplicateKey(err) {
+		// Rows stored before a crash and written again: COPY cannot skip
+		// them, INSERT can.
+		logger.Info("messages already stored, writing the rest", zap.Error(err))
+		return insertNewMessages(ctx, database, rows)
 	}
-
-	conn, err := sqlDB.Conn(ctx)
-	if err != nil {
-		return fmt.Errorf("get conn: %w", err)
-	}
-	defer func() { _ = conn.Close() }()
-
-	return conn.Raw(func(driverConn interface{}) error {
-		// GORM's postgres driver uses pgx/v5/stdlib — unwrap to *pgx.Conn.
-		stdlibConn, ok := driverConn.(*stdlib.Conn)
-		if !ok {
-			return flushMessageCreatesFallback(ctx, database, rows)
-		}
-		pgxConn := stdlibConn.Conn()
-		_, err := pgxConn.CopyFrom(ctx,
-			pgx.Identifier{"message_history"},
-			columns,
-			pgx.CopyFromRows(copyRows),
-		)
-		if err != nil {
-			return flushMessageCreatesFallback(ctx, database, rows)
-		}
-		return nil
-	})
+	return err
 }
 
-// flushMessageCreatesFallback uses bulk INSERT when pgx COPY is unavailable.
-// Chunks rows to stay under PostgreSQL's 65,535 bind parameter limit.
-func flushMessageCreatesFallback(ctx context.Context, database *gorm.DB, rows map[string]*msgWriterRow) error {
+// insertNewMessages inserts the rows that are not stored yet. Chunks rows to
+// stay under PostgreSQL's 65,535 bind parameter limit.
+func insertNewMessages(ctx context.Context, database *gorm.DB, rows map[string]*msgWriterRow) error {
 	const cols = 22
 	const maxRows = 65535 / cols
 
