@@ -509,7 +509,7 @@ etc., `GET /caps` etc. (CAP upload and inspection), `GET /debug/...` (admin): en
 
 | Method and path | Permission | Body / result |
 |---|---|---|
-| `GET /smsc/link` | read | `{host, port, system_id, source_addr, connections, window_size, tls, state (bound \| partly_bound \| not_bound), active_connections, window_in_use, window_capacity, queue_depth, sending, reason, changed_by, changed_at}`; no password |
+| `GET /smsc/link` | read | `{host, port, system_id, source_addr, connections, window_size, tls, state (bound \| partly_bound \| not_bound), active_connections, window_in_use, window_capacity, queue_depth, limited_by, sending, reason, changed_by, changed_at}`; no password. `limited_by` is what makes SMS wait at the engine now: `window` (the SMPP window is full), `rate` (a campaign throttle or the link's rate cap) or empty ([tuning](tuning.md)) |
 | `PUT /smsc/link` | operate | `{sending: bool, reason?}` (reason at most 200 characters). Off holds the new SMS of every campaign: the planner hands out no card and activations wait; no card fails for it. The SMPP bind stays up for receipts and PoRs of SMS already sent. The switch is stored and survives a restart |
 | `PUT /smsc/rate-cap` | admin | `{rate_cap_sms_per_sec: 1–100000 \| null}`: the most SMS per second all campaigns together send on the link (`rate_cap_sms_per_sec` in the GET). A campaign's own throttle still applies under it; cards over the rate wait. Each engine applies it to its own sending, within 2 seconds |
 

@@ -16,6 +16,38 @@ func (fakeLink) ActiveConnections() int { return 1 }
 func (fakeLink) WindowInUse() int64     { return 3 }
 func (fakeLink) WindowCapacity() int64  { return 20 }
 
+type fullLink struct{ fakeLink }
+
+func (fullLink) WindowInUse() int64 { return 10 } // one of two connections is up, with a window of 10
+
+// The link says which limit makes SMS wait at the engine.
+func TestSMSCLinkLimitedBy(t *testing.T) {
+	e := newEnv(t)
+	throttle := pipeline.NewThrottle()
+	e.api.SetThrottle(throttle)
+	limit := func(l controlplane.SMSCLink, queue int64) any {
+		e.api.SetSMSCLink(l, pipeline.NewLinkGate(), func() int64 { return queue })
+		return e.must(200, "GET", "/api/v1/smsc/link", nil).data()["limited_by"]
+	}
+	if got := limit(fakeLink{}, 0); got != "" {
+		t.Errorf("nothing waits: %v", got)
+	}
+	if got := limit(fullLink{}, 0); got != "window" {
+		t.Errorf("window full and a connection down: %v", got)
+	}
+	if got := limit(fullLink{}, 5); got != "window" {
+		t.Errorf("window full: %v", got)
+	}
+	if got := limit(fakeLink{}, 5); got != "" {
+		t.Errorf("room in the window: %v", got)
+	}
+	throttle.Reserve("c", 1)
+	throttle.Reserve("c", 1) // a second away
+	if got := limit(fakeLink{}, 5); got != "rate" {
+		t.Errorf("an SMS waits for the throttle: %v", got)
+	}
+}
+
 func TestSMSCLink(t *testing.T) {
 	e := newEnv(t)
 	gate := pipeline.NewLinkGate()

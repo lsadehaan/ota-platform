@@ -28,7 +28,7 @@ type engineConfig struct {
 	msgWriter      pgstore.MessageWriterConfig
 	stateWriters   int
 
-	activateWorkers, dlrWorkers, moWorkers, gatewayWorkers int
+	activateWorkers, dlrWorkers, moWorkers int
 
 	responseTimeout time.Duration
 	sweepInterval   time.Duration
@@ -43,6 +43,7 @@ type engineConfig struct {
 func loadConfig() (engineConfig, error) {
 	e := &config.Env{}
 	e.Removed("OTA_API_PORT", "OTA_API_ADDR (e.g. :8080)")
+	e.Removed("ENGINE_GATEWAY_WORKERS", "SMPP_WINDOW_SIZE: there is a sender for every place in the window")
 
 	cfg := engineConfig{
 		smpp: smpp.Config{
@@ -53,8 +54,11 @@ func loadConfig() (engineConfig, error) {
 			EnquireLinkSec: e.Int("SMPP_ENQUIRE_LINK_SEC", 30),
 		},
 		pool: smpp.PoolConfig{
-			Connections:      e.Int("SMPP_CONNECTIONS", 5),
-			WindowSize:       e.Int("SMPP_WINDOW_SIZE", 10),
+			// For our own SMSC gateway, which keeps one session per system_id
+			// and answers as soon as it has stored the message. For an
+			// operator's SMSC see docs/tuning.md.
+			Connections:      e.Int("SMPP_CONNECTIONS", 1),
+			WindowSize:       e.Int("SMPP_WINDOW_SIZE", 100),
 			DeliverWorkers:   e.Int("SMPP_DELIVER_WORKERS", 32),
 			DeliverQueueSize: e.Int("SMPP_DELIVER_QUEUE_SIZE", 25000),
 			SubmitTimeout:    e.Duration("SMPP_SUBMIT_TIMEOUT_SEC", 60, time.Second),
@@ -73,7 +77,6 @@ func loadConfig() (engineConfig, error) {
 		activateWorkers: e.Int("ENGINE_ACTIVATE_WORKERS", 64),
 		dlrWorkers:      e.Int("ENGINE_DLR_WORKERS", 128),
 		moWorkers:       e.Int("ENGINE_MO_WORKERS", 64),
-		gatewayWorkers:  e.Int("ENGINE_GATEWAY_WORKERS", 32),
 		responseTimeout: e.Duration("ENGINE_RESPONSE_TIMEOUT_SEC", 120, time.Second),
 		sweepInterval:   e.Duration("ENGINE_SWEEP_INTERVAL_SEC", 3, time.Second),
 		plannerPoll:     e.Duration("PLANNER_POLL_INTERVAL_MS", 500, time.Millisecond),
