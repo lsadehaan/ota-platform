@@ -3,48 +3,25 @@ package pgstore
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"strings"
 	"sync"
-	"time"
 
-	"github.com/google/uuid"
-	"gorm.io/gorm"
-
-	"ota-platform/internal/db"
 	"ota-platform/internal/execstate"
 )
 
-// CoordinationStore implements executor.CoordinationStore backed by
-// process-local caches (reconstructable on restart) and Postgres (durable).
+// CoordinationStore is the executor's memory: the cards (Owner) and what the
+// campaigns send.
 type CoordinationStore struct {
-	db *gorm.DB
+	*Owner
 
-	// Process-local caches
 	profiles sync.Map // profileID -> json.RawMessage
 	commands sync.Map // campaignID -> []execstate.CampaignCommandCache
 	params   sync.Map // campaignID -> *execstate.CampaignParams
-
-	// Campaign status: Postgres-backed with short TTL local cache
-	statusCache sync.Map // campaignID -> *statusEntry
-
-	// Card state per (campaign, card): local cache over card_states
-	cardStates sync.Map // campaignID + "/" + cardID -> *execstate.CardState
-	evictAt    sync.Map // key -> time.Time: final states leave the cache after finalStateTTL
-	janitor    sync.Once
 }
-
-type statusEntry struct {
-	status   string
-	cachedAt time.Time
-}
-
-const statusCacheTTL = 30 * time.Second
 
 // NewCoordinationStore creates a new executor CoordinationStore.
-func NewCoordinationStore(database *gorm.DB) *CoordinationStore {
-	return &CoordinationStore{db: database}
+func NewCoordinationStore(owner *Owner) *CoordinationStore {
+	return &CoordinationStore{Owner: owner}
 }
 
 // GetCachedProfile retrieves a profile from the process-local cache.
@@ -98,138 +75,4 @@ func (s *CoordinationStore) GetCampaignCommands(_ context.Context, campaignID st
 func (s *CoordinationStore) CacheCampaignCommands(_ context.Context, campaignID string, cmds []execstate.CampaignCommandCache) error {
 	s.commands.Store(campaignID, cmds)
 	return nil
-}
-
-// GetCampaignStatus reads the campaign status, serving from a 30-second local
-// cache and falling back to Postgres.
-func (s *CoordinationStore) GetCampaignStatus(ctx context.Context, campaignID string) (string, error) {
-	if v, ok := s.statusCache.Load(campaignID); ok {
-		entry := v.(*statusEntry)
-		if time.Since(entry.cachedAt) < statusCacheTTL {
-			return entry.status, nil
-		}
-	}
-
-	var campaign db.Campaign
-	err := s.db.WithContext(ctx).Select("status").Where("id = ?", campaignID).First(&campaign).Error
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return "", nil
-		}
-		return "", fmt.Errorf("get campaign status: %w", err)
-	}
-
-	s.statusCache.Store(campaignID, &statusEntry{
-		status:   campaign.Status,
-		cachedAt: time.Now(),
-	})
-	return campaign.Status, nil
-}
-
-// SetCampaignStatus writes the campaign status to Postgres and updates the local cache.
-func (s *CoordinationStore) SetCampaignStatus(ctx context.Context, campaignID, status string) error {
-	err := s.db.WithContext(ctx).Model(&db.Campaign{}).Where("id = ?", campaignID).Update("status", status).Error
-	if err != nil {
-		return fmt.Errorf("set campaign status: %w", err)
-	}
-	s.statusCache.Store(campaignID, &statusEntry{
-		status:   status,
-		cachedAt: time.Now(),
-	})
-	return nil
-}
-
-// SetCardState updates the process-local cache only. Postgres persistence is
-// handled asynchronously by the batched card state writer (RunCardStateWriter).
-// This avoids a synchronous 200-400ms Postgres write per card transition.
-func (s *CoordinationStore) SetCardState(_ context.Context, campaignID, cardID string, state *execstate.CardState) error {
-	key := campaignID + "/" + cardID
-	s.cardStates.Store(key, state)
-	if !execstate.IsFinalStatus(state.Status) {
-		s.evictAt.Delete(key) // e.g. retry-failed put the card back to work
-	}
-	return nil
-}
-
-// EvictCardState removes a card from the process-local cache.
-// Called when a card reaches terminal state to bound memory growth.
-// The card's state is final; it stays cached for finalStateTTL and is then
-// dropped, so that the cache does not grow with every campaign ever run.
-func (s *CoordinationStore) EvictCardState(campaignID, cardID string) {
-	s.evictAt.Store(campaignID+"/"+cardID, time.Now().Add(finalStateTTL))
-	s.janitor.Do(func() { go s.evictLoop() })
-}
-
-// ForgetCardState drops the cached state of a card whose database state was
-// changed by someone else than the executor (retry-failed).
-func (s *CoordinationStore) ForgetCardState(campaignID, cardID string) {
-	key := campaignID + "/" + cardID
-	s.evictAt.Delete(key)
-	s.cardStates.Delete(key)
-}
-
-// finalStateTTL is far longer than the batched writer's flush interval.
-const finalStateTTL = 10 * time.Minute
-
-func (s *CoordinationStore) evictLoop() {
-	t := time.NewTicker(time.Minute)
-	defer t.Stop()
-	for now := range t.C {
-		s.evictAt.Range(func(k, v any) bool {
-			if now.After(v.(time.Time)) {
-				s.evictAt.Delete(k)
-				s.cardStates.Delete(k)
-			}
-			return true
-		})
-	}
-}
-
-// GetCardState returns card state from the local cache or Postgres.
-// Returns (nil, nil) if not found. A final state read from Postgres is not
-// cached: retry-failed may be about to change it.
-func (s *CoordinationStore) GetCardState(ctx context.Context, campaignID, cardID string) (*execstate.CardState, error) {
-	key := campaignID + "/" + cardID
-	if v, ok := s.cardStates.Load(key); ok {
-		return v.(*execstate.CardState), nil
-	}
-
-	var row db.CardExecutionState
-	camp, err := uuid.Parse(campaignID)
-	if err != nil {
-		return nil, nil
-	}
-	since, err := CampaignSince(ctx, s.db, camp)
-	if err != nil {
-		return nil, err
-	}
-	err = s.db.WithContext(ctx).Raw(`SELECT * FROM campaign_cards(?, ?) WHERE card_group = card_group(?) AND card_id = ?`,
-		camp, since, cardID, cardID).Take(&row).Error
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("get card state: %w", err)
-	}
-
-	var lastMsgID string
-	if row.LastMsgID != nil {
-		lastMsgID = row.LastMsgID.String()
-	}
-	state := &execstate.CardState{
-		CampaignID:    row.CampaignID.String(),
-		CurrentStep:   row.CurrentStep,
-		Status:        row.Status,
-		RetryCount:    row.RetryCount,
-		LastMsgID:     lastMsgID,
-		TransitionSeq: row.TransitionSeq,
-		Counter:       row.Counter,
-	}
-	if row.MayHaveRun != "" {
-		state.MayHaveRun = strings.Split(row.MayHaveRun, ",")
-	}
-	if !execstate.IsFinalStatus(state.Status) {
-		s.cardStates.Store(key, state)
-	}
-	return state, nil
 }

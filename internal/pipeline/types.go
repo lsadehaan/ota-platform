@@ -117,6 +117,8 @@ type CardStateChange struct {
 	PoR *PoR `json:"por,omitempty"`
 	// Was is the status this one replaces, "" for a card's first.
 	Was string `json:"was,omitempty"`
+	// Stored, when set, is called once the change is committed.
+	Stored func() `json:"-"`
 	// Done, when set, gets the outcome once the change is committed (or
 	// could not be): the writer flushes at once for it.
 	Done chan<- error `json:"-"`
@@ -183,6 +185,8 @@ type MessageEvent struct {
 	MOID          string // EventAnswer: the MO with it
 	PoR           *PoR
 
+	// Stored, when set, is called once the change is committed.
+	Stored func() `json:"-"`
 	// Done, when set, gets the outcome once the event is committed (or could
 	// not be): the writer flushes at once for it.
 	Done chan<- error

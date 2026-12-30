@@ -28,6 +28,9 @@ type CardStateWriterConfig struct {
 	// rather than run on with a memory the database no longer matches.
 	FailStop time.Duration
 	OnFatal  func(error)
+	// Engine is the claim under which the states are stored (Owner.ID). When
+	// it is gone, nothing is stored and OnFatal is called at once.
+	Engine uuid.UUID
 }
 
 // errWriterStopped answers a durable write whose batch could not be stored
@@ -61,7 +64,7 @@ func RunCardStateWriter(ctx context.Context, ch <-chan pipeline.CardStateChange,
 		var failingSince time.Time
 		for {
 			start := time.Now()
-			refused, err := writeCardStateBatch(ctx, database, batch, logger)
+			refused, err := writeCardStateBatch(ctx, database, cfg.Engine, batch, logger)
 			if err == nil {
 				if flushDuration != nil {
 					flushDuration.Record(ctx, float64(time.Since(start).Microseconds())/1000.0)
@@ -80,7 +83,7 @@ func RunCardStateWriter(ctx context.Context, ch <-chan pipeline.CardStateChange,
 			if failingSince.IsZero() {
 				failingSince = start
 			}
-			if cfg.FailStop > 0 && time.Since(failingSince) >= cfg.FailStop {
+			if errors.Is(err, ErrNotOwner) || cfg.FailStop > 0 && time.Since(failingSince) >= cfg.FailStop {
 				logger.Error("card state writes keep failing, stopping", zap.Error(err),
 					zap.Int("batch_size", len(batch)), zap.Duration("failing_for", time.Since(failingSince)))
 				if cfg.OnFatal != nil {
@@ -109,6 +112,9 @@ func RunCardStateWriter(ctx context.Context, ch <-chan pipeline.CardStateChange,
 			err = fmt.Errorf("%w: %v", errWriterStopped, err)
 		}
 		for _, ev := range batch {
+			if ev.Stored != nil && err == nil {
+				ev.Stored()
+			}
 			if ev.Done == nil {
 				continue
 			}
@@ -194,6 +200,9 @@ var errNoTotals = errors.New("the campaign has no totals")
 // storeStates adds card states and moves the totals of their campaigns along,
 // in one statement:
 //
+//   - claim: the engine's row in engines. Taking the engine's cards away removes
+//     it and waits for this statement; after that nothing is stored here. The
+//     lock does not hold up the renewal of the claim.
 //   - locked: the rows of the totals, always locked in the same order. After
 //     waiting for another transaction Postgres reads them again, so closed is
 //     what the abort committed.
@@ -206,9 +215,12 @@ WITH s AS (
 		$8::int[], $9::bigint[], $10::uuid[], $11::text[], $12::text[], $13::jsonb[], $14::text[])
 	AS s(campaign_id, card_group, card_id, transition_seq, updated_at, status, current_step, retry_count, counter,
 		last_msg_id, last_error, may_have_run, por, was)
+), claim AS MATERIALIZED (
+	SELECT id FROM engines WHERE id = $15 FOR KEY SHARE
 ), locked AS MATERIALIZED (
 	SELECT t.campaign_id, t.card_group, t.closed FROM campaign_totals t
 	JOIN (SELECT DISTINCT campaign_id, card_group FROM s) k USING (campaign_id, card_group)
+	WHERE EXISTS (SELECT 1 FROM claim)
 	ORDER BY t.campaign_id, t.card_group FOR UPDATE OF t
 ), added AS (
 	INSERT INTO card_states (campaign_id, card_group, card_id, transition_seq, updated_at, status, current_step,
@@ -227,7 +239,7 @@ WITH s AS (
 	UPDATE campaign_totals t SET ` + addMoved + `
 	FROM moved m WHERE t.campaign_id = m.campaign_id AND t.card_group = m.card_group
 )
-SELECT campaign_id, card_group, closed FROM locked`
+SELECT EXISTS (SELECT 1 FROM claim), l.campaign_id, l.card_group, l.closed FROM (VALUES (1)) one LEFT JOIN locked l ON true`
 
 // movedTotals adds up m(status, n) per column of campaign_totals; addMoved
 // adds the result (m) to the row (t).
@@ -249,7 +261,7 @@ const (
 // the batch to card_states. A change has its time from the moment it happened,
 // so writing it again finds the row that is already there. It returns the
 // campaigns and groups whose changes were left out.
-func writeCardStateBatch(ctx context.Context, database *gorm.DB, events []pipeline.CardStateChange, logger *zap.Logger) (refusals, error) {
+func writeCardStateBatch(ctx context.Context, database *gorm.DB, engine uuid.UUID, events []pipeline.CardStateChange, logger *zap.Logger) (refusals, error) {
 	type key struct{ cardID, campaignID string }
 	latest := make(map[key]*pipeline.CardStateChange, len(events))
 	// The status in the database is the one that the first change replaces.
@@ -310,17 +322,23 @@ func writeCardStateBatch(ctx context.Context, database *gorm.DB, events []pipeli
 	}
 	err := withPgx(ctx, database, func(conn *pgx.Conn) error {
 		rows, err := conn.Query(ctx, storeStates,
-			campaigns, groups, cards, seqs, times, status, steps, retries, counters, msgs, errs, mayRun, pors, was)
+			campaigns, groups, cards, seqs, times, status, steps, retries, counters, msgs, errs, mayRun, pors, was, engine)
 		if err != nil {
 			return err
 		}
-		var k totalsKey
-		var closed bool
-		_, err = pgx.ForEachRow(rows, []any{&k.campaign, &k.group, &closed}, func() error {
-			if closed {
-				refused[k] = pipeline.ErrCampaignEnded
-			} else {
-				delete(refused, k)
+		var claimed bool
+		var camp *uuid.UUID
+		var group *int16
+		var closed *bool
+		_, err = pgx.ForEachRow(rows, []any{&claimed, &camp, &group, &closed}, func() error {
+			switch {
+			case !claimed:
+				return ErrNotOwner
+			case camp == nil: // none of the totals exist
+			case *closed:
+				refused[totalsKey{*camp, *group}] = pipeline.ErrCampaignEnded
+			default:
+				delete(refused, totalsKey{*camp, *group})
 			}
 			return nil
 		})

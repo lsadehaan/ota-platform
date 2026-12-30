@@ -202,7 +202,7 @@ func (r *Rotator) Confirm(ctx context.Context, cardID string, toKVN byte, respon
 	if err != nil {
 		return "", err
 	}
-	err = r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err = r.fenced(ctx, func(tx *gorm.DB) error {
 		from, err := lockCard(tx, id)
 		if err != nil {
 			return err
@@ -316,7 +316,7 @@ func (r *Rotator) Activate(ctx context.Context, cardID string, kvn byte, why str
 	if err != nil {
 		return err
 	}
-	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	return r.fenced(ctx, func(tx *gorm.DB) error {
 		from, err := lockCard(tx, id)
 		if err != nil {
 			return err
@@ -337,7 +337,7 @@ func (r *Rotator) KeepCurrent(ctx context.Context, cardID string, pending bool, 
 	if err != nil {
 		return err
 	}
-	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	return r.fenced(ctx, func(tx *gorm.DB) error {
 		if !pending {
 			res := tx.Exec(`UPDATE cards SET key_state = NULL, key_state_at = NULL WHERE id = ? AND key_state IS NOT NULL`, id)
 			if res.Error != nil || res.RowsAffected == 0 {
@@ -359,7 +359,7 @@ func (r *Rotator) NeedsAttention(ctx context.Context, cardID, why string) error 
 	if err != nil {
 		return err
 	}
-	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	return r.fenced(ctx, func(tx *gorm.DB) error {
 		if err := tx.Exec(`UPDATE cards SET key_state = ?, key_state_at = now() WHERE id = ?`, StateNeedsAttention, id).Error; err != nil {
 			return err
 		}

@@ -116,21 +116,6 @@ type CampaignTarget struct {
 	Card       Card      `gorm:"foreignKey:CardID" json:"card,omitempty"`
 }
 
-// CampaignShard is a planner-owned shard manifest for card activation events.
-type CampaignShard struct {
-	ID          uuid.UUID       `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
-	CampaignID  uuid.UUID       `gorm:"type:uuid;not null;index" json:"campaign_id"`
-	Sequence    int             `gorm:"not null" json:"sequence"`
-	Status      string          `gorm:"not null;default:'pending'" json:"status"`
-	ItemCount   int             `gorm:"not null;default:0" json:"item_count"`
-	Items       json.RawMessage `gorm:"type:jsonb;not null;default:'[]'" json:"items"`
-	ClaimedAt   *time.Time      `gorm:"column:claimed_at" json:"claimed_at,omitempty"`
-	PublishedAt *time.Time      `gorm:"column:published_at" json:"published_at,omitempty"`
-	CreatedAt   time.Time       `json:"created_at"`
-	UpdatedAt   time.Time       `json:"updated_at"`
-	Campaign    Campaign        `gorm:"foreignKey:CampaignID" json:"campaign,omitempty"`
-}
-
 // CAPFile stores an uploaded CAP file with its parsed metadata.
 type CAPFile struct {
 	ID          uuid.UUID       `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
@@ -218,14 +203,6 @@ type CampaignStatsRow struct {
 	Skipped    int64     `gorm:"not null;default:0" json:"skipped"`
 }
 
-// CardLease records the campaign that currently exchanges with a card. A card
-// runs one campaign at a time; other campaigns' cards wait in status "queued".
-type CardLease struct {
-	CardID     uuid.UUID `gorm:"type:uuid;primaryKey" json:"card_id"`
-	CampaignID uuid.UUID `gorm:"type:uuid;not null;index" json:"campaign_id"`
-	AcquiredAt time.Time `gorm:"not null" json:"acquired_at"`
-}
-
 // APIKey is a named API key for a machine, with a role (viewer, operator,
 // key_custodian, admin). Only the SHA-256 of the key is stored; the key
 // itself is shown once at creation.
@@ -266,13 +243,11 @@ func (CardCounter) TableName() string        { return "card_counters" }
 func (Campaign) TableName() string           { return "campaigns" }
 func (CampaignCommand) TableName() string    { return "campaign_commands" }
 func (CampaignTarget) TableName() string     { return "campaign_targets" }
-func (CampaignShard) TableName() string      { return "campaign_shards" }
 func (CAPFile) TableName() string            { return "cap_files" }
 func (Script) TableName() string             { return "scripts" }
 func (CardGroup) TableName() string          { return "card_groups" }
 func (CardGroupMember) TableName() string    { return "card_group_members" }
 func (CardExecutionState) TableName() string { return "card_states" }
 func (CampaignStatsRow) TableName() string   { return "campaign_stats" }
-func (CardLease) TableName() string          { return "card_leases" }
 func (APIKey) TableName() string             { return "api_keys" }
 func (User) TableName() string               { return "users" }

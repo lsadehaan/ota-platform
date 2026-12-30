@@ -138,7 +138,7 @@ func looksApplied(ctx context.Context, db *gorm.DB, name string) (bool, error) {
 	if name != "001_initial.up.sql" {
 		return false, nil
 	}
-	for _, t := range []string{"profiles", "applications", "cards", "campaigns", "campaign_targets", "campaign_shards"} {
+	for _, t := range []string{"profiles", "applications", "cards", "campaigns", "campaign_targets", "card_counters"} {
 		var exists bool
 		if err := db.WithContext(ctx).Raw("SELECT to_regclass(?) IS NOT NULL", t).Scan(&exists).Error; err != nil {
 			return false, err

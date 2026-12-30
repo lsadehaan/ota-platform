@@ -110,7 +110,6 @@ type CardWorker struct {
 	// immutable during execution, so caching saves a lookup per card.
 	campaignCache       *sync.Map           // map[campaignID]*campaignExecutionContext
 	campaignSF          *singleflight.Group // coalesces concurrent cache misses
-	campaignStatusCache *sync.Map           // map[campaignID]*cachedStatus — 30s TTL
 	cacheHits           metric.Int64Counter
 	cacheMisses         metric.Int64Counter
 
@@ -223,13 +222,7 @@ type campaignExecutionContext struct {
 	cachedAt      time.Time // for TTL-based eviction
 }
 
-type cachedStatus struct {
-	status   string
-	cachedAt time.Time
-}
-
 const campaignCacheTTL = 1 * time.Hour
-const campaignStatusCacheTTL = 5 * time.Second
 
 // NewCardWorker creates a new CardWorker.
 func NewCardWorker(database *gorm.DB, coord CoordinationStore, leases LeaseStore, responseTimeout time.Duration, ks keystore.KeyStore, cp keystore.CryptoProvider, smsProducer Producer, logProducer MessageLog, events EventQueue, throttle *pipeline.Throttle, cardState CardStateWriter, counterStore CounterStore, wsHub WSHub, logger *zap.Logger) *CardWorker {
@@ -271,7 +264,6 @@ func NewCardWorker(database *gorm.DB, coord CoordinationStore, leases LeaseStore
 		telemetry:           newExecutorTelemetry(logger),
 		campaignCache:       &sync.Map{},
 		campaignSF:          &singleflight.Group{},
-		campaignStatusCache: &sync.Map{},
 		cacheHits:           cacheHits,
 		cacheMisses:         cacheMisses,
 		cardKeyCache:        newShardedCache[*keystore.CardKeyMaterial](),
@@ -380,7 +372,7 @@ func (w *CardWorker) handleActivate(ctx context.Context, event *pipeline.CardEve
 	// 1. Only running campaigns send. Paused cards stay pending/queued; resume
 	// starts them again.
 	opStart := time.Now()
-	status, err := w.getCampaignStatusCached(ctx, event.CampaignID)
+	status, err := w.coord.GetCampaignStatus(ctx, event.CampaignID)
 	w.telemetry.recordOp(ctx, "activate", "campaign_status", time.Since(opStart))
 	if err != nil {
 		return nil, fmt.Errorf("get campaign status: %w", err)
@@ -412,30 +404,26 @@ func (w *CardWorker) handleActivate(ctx context.Context, event *pipeline.CardEve
 	if err != nil {
 		return nil, fmt.Errorf("get card state: %w", err)
 	}
-	if prev != nil {
-		if isFinal(prev.Status) {
-			return nil, nil
-		}
-		if isAwaiting(prev.Status) && prev.CurrentStep == event.Step && prev.RetryCount == event.RetryCount {
-			return nil, nil
-		}
-		if event.Step < prev.CurrentStep || event.Step == prev.CurrentStep && event.RetryCount < prev.RetryCount {
-			return nil, nil // the card moved on, e.g. its answer came before this resend
-		}
+	if prev == nil || isFinal(prev.Status) {
+		return nil, nil
+	}
+	if isAwaiting(prev.Status) && prev.CurrentStep == event.Step && prev.RetryCount == event.RetryCount {
+		return nil, nil
+	}
+	if event.Step < prev.CurrentStep || event.Step == prev.CurrentStep && event.RetryCount < prev.RetryCount {
+		return nil, nil // the card moved on, e.g. its answer came before this resend
 	}
 
-	// 4. One campaign at a time per card: take the card's lease or queue.
+	// 4. One campaign at a time per card: take the card or queue.
 	if w.leases != nil {
 		acquired, holder, err := w.leases.Acquire(ctx, event.CardID, event.CampaignID)
 		if err != nil {
 			return nil, fmt.Errorf("card lease: %w", err)
 		}
 		if !acquired {
-			if prev == nil || prev.Status != "queued" {
-				queued := execstate.CardState{CurrentStep: event.Step, Status: "queued", RetryCount: event.RetryCount}
-				if prev != nil {
-					queued.Counter, queued.MayHaveRun = prev.Counter, prev.MayHaveRun
-				}
+			if prev.Status != "queued" {
+				queued := execstate.CardState{CurrentStep: event.Step, Status: "queued", RetryCount: event.RetryCount,
+					Counter: prev.Counter, MayHaveRun: prev.MayHaveRun}
 				if err := w.transition(ctx, event.CampaignID, event.CardID, prev, queued,
 					"waiting for campaign "+holder, time.Now(), nil); err != nil {
 					return nil, err
@@ -485,7 +473,7 @@ func (w *CardWorker) handleActivate(ctx context.Context, event *pipeline.CardEve
 	campaignParams := campaignCtx.params
 	var counterVal int64
 	var mayHaveRun []string
-	if prev != nil && campaignParams.CampaignType != "scp81" {
+	if campaignParams.CampaignType != "scp81" {
 		counterVal, mayHaveRun = prev.Counter, prev.MayHaveRun
 	}
 	if counterVal == 0 {
@@ -667,7 +655,7 @@ func (w *CardWorker) handleReceipt(ctx context.Context, event *pipeline.CardEven
 		// An older attempt's report, or the PoR already moved the card on.
 		return nil
 	}
-	if status, err := w.getCampaignStatusCached(ctx, event.CampaignID); err == nil && status == "aborted" {
+	if status, err := w.coord.GetCampaignStatus(ctx, event.CampaignID); err == nil && status == "aborted" {
 		return nil
 	}
 
@@ -1041,7 +1029,7 @@ func (w *CardWorker) handleTimeout(ctx context.Context, event *pipeline.CardEven
 	if state == nil || state.LastMsgID != event.MsgID || !isAwaiting(state.Status) {
 		return nil
 	}
-	if status, err := w.getCampaignStatusCached(ctx, event.CampaignID); err == nil && status == "aborted" {
+	if status, err := w.coord.GetCampaignStatus(ctx, event.CampaignID); err == nil && status == "aborted" {
 		return nil
 	}
 	secs := int(w.responseTimeout / time.Second)
@@ -1220,7 +1208,6 @@ func (w *CardWorker) end(ctx context.Context, campaignID, cardID string, prev *e
 	w.telemetry.recordCardProcessed(ctx, status)
 	w.cardKeyCache.Delete(cardID)
 	w.counterStore.EvictCard(cardID)
-	w.coord.EvictCardState(campaignID, cardID)
 	if w.scp81 != nil {
 		w.scp81.Release(campaignID, cardID)
 	}
@@ -1270,7 +1257,12 @@ func (w *CardWorker) transition(ctx context.Context, campaignID, cardID string, 
 	if w.cardState == nil {
 		return nil
 	}
-	if err := w.cardState.WriteCardState(ctx, stateChange(campaignID, cardID, prev, next, errText, ts, por)); err != nil {
+	change := stateChange(campaignID, cardID, prev, next, errText, ts, por)
+	if isFinal(next.Status) {
+		// Until it is stored, the memory is the only one that knows it.
+		change.Stored = func() { w.coord.EvictCardState(campaignID, cardID) }
+	}
+	if err := w.cardState.WriteCardState(ctx, change); err != nil {
 		return fmt.Errorf("write card state: %w", err)
 	}
 	return nil
@@ -1426,9 +1418,8 @@ func (w *CardWorker) RunSweeper(ctx context.Context, interval time.Duration) {
 	}
 	t := time.NewTicker(interval)
 	defer t.Stop()
-	// The database shows a card overdue (or ready) until the batched writer
-	// stores its next state, so a sweep can list it again: the same event is
-	// queued once per sweepRepeat.
+	// A card is overdue (or ready) until its event is handled, so a sweep can
+	// list it again: the same event is queued once per sweepRepeat.
 	queued := map[string]time.Time{}
 	for {
 		select {
@@ -1663,37 +1654,9 @@ func (w *CardWorker) loadCampaignContext(ctx context.Context, campaignID string)
 	return result.(*campaignExecutionContext), nil
 }
 
-// InvalidateCampaignCache removes a campaign's cached context and status.
+// InvalidateCampaignCache removes a campaign's cached context.
 func (w *CardWorker) InvalidateCampaignCache(campaignID string) {
 	w.campaignCache.Delete(campaignID)
-	w.campaignStatusCache.Delete(campaignID)
-}
-
-// getCampaignStatusCached returns campaign status using a process-local cache
-// with a 30s TTL, falling back to the coordination store then DB.
-func (w *CardWorker) getCampaignStatusCached(ctx context.Context, campaignID string) (string, error) {
-	if cached, ok := w.campaignStatusCache.Load(campaignID); ok {
-		cs := cached.(*cachedStatus)
-		if time.Since(cs.cachedAt) < campaignStatusCacheTTL {
-			return cs.status, nil
-		}
-		w.campaignStatusCache.Delete(campaignID)
-	}
-
-	status, err := w.coord.GetCampaignStatus(ctx, campaignID)
-	if err != nil {
-		return "", err
-	}
-	if status == "" {
-		var campaign db.Campaign
-		if err := w.db.WithContext(ctx).Select("status").First(&campaign, "id = ?", campaignID).Error; err != nil {
-			return "", fmt.Errorf("load campaign status from db: %w", err)
-		}
-		status = campaign.Status
-		_ = w.coord.SetCampaignStatus(ctx, campaignID, status)
-	}
-	w.campaignStatusCache.Store(campaignID, &cachedStatus{status: status, cachedAt: time.Now()})
-	return status, nil
 }
 
 // StartCacheSweeper runs a background goroutine that periodically evicts
@@ -1713,13 +1676,6 @@ func (w *CardWorker) StartCacheSweeper(ctx context.Context) {
 					cec := value.(*campaignExecutionContext)
 					if now.Sub(cec.cachedAt) >= campaignCacheTTL {
 						w.campaignCache.Delete(key)
-					}
-					return true
-				})
-				w.campaignStatusCache.Range(func(key, value any) bool {
-					cs := value.(*cachedStatus)
-					if now.Sub(cs.cachedAt) >= campaignStatusCacheTTL {
-						w.campaignStatusCache.Delete(key)
 					}
 					return true
 				})
