@@ -202,10 +202,12 @@ def sizes():
 
 def measure(campaign):
     """cards/s (first SMS to last final state) and seconds per card, from the stored states."""
+    since = psql(f"SELECT created_at FROM campaigns WHERE id = '{campaign}'")
     return pjson(f"""
         WITH s AS (SELECT card_id, min(updated_at) FILTER (WHERE status = 'awaiting_dlr') AS sent,
                           max(updated_at) FILTER (WHERE status IN {FINAL}) AS done
-                   FROM card_states WHERE campaign_id = '{campaign}' GROUP BY card_id),
+                   FROM card_states WHERE campaign_id = '{campaign}' AND updated_at >= '{since}'
+                   GROUP BY card_id),
              l AS (SELECT sent, done, extract(epoch FROM done - sent) AS s FROM s)
         SELECT json_build_object('cards', count(*), 'done', count(done),
             'seconds', round(extract(epoch FROM max(done) - min(sent))::numeric, 1),
