@@ -437,7 +437,7 @@ func TestCampaignLifecycle(t *testing.T) {
 	}
 	// One card is waiting for its PoR: resume reactivates only the other two.
 	e.exec(`INSERT INTO card_execution_states (card_id, campaign_id, status, current_step, retry_count, transition_seq, updated_at)
-		VALUES (?, ?, 'awaiting_mo', 1, 0, 1, now())`, f.cardIDs[0], id)
+		VALUES (?, ?, 'awaiting_por', 1, 0, 1, now())`, f.cardIDs[0], id)
 	if got := e.must(200, "POST", path+"/resume", nil).data()["status"]; got != "running" {
 		t.Fatalf("resume: %v", got)
 	}
@@ -517,11 +517,11 @@ func TestCampaignCardsAndMessages(t *testing.T) {
 		mo, id, f.cardIDs[0], mt, por)
 	state := `INSERT INTO card_execution_states (card_id, campaign_id, status, current_step, retry_count, last_msg_id, last_error, transition_seq, updated_at)
 		VALUES (?, ?, ?, 1, ?, ?, ?, ?, now())`
-	e.exec(state, f.cardIDs[0], id, "awaiting_mo", 1, mt, "", 1)
+	e.exec(state, f.cardIDs[0], id, "awaiting_por", 1, mt, "", 1)
 	e.exec(state, f.cardIDs[0], id, "completed", 1, mt, "", 2)
 	e.exec(state, f.cardIDs[1], id, "failed", 2, uuid.New(), "DLR UNDELIV", 1)
 	e.exec(state, f.cardIDs[2], id, "queued", 0, nil, "", 1)
-	e.exec(state, f.cardIDs[3], id, "in_progress", 0, uuid.New(), "", 1)
+	e.exec(state, f.cardIDs[3], id, "awaiting_dlr", 0, uuid.New(), "", 1)
 
 	got := e.must(200, "GET", "/api/v1/campaigns/"+id, nil).data()["stats"].(map[string]any)
 	want := map[string]float64{"total": 4, "pending": 0, "queued": 1, "in_progress": 1, "completed": 1, "failed": 1, "skipped": 0, "progress_percent": 50}
@@ -554,7 +554,7 @@ func TestCampaignCardsAndMessages(t *testing.T) {
 		t.Fatalf("queued card: %v", c)
 	}
 	if c := byID[f.cardIDs[3]]; c["status"] != "awaiting_dlr" {
-		t.Fatalf("legacy in_progress: %v", c)
+		t.Fatalf("waiting card: %v", c)
 	}
 	for status, n := range map[string]float64{"awaiting_dlr": 1, "awaiting_por": 0, "completed": 1, "pending": 0} {
 		if r := e.must(200, "GET", "/api/v1/campaigns/"+id+"/cards?status="+status, nil); r.Body["total"].(float64) != n {
@@ -562,7 +562,7 @@ func TestCampaignCardsAndMessages(t *testing.T) {
 		}
 	}
 	if r := e.admin("GET", "/api/v1/campaigns/"+id+"/cards?status=awaiting_mo", nil); r.Status != http.StatusBadRequest {
-		t.Fatalf("persisted status as filter: %d", r.Status)
+		t.Fatalf("unknown status as filter: %d", r.Status)
 	}
 
 	// Messages.

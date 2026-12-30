@@ -119,8 +119,8 @@ serving node, classifies the outcome, places the card and applies the change to 
 running counts as deltas (`n = n + delta`) at every level. Every changed count row gets the
 next value of `geo_change_seq`, which is the cursor of the incremental cell reads.
 
-Outcomes from the card state: `pending`, `activating`, `queued` are not started;
-`in_progress`, `awaiting_*`, `in_session` waiting; `completed` done; `skipped` skipped;
+Outcomes from the card state: `pending`, `queued` are not started;
+`awaiting_*`, `in_session` waiting; `completed` done; `skipped` skipped;
 `unknown` no reply; `failed` is refused when the PoR says so, not delivered when the
 network did not deliver it, no reply when no receipt, PoR or admin session came in time, and
 failed (other) otherwise.

@@ -146,36 +146,17 @@ func (a *API) campaignDetail(ctx context.Context, id uuid.UUID) (campaignView, e
 	return v, nil
 }
 
-// ---- card status mapping ----
-
-// apiCardStatus maps a persisted card status to the API's.
-func apiCardStatus(s string) string {
-	switch s {
-	case "activating":
-		return "pending"
-	case "in_progress":
-		return "awaiting_dlr"
-	case "awaiting_mo":
-		return "awaiting_por"
-	}
-	return s
-}
-
-// persistedCardStatuses maps an API card status to the persisted ones.
-var persistedCardStatuses = map[string][]string{
-	"pending":      {"pending", "activating"},
-	"queued":       {"queued"},
-	"awaiting_dlr": {"awaiting_dlr", "in_progress"},
-	"awaiting_por": {"awaiting_mo"},
+// campaignCardStatuses are the statuses a card can have in a campaign
+// (card_execution_states.status).
+var campaignCardStatuses = []string{
+	"pending", "queued", "awaiting_dlr", "awaiting_por",
 	// SCP81: trigger delivered, waiting for the card's TLS connection; admin
 	// session running.
-	"awaiting_session": {"awaiting_session"},
-	"in_session":       {"in_session"},
-	"completed":        {"completed"},
-	"failed":           {"failed"},
+	"awaiting_session", "in_session",
+	"completed", "failed",
 	// The command may have run on the card, nothing confirmed it.
-	"unknown": {"unknown"},
-	"skipped": {"skipped"},
+	"unknown",
+	"skipped",
 }
 
 // normalizePoR decodes a stored PoR with lowercase hex fields and the counter
@@ -225,7 +206,7 @@ type campaignCardView struct {
 
 func newCampaignCardView(v store.CampaignCardView, sequences []int) campaignCardView {
 	out := campaignCardView{
-		CardID: v.CardID, ICCID: v.ICCID, IMSI: v.IMSI, MSISDN: v.MSISDN, Status: apiCardStatus(v.Status),
+		CardID: v.CardID, ICCID: v.ICCID, IMSI: v.IMSI, MSISDN: v.MSISDN, Status: v.Status,
 		TotalSteps: len(sequences), LastError: v.LastError, UpdatedAt: v.UpdatedAt.UTC(), LastMTID: v.LastMsgID,
 		PoR: normalizePoR(v.PoR),
 	}
@@ -322,12 +303,11 @@ func (a *API) listCampaignCards(c *gin.Context) {
 	}
 	filter := store.CampaignCardFilter{CampaignID: id, Page: p.Page, PageSize: p.Size}
 	if status := c.Query("status"); status != "" {
-		statuses, ok := persistedCardStatuses[status]
-		if !ok {
-			a.fail(c, errBadRequest("status must be pending, queued, awaiting_dlr, awaiting_por, completed, failed or skipped."))
+		if !slices.Contains(campaignCardStatuses, status) {
+			a.fail(c, errBadRequest("status must be one of %s.", strings.Join(campaignCardStatuses, ", ")))
 			return
 		}
-		filter.Statuses = statuses
+		filter.Status = status
 	}
 	ctx := c.Request.Context()
 	var n int64

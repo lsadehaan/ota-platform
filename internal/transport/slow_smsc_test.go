@@ -107,7 +107,7 @@ func TestSlowSMSCDoesNotDeadlock(t *testing.T) {
 
 	deadline := time.Now().Add(20 * time.Second)
 	for {
-		waiting := coord.count("awaiting_mo")
+		waiting := coord.count("awaiting_por")
 		if waiting == len(cards) {
 			return
 		}

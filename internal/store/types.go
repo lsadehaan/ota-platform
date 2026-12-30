@@ -20,10 +20,10 @@ type CampaignStats struct {
 	Skipped    int64
 }
 
-// CampaignCardFilter selects cards of one campaign by their persisted status.
+// CampaignCardFilter selects cards of one campaign by their status.
 type CampaignCardFilter struct {
 	CampaignID uuid.UUID
-	Statuses   []string // persisted statuses; empty = all
+	Status     string // empty = all
 	Page       int
 	PageSize   int
 }

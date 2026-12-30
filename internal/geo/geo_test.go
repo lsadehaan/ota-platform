@@ -14,7 +14,7 @@ func TestClassify(t *testing.T) {
 		{"pending", "", "", NotStarted},
 		{"queued", "", "", NotStarted},
 		{"awaiting_dlr", "", "", Waiting},
-		{"awaiting_mo", "not delivered (UNKNOWN); waiting for the card's answer", "", Waiting},
+		{"awaiting_por", "not delivered (UNKNOWN); waiting for the card's answer", "", Waiting},
 		{"in_session", "", "", Waiting},
 		{"completed", "", `{"ok":true}`, Done},
 		{"skipped", "aborted", "", Skipped},

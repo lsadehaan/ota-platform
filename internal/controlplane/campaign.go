@@ -22,9 +22,10 @@ const (
 	schedulerInterval = 5 * time.Second
 )
 
-// Persisted card statuses the control plane reactivates.
+// Card statuses the control plane reactivates, and the campaign statuses its
+// actions start from.
 var (
-	statusesToActivate = []string{"pending", "queued", "activating"}
+	statusesToActivate = []string{"pending", "queued"}
 	startableStatuses  = []string{"draft", "scheduled"}
 	abortableStatuses  = []string{"draft", "scheduled", "running", "paused"}
 )
