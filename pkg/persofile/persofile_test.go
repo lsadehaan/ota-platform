@@ -494,3 +494,32 @@ func TestTemplate(t *testing.T) {
 	}
 	golden(t, "template.csv", f)
 }
+
+// A profile column, a shared IMSI, the ICCID's filler, and more issues than
+// are listed.
+func TestCardFile(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("iccid,imsi,msisdn,profile_name,kic,kid\n")
+	key := strings.Repeat("ab", 16)
+	n := MaxIssues + 50
+	for i := range n {
+		fmt.Fprintf(&b, "7999%015dF,001010000000001,%d,lab,%s,%s\n", i, 1000+i, key, key) // warns: does not start with 89
+	}
+	b.WriteString("7999999999999999999,12,77,lab,xx,\n")
+	f, err := Parse(strings.NewReader(b.String()), Options{LuhnWarnOnly: true, SharedIMSI: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(f.Records) != n || f.Rejected != 1 || f.Errors() == 0 || f.Warnings() < n {
+		t.Fatalf("cards %d rejected %d errors %d warnings %d", len(f.Records), f.Rejected, f.Errors(), f.Warnings())
+	}
+	if r := f.Records[0]; r.Profile != "lab" || !r.ICCIDFiller || strings.HasSuffix(r.ICCID, "F") {
+		t.Fatalf("record %q filler %v profile %q", r.ICCID, r.ICCIDFiller, r.Profile)
+	}
+	if !f.Has(KindProfile) || f.Has(KindKi) {
+		t.Fatal("Has")
+	}
+	if f, _ := Parse(strings.NewReader(b.String()), Options{LuhnWarnOnly: true}); len(f.Records) != 1 {
+		t.Fatalf("%d cards with one IMSI, want 1", len(f.Records))
+	}
+}

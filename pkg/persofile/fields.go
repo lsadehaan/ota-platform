@@ -13,38 +13,39 @@ import (
 type Kind string
 
 const (
-	KindICCID  Kind = "iccid"
-	KindIMSI   Kind = "imsi"
-	KindMSISDN Kind = "msisdn"
-	KindKi     Kind = "ki"  // subscriber key K / Ki
-	KindOPc    Kind = "opc" // MILENAGE OPc (TUAK TOPc)
-	KindOP     Kind = "op"  // MILENAGE OP (TUAK TOP)
-	KindSQN    Kind = "sqn" // initial sequence number
-	KindPIN1   Kind = "pin1"
-	KindPUK1   Kind = "puk1"
-	KindPIN2   Kind = "pin2"
-	KindPUK2   Kind = "puk2"
-	KindADM1   Kind = "adm1"
-	KindADM2   Kind = "adm2"
-	KindACC    Kind = "acc"
-	KindSMSP   Kind = "smsp"
-	KindKIc    Kind = "kic"     // OTA ciphering key (TS 102 225), per key version
-	KindKID    Kind = "kid"     // OTA signing key
-	KindKIK    Kind = "kik"     // OTA key-protection key
-	KindPSK    Kind = "psk"     // SCP81 TLS PSK (GP Amendment B), per key version
-	KindDEK    Kind = "dek"     // SCP81 DEK
-	KindPSKID  Kind = "psk_id"  // SCP81 PSK identity (hex)
-	KindKCV    Kind = "kcv"     // check value of another key column
-	KindKVN    Kind = "kvn"     // key version of the row's key set (key files: one row per card and key set)
-	KindTAR    Kind = "tar"     // TAR(s) served by a key set (hex, several separated by space or |)
-	KindSPI    Kind = "spi"     // SPI the key set is used with (2 bytes hex)
-	KindCntr   Kind = "counter" // initial counter (CNTR) of the key set
-	KindAlg    Kind = "alg"     // algorithm of KIc and KID (aes, 3des, des)
-	KindKIcAlg Kind = "kic_alg" // algorithm of KIc only
-	KindKIDAlg Kind = "kid_alg" // algorithm of KID only
-	KindKeyLen Kind = "keylen"  // key length in bytes of the key set
-	KindExtra  Kind = "extra"   // known but not imported (serial numbers, EF contents, GP keys)
-	KindIgnore Kind = "ignore"  // mapped away by the user
+	KindICCID   Kind = "iccid"
+	KindIMSI    Kind = "imsi"
+	KindMSISDN  Kind = "msisdn"
+	KindKi      Kind = "ki"  // subscriber key K / Ki
+	KindOPc     Kind = "opc" // MILENAGE OPc (TUAK TOPc)
+	KindOP      Kind = "op"  // MILENAGE OP (TUAK TOP)
+	KindSQN     Kind = "sqn" // initial sequence number
+	KindPIN1    Kind = "pin1"
+	KindPUK1    Kind = "puk1"
+	KindPIN2    Kind = "pin2"
+	KindPUK2    Kind = "puk2"
+	KindADM1    Kind = "adm1"
+	KindADM2    Kind = "adm2"
+	KindACC     Kind = "acc"
+	KindSMSP    Kind = "smsp"
+	KindProfile Kind = "profile" // the card's profile in the OTA platform, by name
+	KindKIc     Kind = "kic"     // OTA ciphering key (TS 102 225), per key version
+	KindKID     Kind = "kid"     // OTA signing key
+	KindKIK     Kind = "kik"     // OTA key-protection key
+	KindPSK     Kind = "psk"     // SCP81 TLS PSK (GP Amendment B), per key version
+	KindDEK     Kind = "dek"     // SCP81 DEK
+	KindPSKID   Kind = "psk_id"  // SCP81 PSK identity (hex)
+	KindKCV     Kind = "kcv"     // check value of another key column
+	KindKVN     Kind = "kvn"     // key version of the row's key set (key files: one row per card and key set)
+	KindTAR     Kind = "tar"     // TAR(s) served by a key set (hex, several separated by space or |)
+	KindSPI     Kind = "spi"     // SPI the key set is used with (2 bytes hex)
+	KindCntr    Kind = "counter" // initial counter (CNTR) of the key set
+	KindAlg     Kind = "alg"     // algorithm of KIc and KID (aes, 3des, des)
+	KindKIcAlg  Kind = "kic_alg" // algorithm of KIc only
+	KindKIDAlg  Kind = "kid_alg" // algorithm of KID only
+	KindKeyLen  Kind = "keylen"  // key length in bytes of the key set
+	KindExtra   Kind = "extra"   // known but not imported (serial numbers, EF contents, GP keys)
+	KindIgnore  Kind = "ignore"  // mapped away by the user
 )
 
 // isSerial: a serial number column, which order files use for the ICCID.
@@ -127,8 +128,9 @@ var aliases = map[string]Kind{
 	"PUK2": KindPUK2, "UNBLOCKCHV2": KindPUK2, "PUKCHV2": KindPUK2,
 	"ADM1": KindADM1, "ADM": KindADM1, "PINADM": KindADM1, "PINADM1": KindADM1, "ADMPIN": KindADM1, "ADM1PIN": KindADM1,
 	"ADM2": KindADM2, "PINADM2": KindADM2,
-	"ACC":  KindACC,
-	"SMSP": KindSMSP,
+	"ACC":     KindACC,
+	"SMSP":    KindSMSP,
+	"PROFILE": KindProfile, "PROFILENAME": KindProfile,
 	// Key files: key version of the row, and key set attributes.
 	"KVN": KindKVN, "KEYVERSION": KindKVN, "KEYVERSIONNUMBER": KindKVN, "KEYSETVERSION": KindKVN, "KEYSET": KindKVN,
 	// Serial numbers and similar: known, not imported.
@@ -225,7 +227,7 @@ func kvnOf(s string) int {
 type Mapping map[string]Field
 
 // ParseField parses a canonical field name: iccid, imsi, msisdn, ki, opc,
-// op, sqn, pin1, puk1, pin2, puk2, adm1, adm2, acc, smsp, kic:N, kid:N,
+// op, sqn, pin1, puk1, pin2, puk2, adm1, adm2, acc, smsp, profile, kic:N, kid:N,
 // kik:N, psk:N, dek:N, psk_id:N, kcv:<key field>, extra, ignore. A ":enc"
 // suffix marks the value as encrypted.
 func ParseField(s string) (Field, error) {
@@ -248,7 +250,7 @@ func ParseField(s string) (Field, error) {
 	k := Kind(name)
 	switch k {
 	case KindICCID, KindIMSI, KindMSISDN, KindKi, KindOPc, KindOP, KindSQN, KindPIN1, KindPUK1, KindPIN2, KindPUK2,
-		KindADM1, KindADM2, KindACC, KindSMSP, KindExtra, KindIgnore, KindKVN:
+		KindADM1, KindADM2, KindACC, KindSMSP, KindProfile, KindExtra, KindIgnore, KindKVN:
 		if hasVer {
 			return Field{}, fmt.Errorf("%s takes no key version", name)
 		}

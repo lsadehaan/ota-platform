@@ -233,10 +233,15 @@ export interface CardGroup {
 }
 
 export interface CardImportResult {
+  dry_run: boolean
+  /** Cards in the file. */
+  cards: number
   created: number
   skipped: number
   errors: number
-  details?: string[]
+  details: string[]
+  warnings: string[]
+  preview: { line: number; iccid: string; imsi: string; msisdn: string; profile_name: string }[]
 }
 
 // Files and templates

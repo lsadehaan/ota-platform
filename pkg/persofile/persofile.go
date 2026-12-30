@@ -37,7 +37,7 @@ const (
 	MaxLineLength = 64 << 10
 	MaxRecords    = 1_000_000
 	MaxColumns    = 512
-	MaxIssues     = 1000
+	MaxIssues     = 1000 // listed, of errors and of warnings
 )
 
 // Format of the file.
@@ -130,6 +130,11 @@ type Record struct {
 	ADM2 SecretText `json:"adm2,omitempty"`
 	ACC  string     `json:"acc,omitempty"`
 	SMSP string     `json:"smsp,omitempty"`
+	// Profile names the card's profile in the OTA platform (card imports).
+	Profile string `json:"profile,omitempty"`
+	// ICCIDFiller: the file writes the ICCID with the trailing filler F.
+	// ICCID holds the digits only.
+	ICCIDFiller bool `json:"iccid_filler,omitempty"`
 
 	KeySets []KeySet `json:"keysets,omitempty"`
 	SCP81   []PSKKey `json:"scp81,omitempty"`
@@ -181,10 +186,15 @@ type File struct {
 	KeyFile bool `json:"key_file,omitempty"`
 	// OPcDerived counts cards whose OPc was computed from Options.OP.
 	OPcDerived int `json:"opc_derived,omitempty"`
-	truncated  bool
-	dataLines  int // card lines read, including rejected ones
-	efDecoded  map[string]bool
-	encNames   map[string]bool // "#@ encrypted:" directive
+	// Rejected counts the cards (lines, when a line could not be split) left
+	// out of Records because of errors.
+	Rejected  int `json:"rejected,omitempty"`
+	errors    int // found, also those not listed
+	warnings  int
+	truncated map[string]bool // severities with more issues than are listed
+	dataLines int             // card lines read, including rejected ones
+	efDecoded map[string]bool
+	encNames  map[string]bool // "#@ encrypted:" directive
 	// PSK identity columns that were not hex and were taken as ASCII text
 	asciiIdentity map[string]bool
 }
@@ -196,6 +206,9 @@ type Options struct {
 	// LuhnWarnOnly turns an ICCID check digit mismatch into a warning (some
 	// vendors print ICCIDs without the Luhn digit).
 	LuhnWarnOnly bool
+	// SharedIMSI allows cards with the same IMSI (multi-IMSI profiles, copies
+	// of a card).
+	SharedIMSI bool
 	// PLMN, if set (e.g. "00101"), is the MCC+MNC every IMSI must start with.
 	PLMN string
 	// OP is the operator's MILENAGE OP. Files without OPc get OPc derived
@@ -215,20 +228,20 @@ func (f *File) HeaderValue(key string) string {
 	return ""
 }
 
-// Errors counts error issues.
-func (f *File) Errors() int { return f.count(SevError) }
+// Errors counts the errors found, also those not listed in Issues.
+func (f *File) Errors() int { return f.errors }
 
-// Warnings counts warning issues.
-func (f *File) Warnings() int { return f.count(SevWarning) }
+// Warnings counts the warnings found, also those not listed in Issues.
+func (f *File) Warnings() int { return f.warnings }
 
-func (f *File) count(sev string) int {
-	n := 0
-	for _, i := range f.Issues {
-		if i.Severity == sev {
-			n++
+// Has reports whether a column of the file holds this kind of value.
+func (f *File) Has(k Kind) bool {
+	for _, v := range f.Variables {
+		if v.Mapped && v.field.Kind == k {
+			return true
 		}
 	}
-	return n
+	return false
 }
 
 // OK reports a file without errors.
@@ -253,10 +266,15 @@ func (f *File) Wipe() {
 }
 
 func (f *File) add(line int, sev, field, msg string) {
-	if len(f.Issues) >= MaxIssues {
-		if !f.truncated {
-			f.truncated = true
-			f.Issues = append(f.Issues, Issue{Severity: SevError, Message: fmt.Sprintf("more than %d issues; stopped listing", MaxIssues)})
+	n, what := &f.errors, "errors"
+	if sev == SevWarning {
+		n, what = &f.warnings, "warnings"
+	}
+	*n++
+	if *n > MaxIssues {
+		if !f.truncated[sev] {
+			f.truncated[sev] = true
+			f.Issues = append(f.Issues, Issue{Severity: SevWarning, Message: fmt.Sprintf("more than %d %s; the others are not listed", MaxIssues, what)})
 		}
 		return
 	}
@@ -318,7 +336,7 @@ func Parse(r io.Reader, opts Options) (*File, error) {
 	if opts.Mapping == nil {
 		opts.Mapping = Mapping{}
 	}
-	f := &File{efDecoded: map[string]bool{}, asciiIdentity: map[string]bool{}, encNames: map[string]bool{}}
+	f := &File{efDecoded: map[string]bool{}, asciiIdentity: map[string]bool{}, encNames: map[string]bool{}, truncated: map[string]bool{}}
 	dirKeyID := f.directives(lines)
 	for _, l := range lines {
 		if reVarOut.MatchString(l.text) {
@@ -492,6 +510,7 @@ func (f *File) parseOUT(lines []line) ([]row, error) {
 			}
 			if names == nil {
 				f.errorf(l.n, "", "%d values, but var_Out lists %d variables", len(splitData(l.text, "whitespace")), len(outNames))
+				f.Rejected++
 				continue
 			}
 			f.Separator = sep
@@ -499,6 +518,7 @@ func (f *File) parseOUT(lines []line) ([]row, error) {
 		vals := splitData(l.text, sep)
 		if len(vals) != len(names) {
 			f.errorf(l.n, "", "%d values, but %d variables are listed", len(vals), len(names))
+			f.Rejected++
 			continue
 		}
 		rows = append(rows, row{l.n, vals})
@@ -663,6 +683,7 @@ func (f *File) parseCSV(data []byte, lines []line) ([]row, error) {
 			rec, err := cr.Read()
 			if err != nil {
 				f.errorf(l.n, "", "CSV: %s", csvErr(err))
+				f.Rejected++
 				continue
 			}
 			vals = rec
@@ -675,6 +696,7 @@ func (f *File) parseCSV(data []byte, lines []line) ([]row, error) {
 		}
 		if len(vals) != len(names) {
 			f.errorf(l.n, "", "%d values, but the header has %d columns", len(vals), len(names))
+			f.Rejected++
 			continue
 		}
 		rows = append(rows, row{l.n, vals})
@@ -918,6 +940,7 @@ func (f *File) buildRecords(rows []row, opts Options) {
 		if v.check(&rec) && !bad {
 			f.Records = append(f.Records, rec)
 		} else {
+			f.Rejected++
 			rec.Wipe()
 		}
 	}
@@ -971,6 +994,7 @@ func (f *File) merge(dst, src *Record) bool {
 	dst.MSISDN = same("msisdn", dst.MSISDN, src.MSISDN)
 	dst.ACC = same("acc", dst.ACC, src.ACC)
 	dst.SMSP = same("smsp", dst.SMSP, src.SMSP)
+	dst.Profile = same("profile", dst.Profile, src.Profile)
 	for _, k := range []struct {
 		name     string
 		dst, src *Secret
@@ -1068,6 +1092,7 @@ func (f *File) setField(rec *Record, vr *Variable, raw string, ln, rowKVN int, k
 				f.efDecoded[name] = true
 			}
 		}
+		rec.ICCIDFiller = strings.HasSuffix(strings.ToUpper(raw), "F") && strings.EqualFold(raw, rec.ICCID+"F")
 	case KindIMSI:
 		rec.IMSI = raw
 		if d, ok := imsiFromEF(raw); ok {
@@ -1080,6 +1105,8 @@ func (f *File) setField(rec *Record, vr *Variable, raw string, ln, rowKVN int, k
 		rec.ACC = strings.ToLower(raw)
 	case KindSMSP:
 		rec.SMSP = raw
+	case KindProfile:
+		rec.Profile = raw
 	case KindSQN:
 		n, err := strconv.ParseUint(raw, 0, 64)
 		if err != nil || n >= 1<<48 {

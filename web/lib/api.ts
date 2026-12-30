@@ -289,9 +289,11 @@ export const cardsAPI = {
   checkKeys: (id: string) => post<Campaign>(`${V1}/cards/${id}/check-keys`),
   scp81: (id: string) => one<CardSCP81>(`${V1}/cards/${id}/scp81`),
   messages: (id: string, params?: Params) => list<Message>(`${V1}/cards/${id}/messages`, params),
-  import: (file: File) => {
+  /** Registers the cards of a file; a dry run only checks it. */
+  import: (file: File, dryRun: boolean) => {
     const form = new FormData()
     form.append("file", file)
+    form.append("dry_run", String(dryRun))
     return one<CardImportResult>(`${V1}/cards/import`, { method: "POST", body: form })
   },
   export: () => download(`${V1}/cards/export`, "cards.csv"),

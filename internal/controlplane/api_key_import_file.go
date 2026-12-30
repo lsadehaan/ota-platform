@@ -186,18 +186,7 @@ func keyFileBatch(file *persofile.File, defaultAlg string) (keystore.ImportBatch
 				ck.Keysets = append(ck.Keysets, out)
 			}
 		}
-		for _, p := range r.SCP81 {
-			out := keystore.Keyset{KVN: p.KVN}
-			if len(p.PSK) > 0 {
-				out.Keys = append(out.Keys, keystore.Key{KID: 1, Type: keystore.TypePSK, Value: slices.Clone([]byte(p.PSK)), Line: r.Line})
-			}
-			if len(p.DEK) > 0 {
-				out.Keys = append(out.Keys, keystore.Key{KID: 2, Type: keystore.TypeDEK, Value: slices.Clone([]byte(p.DEK)), Line: r.Line})
-			}
-			if len(out.Keys) > 0 {
-				ck.Keysets = append(ck.Keysets, out)
-			}
-		}
+		ck.Keysets = append(ck.Keysets, scp81Keysets(&r)...)
 		if len(ck.Keysets) == 0 {
 			problems = append(problems, keystore.ImportError{Line: r.Line, ICCID: r.ICCID, Message: "no OTA keys for this card in the file"})
 			continue
@@ -205,6 +194,25 @@ func keyFileBatch(file *persofile.File, defaultAlg string) (keystore.ImportBatch
 		b.Cards = append(b.Cards, ck)
 	}
 	return b, problems
+}
+
+// scp81Keysets are the card's SCP81 key sets with copies of the PSK (KID 1)
+// and the DEK (KID 2).
+func scp81Keysets(r *persofile.Record) []keystore.Keyset {
+	var sets []keystore.Keyset
+	for _, p := range r.SCP81 {
+		out := keystore.Keyset{KVN: p.KVN}
+		if len(p.PSK) > 0 {
+			out.Keys = append(out.Keys, keystore.Key{KID: 1, Type: keystore.TypePSK, Value: slices.Clone([]byte(p.PSK)), Line: r.Line})
+		}
+		if len(p.DEK) > 0 {
+			out.Keys = append(out.Keys, keystore.Key{KID: 2, Type: keystore.TypeDEK, Value: slices.Clone([]byte(p.DEK)), Line: r.Line})
+		}
+		if len(out.Keys) > 0 {
+			sets = append(sets, out)
+		}
+	}
+	return sets
 }
 
 // storeAlg maps the file's algorithm (aes, 3des, des) to the key store's.

@@ -261,9 +261,16 @@ func TestCardValidation(t *testing.T) {
 		"8988211000000000001F,001010000000001,31699999999,cards," + strings.Repeat("ab", 16) + "," + strings.Repeat("cd", 16) + "\n" +
 		"898821100000000010,001010000000010,31600000010,nope," + strings.Repeat("ab", 16) + "," + strings.Repeat("cd", 16) + "\n" +
 		"898821100000000011,001010000000011,31600000011,cards,abcd," + strings.Repeat("cd", 16) + "\n"
+	dry := e.uploadForm("/api/v1/cards/import", bootstrapKey, "cards.csv", csv, map[string]string{"dry_run": "true"}).data()
+	if dry["created"].(float64) != 1 || dry["skipped"].(float64) != 1 || dry["errors"].(float64) != 2 || len(dry["preview"].([]any)) != 2 {
+		t.Fatalf("dry run: %v", dry)
+	}
+	if n := e.count("SELECT count(*) FROM cards WHERE iccid = '898821100000000009'"); n != 0 {
+		t.Fatal("the dry run stored a card")
+	}
 	imp := e.upload("/api/v1/cards/import", bootstrapKey, "cards.csv", csv)
 	d := imp.data()
-	if imp.Status != 200 || d["created"].(float64) != 1 || d["skipped"].(float64) != 1 || d["errors"].(float64) != 2 || len(d["details"].([]any)) != 3 {
+	if imp.Status != 200 || d["created"].(float64) != 1 || d["skipped"].(float64) != 1 || d["errors"].(float64) != 2 || len(d["details"].([]any)) != 2 {
 		t.Fatalf("import: %d %s", imp.Status, imp.Raw)
 	}
 
