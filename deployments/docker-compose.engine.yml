@@ -198,19 +198,6 @@ services:
       - gomodcache:/go/pkg/mod
       - gobuildcache:/root/.cache/go-build
 
-  seed-card-dataset-runner:
-    build:
-      context: ..
-      dockerfile: deployments/toolbox/Dockerfile
-    profiles: ["tools"]
-    working_dir: /workspace
-    entrypoint: ["bash", "-c"]
-    command: ["go run ./cmd/seed-card-dataset "]
-    volumes:
-      - ..:/workspace
-      - gomodcache:/go/pkg/mod
-      - gobuildcache:/root/.cache/go-build
-
 volumes:
   pgdata:
   prometheus-config:

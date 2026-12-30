@@ -56,6 +56,9 @@ From commit `a34374e` / PR #2 and the developer's notes on the host:
 
 ## Reproducing
 
+The seeder and the end-to-end test this run used were removed on 2026-12-30; check out
+`b5d0aa3` to run them.
+
 ```bash
 make engine-up-load                       # on a 4+ core host with Docker
 go run ./cmd/seed-card-dataset -base-url http://localhost:8080 -profiles 1 -cards-per-profile 200000
