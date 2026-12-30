@@ -1,7 +1,7 @@
 # Engine storage and scaling
 
 How the engine uses its database, so that a campaign runs faster, stays fast on a full database, and several engines
-can share the work. Results per step are at the end.
+can share the work.
 
 Status: plan. Each step is its own pull request and is measured before the next one starts.
 
@@ -155,7 +155,8 @@ The API can change states from any engine, in the database, without asking the o
 
 Owners find out by polling: `campaigns.work_rev` goes up with every start and retry, and an engine that has loaded a
 lower number loads the campaign again. A direct call between engines only makes it faster, so a lost call loses nothing.
-While it loads, no card is dropped from memory, and what is in memory wins over what was read.
+While it loads, no card is dropped from memory, and of what is in memory and what was read
+the higher `transition_seq` wins.
 
 ### Memory
 
@@ -228,4 +229,4 @@ Open, for the owner:
 
 ## Results
 
-Filled in by each step.
+In [benchmarks/2026-12-30-engine-storage.md](../benchmarks/2026-12-30-engine-storage.md), with one row per step.
