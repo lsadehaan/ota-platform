@@ -52,9 +52,7 @@ jobs:
         with:
           go-version-file: go.mod
       - name: Vet
-        run: |
-          go vet ./...
-          go vet -tags e2e ./e2e/
+        run: go vet ./...
       - name: Test (a skipped test fails the job)
         run: |
           go test -race -count=1 -timeout 8m -json ./... > test-report.json || true

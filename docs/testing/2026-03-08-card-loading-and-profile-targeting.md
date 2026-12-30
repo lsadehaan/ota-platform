@@ -66,28 +66,8 @@ The exact IDs are in:
 
 ## Seeder command
 
-The dataset was loaded with:
-
-`cmd/seed-card-dataset`
-
-Example:
-
-```bash
-CGO_ENABLED=0 GOCACHE=/tmp/go-build go build -o /tmp/seed-card-dataset ./cmd/seed-card-dataset
-
-docker run --rm \
-  --network deployments_default \
-  -v /tmp/seed-card-dataset:/seed-card-dataset:ro \
-  -v /home/ubuntu/ota-platform:/workspace \
-  alpine:3.20 \
-  sh -lc '/seed-card-dataset \
-    -base-url http://ota-api:8080 \
-    -prefix perf100k2 \
-    -profiles 10 \
-    -cards-per-profile 10000 \
-    -timeout 60m \
-    -out /workspace/docs/testing/perf100k-seed-manifest.json'
-```
+The dataset was loaded with `cmd/seed-card-dataset`, removed on 2026-12-30 (last present in
+`b5d0aa3`).
 
 ## Expected campaign usage
 
