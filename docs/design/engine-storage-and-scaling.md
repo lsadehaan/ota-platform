@@ -151,7 +151,8 @@ The API can change states from any engine, in the database, without asking the o
 
 Owners find out by polling: `campaigns.work_rev` goes up with every start and retry, and an engine that has loaded a
 lower number loads the campaign again. A direct call between engines only makes it faster, so a lost call loses nothing.
-While it loads, no card is dropped from memory, and what is in memory wins over what was read.
+While it loads, no card is dropped from memory, and of what is in memory and what was read
+the higher `transition_seq` wins.
 
 ### Memory
 
