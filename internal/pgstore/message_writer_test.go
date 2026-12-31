@@ -104,6 +104,43 @@ func TestMessageIsItsEvents(t *testing.T) {
 	}
 }
 
+// An SMSC that repeats or corrects a receipt adds rows. The message still
+// counts once, with its last outcome.
+func TestRepeatedReceiptsCountOnce(t *testing.T) {
+	database := testdb.DB(t)
+	ctx := context.Background()
+	q := NewQueryStore(database)
+	since := time.Now().Add(-time.Hour)
+	before, err := q.MessageMetrics(ctx, since)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cardID := uuid.NewString()
+	deleteMessages(t, database, cardID)
+	m := made(cardID)
+	m.CampaignID = uuid.NewString()
+	events := []pipeline.MessageEvent{m}
+	for i, status := range []string{"UNKNOWN", "DELIVRD", "DELIVRD"} {
+		events = append(events, pipeline.MessageEvent{MessageID: m.MessageID, CardID: cardID, CampaignID: m.CampaignID,
+			Event: pipeline.EventReceipt, At: m.At.Add(time.Duration(i+1) * time.Second), DLRStatus: status})
+	}
+	if err := insertMessageEvents(ctx, database, events, zap.NewNop()); err != nil {
+		t.Fatal(err)
+	}
+	after, err := q.MessageMetrics(ctx, since)
+	if err != nil || after.Total-before.Total != 1 || after.MT-before.MT != 1 || after.Delivered-before.Delivered != 1 || after.Undelivered != before.Undelivered {
+		t.Fatalf("metrics %+v, before %+v, %v", after, before, err)
+	}
+	id := uuid.MustParse(m.CampaignID)
+	points, err := q.CampaignThroughput(ctx, id, since)
+	if err != nil || len(points) != 1 || points[0].Sent != 1 || points[0].Delivered != 1 || points[0].Failed != 0 {
+		t.Fatalf("throughput %+v %v", points, err)
+	}
+	if sum, err := q.ErrorSummary(ctx, since, &id); err != nil || len(sum.DLRErrors) != 0 {
+		t.Fatalf("errors %+v %v", sum, err)
+	}
+}
+
 // An event that is waited for is committed at once, with what is queued
 // before it; the flush interval does not matter.
 func TestMessageWriterDurable(t *testing.T) {

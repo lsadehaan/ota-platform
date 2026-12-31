@@ -493,7 +493,9 @@ func (g *InProcessGateway) recordPartDLR(ctx context.Context, m *execstate.SMPPM
 }
 
 // storedParts is the state of a message sent before a restart, from the
-// receipts of its parts in the message log.
+// receipts of its parts in the message log. Whether the outcome of a failed
+// part got as far as the card is not known, so the next receipt reports it
+// again: the executor leaves out what the card already has.
 func (g *InProcessGateway) storedParts(ctx context.Context, m *execstate.SMPPMapping) *multipartState {
 	state := &multipartState{total: m.Parts, resolved: map[int]bool{}}
 	receipts, err := g.coordination.PartReceipts(ctx, m.MsgID)
@@ -502,7 +504,6 @@ func (g *InProcessGateway) storedParts(ctx context.Context, m *execstate.SMPPMap
 	}
 	for _, r := range receipts {
 		state.add(r.Part, r.Status, r.ErrorCode)
-		state.reported = state.reported || pipeline.NotDelivered(r.Status)
 	}
 	return state
 }

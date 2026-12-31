@@ -246,7 +246,7 @@ func (p *Projector) project(ctx context.Context, tx *sql.Tx, campaign string, ca
 			FROM message_events b JOIN message_events e ON e.message_id = b.message_id AND e.sent_at = b.sent_at
 			WHERE b.event = 0 AND b.card_id = u.card_id AND b.campaign_id::text = $1 AND e.serving_node IS NOT NULL
 			  AND b.sent_at >= $3 AND e.sent_at >= $3
-			ORDER BY b.sent_at DESC LIMIT 1) m`, campaign, cards, since)
+			ORDER BY b.sent_at DESC, e.event_at DESC LIMIT 1) m`, campaign, cards, since)
 	if err != nil {
 		return fmt.Errorf("serving switches: %w", err)
 	}
