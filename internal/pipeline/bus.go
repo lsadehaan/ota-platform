@@ -98,6 +98,37 @@ func NewBus(cfg BusConfig) *Bus {
 	}
 }
 
+// Drain returns once all card states and message events that were queued before
+// are committed.
+func (b *Bus) Drain(ctx context.Context) error {
+	done := make(chan error, len(b.CardStates)+len(b.MessageLog))
+	for _, ch := range b.CardStates {
+		select {
+		case ch <- CardStateChange{Done: done}:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	for _, ch := range b.MessageLog {
+		select {
+		case ch <- MessageEvent{Done: done}:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	for range cap(done) {
+		select {
+		case err := <-done:
+			if err != nil {
+				return err
+			}
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
+}
+
 func (b *Bus) Close() {
 	close(b.ActivateCh)
 	close(b.SendSMSCh)

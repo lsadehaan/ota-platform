@@ -12,6 +12,7 @@ import (
 	"go.uber.org/zap"
 	"gorm.io/gorm"
 
+	"ota-platform/internal/cardgroup"
 	"ota-platform/internal/execstate"
 	"ota-platform/internal/executor"
 	"ota-platform/internal/pipeline"
@@ -88,7 +89,7 @@ func (f *cardFixture) setStatus(campaign, status string) {
 func testEngine(t *testing.T, database *gorm.DB) uuid.UUID {
 	t.Helper()
 	id := uuid.MustParse("00000000-0000-7000-8000-00000000e001")
-	if err := database.Exec(`INSERT INTO engines (id, name, expires_at) VALUES (?, 'test', now()) ON CONFLICT DO NOTHING`, id).Error; err != nil {
+	if err := database.Exec(`INSERT INTO engines (id, name, expires_at, groups) VALUES (?, 'test', now(), ARRAY(SELECT generate_series(0, 255))) ON CONFLICT DO NOTHING`, id).Error; err != nil {
 		t.Fatal(err)
 	}
 	return id
@@ -437,7 +438,7 @@ func TestSecondEngineWaitsAndFirstIsFenced(t *testing.T) {
 	// A statement of the first engine under way holds up the takeover.
 	tx := database.Begin()
 	defer tx.Rollback()
-	if err := first.Fence(tx); err != nil {
+	if err := first.Fence(tx, card); err != nil {
 		t.Fatal(err)
 	}
 	if err := database.Exec(`UPDATE engines SET expires_at = now() - INTERVAL '1 second'`).Error; err != nil {
@@ -458,7 +459,7 @@ func TestSecondEngineWaitsAndFirstIsFenced(t *testing.T) {
 	}
 	defer func() { _ = second.GiveUp(ctx) }()
 
-	if err := database.Transaction(first.Fence); !errors.Is(err, ErrNotOwner) {
+	if err := database.Transaction(func(tx *gorm.DB) error { return first.Fence(tx, card) }); !errors.Is(err, ErrNotOwner) {
 		t.Fatalf("fence of the first engine: %v", err)
 	}
 	states := make(chan pipeline.CardStateChange, 1)
@@ -480,9 +481,7 @@ func TestSecondEngineWaitsAndFirstIsFenced(t *testing.T) {
 	if n := storedRows(t, database, camp); n != 1 {
 		t.Fatalf("%d rows, want only the first", n)
 	}
-	var groups int64
-	database.Raw(`SELECT count(*) FROM engine_groups WHERE engine_id = ?`, second.ID()).Scan(&groups)
-	if groups != 256 {
-		t.Fatalf("the second engine has %d groups", groups)
+	if n := len(second.mineNow()); n != cardgroup.Count {
+		t.Fatalf("the second engine has %d groups", n)
 	}
 }

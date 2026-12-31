@@ -9,6 +9,7 @@ import (
 	"go.uber.org/zap"
 	"gorm.io/gorm"
 
+	"ota-platform/internal/cardgroup"
 	"ota-platform/internal/pipeline"
 	"ota-platform/internal/store"
 	"ota-platform/internal/testdb"
@@ -54,7 +55,7 @@ func TestQueriesAreBounded(t *testing.T) {
 			return err
 		}},
 		{"open cards", 2, func() error {
-			_, err := c.readOpenCards(ctx, &ownedCampaign{id: campID, key: camp})
+			_, err := c.readOpenCards(ctx, &ownedCampaign{id: campID, key: camp}, []int16{cardgroup.Of(cardID)})
 			return err
 		}},
 		{"card state", 2, func() error { _, err := q.GetCardState(ctx, cardID); return err }},

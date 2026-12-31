@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -79,6 +80,16 @@ func (c *shardedCache[V]) Delete(key string) {
 	s.mu.Lock()
 	delete(s.m, key)
 	s.mu.Unlock()
+}
+
+// DeleteFunc deletes the entries whose key del names.
+func (c *shardedCache[V]) DeleteFunc(del func(key string) bool) {
+	for i := range c.shards {
+		s := &c.shards[i]
+		s.mu.Lock()
+		maps.DeleteFunc(s.m, func(key string, _ V) bool { return del(key) })
+		s.mu.Unlock()
+	}
 }
 
 // CardWorker processes card events using the coordination store for
@@ -304,6 +315,17 @@ func (w *CardWorker) HandleCardEvent(ctx context.Context, event *pipeline.CardEv
 		}
 	}
 
+	leave, mine := w.enter(event.CardID)
+	if event.Taken != nil {
+		event.Taken <- mine
+	}
+	if !mine {
+		// Its new owner has what is stored of the card and goes on from there:
+		// cards to send, and answers that do not come.
+		w.logger.Debug("the card belongs to another engine", zap.String("type", event.Type), zap.String("card_id", event.CardID))
+		return nil
+	}
+
 	var out *outgoingSMS
 	unlock := lockCard(event.CardID)
 	switch event.Type {
@@ -323,10 +345,18 @@ func (w *CardWorker) HandleCardEvent(ctx context.Context, event *pipeline.CardEv
 		w.logger.Warn("unknown event type", zap.String("type", event.Type))
 	}
 	unlock()
+	leave() // the SMS is stored: it can go out while the card changes its engine
 	if out != nil {
 		handleErr = w.sendSMS(ctx, event, out)
 	}
 	return handleErr
+}
+
+func (w *CardWorker) enter(cardID string) (leave func(), mine bool) {
+	if w.leases == nil {
+		return func() {}, true
+	}
+	return w.leases.Enter(cardID)
 }
 
 // outgoingSMS is an SMS that handleActivate prepared and stored as sent.
@@ -343,6 +373,11 @@ type outgoingSMS struct {
 func (w *CardWorker) sendSMS(ctx context.Context, event *pipeline.CardEvent, out *outgoingSMS) error {
 	opStart := time.Now()
 	if err := w.smsProducer.Publish(ctx, out.msg); err != nil {
+		leave, mine := w.enter(event.CardID)
+		if !mine {
+			return err // its new owner sends the packet again when no answer comes
+		}
+		defer leave()
 		defer lockCard(event.CardID)()
 		w.logEvent(ctx, messageEvent(event, out.msg.MsgID, pipeline.EventNotSent, "send_failed", err.Error()))
 		if st, gerr := w.coord.GetCardState(ctx, event.CampaignID, event.CardID); gerr != nil || st == nil ||
@@ -1658,6 +1693,10 @@ func (w *CardWorker) loadCampaignContext(ctx context.Context, campaignID string)
 func (w *CardWorker) InvalidateCampaignCache(campaignID string) {
 	w.campaignCache.Delete(campaignID)
 }
+
+// ForgetCards drops the cached keys of the cards that gone names: another
+// engine works on them now and can change their keys.
+func (w *CardWorker) ForgetCards(gone func(cardID string) bool) { w.cardKeyCache.DeleteFunc(gone) }
 
 // StartCacheSweeper runs a background goroutine that periodically evicts
 // expired campaign context entries. Call once at startup; stops when ctx

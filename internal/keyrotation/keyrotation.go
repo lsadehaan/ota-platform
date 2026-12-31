@@ -100,9 +100,9 @@ type Rotator struct {
 	fence Fence
 }
 
-// Fence fails when the engine no longer owns its cards, and keeps it the owner
+// Fence fails when the engine does not own the card, and keeps it the owner
 // until the transaction ends (pgstore.Owner.Fence).
-type Fence func(tx *gorm.DB) error
+type Fence func(tx *gorm.DB, cardID string) error
 
 // New returns a Rotator over the key store. fence is needed to record answers.
 func New(keys *keystore.Store, db *gorm.DB, fence Fence) *Rotator {
@@ -110,10 +110,10 @@ func New(keys *keystore.Store, db *gorm.DB, fence Fence) *Rotator {
 }
 
 // fenced runs a change of a card's keys in a transaction. An engine that lost
-// its cards must not make one: their new owner may have decided otherwise.
-func (r *Rotator) fenced(ctx context.Context, change func(tx *gorm.DB) error) error {
+// the card must not make one: its new owner may have decided otherwise.
+func (r *Rotator) fenced(ctx context.Context, cardID string, change func(tx *gorm.DB) error) error {
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := r.fence(tx); err != nil {
+		if err := r.fence(tx, cardID); err != nil {
 			return err
 		}
 		return change(tx)
@@ -218,7 +218,7 @@ func (r *Rotator) Confirm(ctx context.Context, cardID string, toKVN byte, respon
 	if err != nil {
 		return "", err
 	}
-	err = r.fenced(ctx, func(tx *gorm.DB) error {
+	err = r.fenced(ctx, id.String(), func(tx *gorm.DB) error {
 		from, err := lockCard(tx, id)
 		if err != nil {
 			return err
@@ -332,7 +332,7 @@ func (r *Rotator) Activate(ctx context.Context, cardID string, kvn byte, why str
 	if err != nil {
 		return err
 	}
-	return r.fenced(ctx, func(tx *gorm.DB) error {
+	return r.fenced(ctx, id.String(), func(tx *gorm.DB) error {
 		from, err := lockCard(tx, id)
 		if err != nil {
 			return err
@@ -353,7 +353,7 @@ func (r *Rotator) KeepCurrent(ctx context.Context, cardID string, pending bool, 
 	if err != nil {
 		return err
 	}
-	return r.fenced(ctx, func(tx *gorm.DB) error {
+	return r.fenced(ctx, id.String(), func(tx *gorm.DB) error {
 		if !pending {
 			res := tx.Exec(`UPDATE cards SET key_state = NULL, key_state_at = NULL WHERE id = ? AND key_state IS NOT NULL`, id)
 			if res.Error != nil || res.RowsAffected == 0 {
@@ -375,7 +375,7 @@ func (r *Rotator) NeedsAttention(ctx context.Context, cardID, why string) error 
 	if err != nil {
 		return err
 	}
-	return r.fenced(ctx, func(tx *gorm.DB) error {
+	return r.fenced(ctx, id.String(), func(tx *gorm.DB) error {
 		if err := tx.Exec(`UPDATE cards SET key_state = ?, key_state_at = now() WHERE id = ?`, StateNeedsAttention, id).Error; err != nil {
 			return err
 		}

@@ -10,12 +10,15 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
 	"go.uber.org/zap"
 	"gorm.io/gorm"
 
+	"ota-platform/internal/cardgroup"
+	"ota-platform/internal/cluster"
 	"ota-platform/internal/db"
 	"ota-platform/internal/execstate"
 	"ota-platform/internal/executor"
@@ -24,21 +27,15 @@ import (
 )
 
 const (
-	claimLife      = 15 * time.Second
-	claimRenew     = 3 * time.Second
 	campaignsEvery = 500 * time.Millisecond
-	// engineLock is the advisory lock for changes of who owns the groups.
-	engineLock = 74_212
 	// firstStep is the sequence of every campaign's first command.
 	firstStep = 1
 )
 
-// ErrNotOwner: this engine's claim is gone, another one owns its cards.
-var ErrNotOwner = errors.New("this engine no longer owns its cards")
-
-// Owner is the engine's claim on its cards and its memory of them.
+// Owner is the engine's claim on its cards and its memory of them. How the
+// engines share the cards is in engines.go.
 //
-// It knows every card of a running or paused campaign that has not ended:
+// It knows each of its cards in a running or paused campaign that has not ended:
 // whether it still has to be sent, what it waits for, and in which campaign it
 // is busy. Nobody else changes these cards. So a card is sent to, answered and
 // timed out without reading the database, which only gets the new states.
@@ -52,7 +49,19 @@ type Owner struct {
 	logger *zap.Logger
 	poke   chan struct{}
 
+	sharing      Sharing
 	stopRenewing context.CancelFunc // set by Start
+	onLost       func(error)        // set by Start
+	unready      atomic.Bool
+	engines      atomic.Pointer[[]cluster.Engine]
+
+	gates   [cardgroup.Count]groupGate
+	owned   atomic.Int32 // gates that are mine
+	leaving []int16      // no longer mine and still in the engine's row
+
+	// loads is held for reading while a campaign is loaded, and for writing
+	// while the groups in memory change.
+	loads sync.RWMutex
 
 	mu    sync.RWMutex
 	camps map[uuid.UUID]*ownedCampaign
@@ -122,136 +131,6 @@ func NewOwner(database *gorm.DB, name string, logger *zap.Logger) *Owner {
 // ID is the engine's id, new at every start.
 func (o *Owner) ID() uuid.UUID { return o.id }
 
-// Start claims all card groups, waiting while another engine has them, and
-// loads the unfinished campaigns. The claim is renewed until GiveUp; onLost is
-// called when it is gone.
-func (o *Owner) Start(ctx context.Context, onLost func(error)) error {
-	for {
-		other, err := o.claim(ctx)
-		if err != nil {
-			return fmt.Errorf("claim the card groups: %w", err)
-		}
-		if other == "" {
-			break
-		}
-		o.logger.Warn("another engine works on this database, waiting until it stops or its claim ends", zap.String("engine", other))
-		select {
-		case <-time.After(time.Second):
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
-	renewing, stop := context.WithCancel(context.WithoutCancel(ctx))
-	o.stopRenewing = stop
-	go o.renew(renewing, onLost) // now: the loading can take longer than the claim lives
-	if err := o.refresh(ctx, true); err != nil {
-		_ = o.GiveUp(context.WithoutCancel(ctx))
-		return err
-	}
-	return nil
-}
-
-func (o *Owner) renew(ctx context.Context, onLost func(error)) {
-	ticker := time.NewTicker(claimRenew)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
-		once, cancel := context.WithTimeout(ctx, claimLife)
-		res := o.db.WithContext(once).Exec(`UPDATE engines SET expires_at = now() + make_interval(secs => ?) WHERE id = ?`, claimLife.Seconds(), o.id)
-		cancel()
-		switch {
-		case ctx.Err() != nil:
-			return
-		case res.Error != nil:
-			o.logger.Error("renew the engine's claim", zap.Error(res.Error))
-		case res.RowsAffected == 0:
-			onLost(ErrNotOwner)
-			return
-		}
-	}
-}
-
-// claim registers the engine with all groups. It returns the name of the
-// engine that has them, if any.
-func (o *Owner) claim(ctx context.Context) (string, error) {
-	var others []string
-	err := o.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Exec(`SELECT pg_advisory_xact_lock(?)`, engineLock).Error; err != nil {
-			return err
-		}
-		// Waits for what the expired engine is just storing. After the commit
-		// it stores nothing more, so what is loaded then is all there is.
-		if err := tx.Exec(`DELETE FROM engines WHERE expires_at < now()`).Error; err != nil {
-			return err
-		}
-		if err := tx.Raw(`SELECT name FROM engines`).Scan(&others).Error; err != nil || len(others) > 0 {
-			return err
-		}
-		if err := tx.Exec(`INSERT INTO engines (id, name, expires_at) VALUES (?, ?, now() + make_interval(secs => ?))`,
-			o.id, o.name, claimLife.Seconds()).Error; err != nil {
-			return err
-		}
-		return tx.Exec(`UPDATE engine_groups SET engine_id = ?`, o.id).Error
-	})
-	if err != nil || len(others) == 0 {
-		return "", err
-	}
-	return others[0], nil
-}
-
-// GiveUp ends the claim. Nothing may be stored any more.
-func (o *Owner) GiveUp(ctx context.Context) error {
-	o.stopRenewing()
-	return o.db.WithContext(ctx).Exec(`DELETE FROM engines WHERE id = ?`, o.id).Error
-}
-
-// Fence fails with ErrNotOwner unless the engine has its claim, and keeps it
-// from being taken away until the transaction ends.
-func (o *Owner) Fence(tx *gorm.DB) error {
-	var ids []uuid.UUID
-	// An engine that freezes now must not keep the claim for ever.
-	if err := tx.Exec(`SET LOCAL idle_in_transaction_session_timeout = '10s'`).Error; err != nil {
-		return err
-	}
-	if err := tx.Raw(`SELECT id FROM engines WHERE id = ? FOR KEY SHARE`, o.id).Scan(&ids).Error; err != nil {
-		return fmt.Errorf("check the engine's claim: %w", err)
-	}
-	if len(ids) == 0 {
-		return ErrNotOwner
-	}
-	return nil
-}
-
-// Run follows the campaigns until ctx ends.
-func (o *Owner) Run(ctx context.Context) {
-	ticker := time.NewTicker(campaignsEvery)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		case <-o.poke:
-		}
-		if err := o.refresh(ctx, false); err != nil && ctx.Err() == nil {
-			o.logger.Error("read the running campaigns", zap.Error(err))
-		}
-	}
-}
-
-// Poke makes the owner look at the campaigns now: one was started, paused or
-// aborted.
-func (o *Owner) Poke() {
-	select {
-	case o.poke <- struct{}{}:
-	default:
-	}
-}
-
 type campaignRow struct {
 	ID         uuid.UUID       `gorm:"column:id"`
 	Status     string          `gorm:"column:status"`
@@ -274,6 +153,10 @@ func (o *Owner) refresh(ctx context.Context, wait bool) error {
 		return err
 	}
 	var loads []func() error
+	mayLoad := o.loads.TryRLock() // else the groups are just changing: next time
+	if mayLoad {
+		defer o.loads.RUnlock()
+	}
 	order := make([]*ownedCampaign, 0, len(rows))
 	o.mu.Lock()
 	camps := make(map[uuid.UUID]*ownedCampaign, len(rows))
@@ -289,7 +172,7 @@ func (o *Owner) refresh(ctx context.Context, wait bool) error {
 			c.planAgain()
 		}
 		c.status = r.Status
-		if c.workRev != r.WorkRev && !c.loading {
+		if mayLoad && c.workRev != r.WorkRev && !c.loading {
 			c.loading = true
 			rev := r.WorkRev // read before the states: a later change loads again
 			loads = append(loads, func() error { return o.load(ctx, c, rev) })
@@ -313,7 +196,9 @@ func (o *Owner) refresh(ctx context.Context, wait bool) error {
 			}
 			continue
 		}
+		o.loads.RLock() // held by this call too, so it does not wait
 		go func() {
+			defer o.loads.RUnlock()
 			if err := load(); err != nil && ctx.Err() == nil {
 				o.logger.Error("load the cards of a campaign, trying again", zap.Error(err))
 			}
@@ -345,7 +230,7 @@ type loadedCard struct {
 // new to the memory.
 func (o *Owner) load(ctx context.Context, c *ownedCampaign, rev int64) error {
 	started := time.Now()
-	rows, err := o.readOpenCards(ctx, c)
+	rows, err := o.readOpenCards(ctx, c, o.mineNow())
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.loading = false
@@ -358,37 +243,74 @@ func (o *Owner) load(ctx context.Context, c *ownedCampaign, rev int64) error {
 	if err != nil {
 		return err // workRev is still the old one: the next refresh loads again
 	}
-	firstLoad := c.cards == nil
-	if firstLoad {
-		c.cards = make([]uuid.UUID, 0, len(rows))
-	}
 	added := 0
-	for i := range rows {
-		r := &rows[i]
-		if firstLoad {
-			c.cards = append(c.cards, r.id)
-			if r.untouched() {
-				c.marks = append(c.marks, cardWaits)
+	if c.cards == nil {
+		added = c.merge(rows)
+	} else {
+		for i := range rows {
+			if have := c.look(rows[i].id); have == nil || have.state.TransitionSeq < rows[i].state.TransitionSeq { // else the memory is ahead
+				c.know(&rows[i])
 				added++
-				continue
 			}
-			c.marks = append(c.marks, cardTouched)
-		} else if have := c.look(r.id); have != nil && have.state.TransitionSeq >= r.state.TransitionSeq {
-			continue // the memory is ahead of what was read
 		}
-		if n, ok := c.find(r.id); ok {
-			c.marks[n] = cardTouched
-		}
-		st := r.state
-		c.touched[r.id] = &ownedCard{state: &st, at: r.at, holds: r.busy()}
-		if st.Status == "pending" || st.Status == "queued" {
-			c.todo = append(c.todo, r.id)
-		}
-		added++
 	}
 	c.workRev = rev
 	o.logger.Info("campaign loaded", zap.String("campaign_id", c.key), zap.Int("cards", added), zap.Duration("took", time.Since(started)))
 	return nil
+}
+
+// know takes in a card that something has happened to.
+func (c *ownedCampaign) know(r *loadedCard) {
+	if n, ok := c.find(r.id); ok {
+		c.marks[n] = cardTouched
+	}
+	st := r.state
+	c.touched[r.id] = &ownedCard{state: &st, at: r.at, holds: r.busy()}
+	if st.Status == "pending" || st.Status == "queued" {
+		c.todo = append(c.todo, r.id)
+	}
+}
+
+// merge adds the open cards of groups that were not in memory; rows is sorted.
+// The planner then starts from the first card again.
+func (c *ownedCampaign) merge(rows []loadedCard) int {
+	cards, marks := make([]uuid.UUID, 0, len(c.cards)+len(rows)), make([]cardMark, 0, len(c.cards)+len(rows))
+	n := 0
+	for i := range rows {
+		for ; n < len(c.cards) && bytes.Compare(c.cards[n][:], rows[i].id[:]) < 0; n++ {
+			cards, marks = append(cards, c.cards[n]), append(marks, c.marks[n])
+		}
+		cards, marks = append(cards, rows[i].id), append(marks, cardWaits)
+	}
+	c.cards, c.marks, c.next = append(cards, c.cards[n:]...), append(marks, c.marks[n:]...), 0
+	for i := range rows {
+		if !rows[i].untouched() {
+			c.know(&rows[i])
+		}
+	}
+	return len(rows)
+}
+
+// forget drops the cards of the groups.
+func (c *ownedCampaign) forget(gone *[cardgroup.Count]bool) {
+	n, next := 0, c.next
+	for i, id := range c.cards {
+		if gone[cardgroup.Of(id)] {
+			if i < c.next {
+				next--
+			}
+			continue
+		}
+		c.cards[n], c.marks[n] = id, c.marks[i]
+		n++
+	}
+	c.cards, c.marks, c.next = c.cards[:n], c.marks[:n], next
+	for id := range c.touched {
+		if gone[cardgroup.Of(id)] {
+			delete(c.touched, id)
+		}
+	}
+	c.todo = slices.DeleteFunc(c.todo, func(id uuid.UUID) bool { return gone[cardgroup.Of(id)] })
 }
 
 func (r *loadedCard) untouched() bool {
@@ -402,14 +324,17 @@ func (r *loadedCard) busy() bool {
 	return waitsForAnswer(st.Status) || st.Status == "pending" && (st.CurrentStep > firstStep || st.RetryCount > 0 || st.Counter != 0)
 }
 
-func (o *Owner) readOpenCards(ctx context.Context, c *ownedCampaign) ([]loadedCard, error) {
+// readOpenCards reads the campaign's cards of the groups that have not ended,
+// sorted by id.
+func (o *Owner) readOpenCards(ctx context.Context, c *ownedCampaign, groups []int16) ([]loadedCard, error) {
 	since, err := CampaignSince(ctx, o.db, c.id)
 	if err != nil {
 		return nil, err
 	}
 	rows, err := o.db.WithContext(ctx).Raw(`
 		SELECT card_id, status, current_step, retry_count, transition_seq, counter, COALESCE(last_msg_id::text, ''), may_have_run, updated_at
-		FROM campaign_cards(?, ?) WHERE status NOT IN ('completed', 'failed', 'unknown', 'skipped')`, c.id, since).Rows()
+		FROM campaign_cards(?, ?) WHERE card_group = ANY(?::smallint[]) AND status NOT IN ('completed', 'failed', 'unknown', 'skipped')`,
+		c.id, since, pgArray(groups)).Rows()
 	if err != nil {
 		return nil, fmt.Errorf("read the open cards of campaign %s: %w", c.key, err)
 	}

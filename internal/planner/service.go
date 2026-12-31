@@ -23,6 +23,11 @@ type Work interface {
 	// TakeCards returns activations for the campaign's next n cards: none if
 	// it has no more or does not run.
 	TakeCards(campaignID string, n int) []pipeline.CardEvent
+	// Mine is false once another engine has the card.
+	Mine(cardID string) bool
+	// EnterAll starts work on the cards that this engine has and returns them.
+	// It keeps them until leave is called.
+	EnterAll(cards []pipeline.CardEvent) (mine []pipeline.CardEvent, leave func())
 }
 
 // Preloader reads the keys and counters of many cards at once into the
@@ -150,11 +155,17 @@ func (s *Service) publish(ctx context.Context, campaignID string, cards []pipeli
 	// with its reason. It is slower, so it is an error in the log and in
 	// ota.planner.preload_failures.
 	if s.preloader != nil {
+		// Keys and counters may only be cached while the cards are here: an
+		// engine that has them in between can change both.
+		mine, leave := s.work.EnterAll(cards)
+		cards = mine
 		ids := make([]string, len(cards))
 		for i, ev := range cards {
 			ids[i] = ev.CardID
 		}
-		if err := s.preloader.PreloadCards(ctx, campaignID, ids); err != nil {
+		err := s.preloader.PreloadCards(ctx, campaignID, ids)
+		leave()
+		if err != nil {
 			if ctx.Err() != nil {
 				return false
 			}
@@ -166,6 +177,9 @@ func (s *Service) publish(ctx context.Context, campaignID string, cards []pipeli
 		}
 	}
 	for _, event := range cards {
+		if !s.work.Mine(event.CardID) {
+			continue // it must not use up the throttle
+		}
 		err := s.link.Wait(ctx)
 		if err == nil {
 			err = s.windows.Wait(ctx, campaignID)

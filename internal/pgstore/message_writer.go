@@ -164,6 +164,9 @@ func insertMessageEvents(ctx context.Context, database *gorm.DB, events []pipeli
 	)
 	for i := range events {
 		ev := &events[i]
+		if ev.MessageID == "" {
+			continue // a Bus.Drain
+		}
 		id, err := uuid.Parse(ev.MessageID)
 		card, cardErr := uuid.Parse(ev.CardID)
 		if err != nil || cardErr != nil {
