@@ -180,5 +180,5 @@ func campaignCount(n int64) string {
 
 // deletedFrom says whether a campaign with this start is from before the time.
 func deletedFrom(start time.Time, before *time.Time) bool {
-	return before != nil && start.Add(-time.Hour).Before(*before)
+	return before != nil && start.Before(*before)
 }
