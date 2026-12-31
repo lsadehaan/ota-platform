@@ -1,9 +1,6 @@
 services:
   ota-engine:
     environment:
-      ENGINE_ACTIVATE_WORKERS: "128"
-      ENGINE_DLR_WORKERS: "64"
-      ENGINE_MO_WORKERS: "64"
       ENGINE_CHANNEL_BUFFER: "20000"
       SMPP_CONNECTIONS: "12"
       SMPP_WINDOW_SIZE: "200"

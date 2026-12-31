@@ -71,7 +71,7 @@ func loadConfig() (engineConfig, error) {
 			MaxBatch:      e.Int("ENGINE_MSG_WRITER_BATCH", 10000),
 			FlushInterval: e.Duration("ENGINE_MSG_WRITER_FLUSH_MS", 2000, time.Millisecond),
 		},
-		activateWorkers: e.Int("ENGINE_ACTIVATE_WORKERS", 64),
+		activateWorkers: e.Int("ENGINE_ACTIVATE_WORKERS", 192),
 		dlrWorkers:      e.Int("ENGINE_DLR_WORKERS", 1024),
 		moWorkers:       e.Int("ENGINE_MO_WORKERS", 1024),
 		responseTimeout: e.Duration("ENGINE_RESPONSE_TIMEOUT_SEC", 120, time.Second),

@@ -101,18 +101,53 @@ length but repeated content, so real messages compress less.
 Migration of the 49.6 million rows with the engine stopped: (b) 580 s, (c) 40 s, (d) under 1 s. The old chunks
 are compressed afterwards, in the background.
 
+## Cards that answer
+
+The runs above send one command per card and ask for no answer. `tools/bench/simcard` is an SMSC with cards behind it:
+each card has its keys, refuses a counter that is not higher than the last one, notes what it ran and answers. Same host,
+200,000 cards, empty database, network delay 50 to 100 ms.
+
+| Commands | Answer | Engine | Cards/s | Time per card 50 % / 99 % | Postgres per card | Engine per card |
+|---|---|---|---|---|---|---|
+| 1 | none | (d) | 4,983 and 4,696 | 0.09 / 0.15 s | 0.46 ms | 0.27 ms |
+| 2 | in the receipt | (d) | 1,717 and 1,754 | 0.25 s / – | 1.32 ms | 0.68 ms |
+| 2 | in an SMS of its own | (d) | 660 and 631 | 114 / 125 s | 4.6 ms | – |
+| 1 | none | after | 5,878 and 5,969 | 0.13 / 0.4 s | 0.39 ms | 0.24 ms |
+| 2 | in the receipt | after | 2,077 and 2,075 | 0.58 / 1.0 s | 1.06 ms | 0.64 ms |
+| 2 | in an SMS of its own | after | 1,639 and 1,628 | 0.75 / 1.4 s | 1.30 ms | 0.82 ms |
+
+With answers in SMS of their own (d) was slow, and cards waited two minutes in a queue of the engine. Three things were
+wrong:
+
+- **The connection pool.** Of the 25 connections 10 stayed open when idle. Under load the engine opened and closed about
+  90 a second, and starting a session costs Postgres more than most queries. This alone took it from 911 to 1,375 cards/s
+  and Postgres from 3 ms to 1.6 ms per card.
+- **Workers.** An answer waits until it is on disk before the card goes on, so many must be able to wait together:
+  1,024 instead of 64 and 128.
+- **The writer of the message history** did not collect enough events per write when somebody waited for each.
+
+`ENGINE_ACTIVATE_WORKERS` is now 192 instead of 64. With 64, 1 command and no answer: 4,895 cards/s, 0.09 / 0.17 s per
+card. With 256: 6,119 cards/s, 0.16 / 0.55 s.
+
 ## Faults
 
-`tools/bench/faults.py`, 100,000 cards, one engine working at a time, 8 shared vCPU, `synchronous_commit=off` on the
-server. Each fault came when about 30 % of the cards had ended.
+`tools/bench/faults.py` with `simcard`: 100,000 cards, two commands each, answers in SMS of their own, 1 % of the SMS
+lost or without a receipt and answer. One engine works at a time, 8 shared vCPU, `synchronous_commit=off` on the server.
+Each fault came when a quarter of the cards had ended. The cards' own record was compared with the engine's.
 
-| Fault | Cards completed | Sent again, same counter | Cards with two counters | Totals equal the states |
-|---|---|---|---|---|
-| `kill -9` of the engine, new engine after 14 s | 100,000 | 810 | 0 | yes |
-| Engine frozen past its claim, second one takes over, the first one woken: it stops | 100,000 | 898 | 0 | yes |
-| `kill -9` of Postgres | 100,000 | 0 | 0 | yes |
-| `kill -9` of the SMSC, back after 10 s | 100,000 | 779 | 0 | yes |
-| `kill -9` of the engine with two campaigns over the same cards | 2 x 100,000 | not counted | 0, and no card in both at once | yes |
+| Fault | Completed | Unknown | Commands sent again, same counter | Ran twice, in the wrong order or not at all | Totals equal the states |
+|---|---|---|---|---|---|
+| `kill -9` of the engine, a new one after 14 s | 98,383 | 1,617 | 9,400 | 0 | yes |
+| Engine frozen past its claim, a second one takes over, the first one woken: it stops | 83,422 | 16,578 | 40,748 | 0 | yes |
+| `kill -9` of Postgres | 94,526 | 5,474 | 6,404 | 0 | yes |
+| The SMSC drops all links for 10 s | 99,025 | 975 | 2,017 | 0 | yes |
+| `kill -9` of the engine with two campaigns over the same cards | 98,985 of the first | 1,015 | 2,013 | 0, and no card in both at once | yes |
 
-The counters are read from the database. The mock SMSC does not check them as a card does, and a power failure of the
-server was not tested.
+"Unknown" is a card whose answer never came: it may have run the command, and the engine says so. About 1,000 to 1,600
+follow from the lost SMS. The rest comes from the short response timeout of this test, 15 s: an answer that the SMSC had
+given to an engine that died comes again after up to 30 s, too late. The default timeout is 120 s.
+
+Before the change to the workers, 26 % were unknown after `kill -9`: answers had been acknowledged to the SMSC while they
+waited in the engine's memory. Now an answer is acknowledged when a worker has it.
+
+A power failure of the server was not tested.

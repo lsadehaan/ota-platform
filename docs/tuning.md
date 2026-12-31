@@ -13,9 +13,11 @@ are 5,000 per second, more than the engine and its database can feed.
 ## The usual bottleneck
 
 It is the database, not a window. On one server with 4 dedicated x86 cores for everything (December 2026) a campaign
-ran at about 5,000 cards per second, with an empty database and with 50 million old rows alike. Postgres used 0.5 ms of
+ran at about 5,900 cards per second, with an empty database and with 50 million old rows alike. Postgres used 0.5 ms of
 one core per card and the engine 0.3 ms. Each send waits until it is on disk, so the speed also depends on the disk and
-on `ENGINE_ACTIVATE_WORKERS`: 192 instead of 64 gave 6,500. A larger window changes nothing then. Details:
+on `ENGINE_ACTIVATE_WORKERS`. A larger window changes nothing then. A card that answers costs more: with two commands
+and an answer to each, it was about 2,100 cards per second with the answer in the delivery receipt and 1,600 with the
+answer in an SMS of its own. Details:
 [benchmarks/2026-12-30-engine-storage.md](benchmarks/2026-12-30-engine-storage.md).
 
 ## The engine and its database
@@ -39,9 +41,9 @@ on `ENGINE_ACTIVATE_WORKERS`: 192 instead of 64 gave 6,500. A larger window chan
 | Throttle of a campaign | none | the same for one campaign | | other campaigns or the network need room | |
 | `SMPP_SUBMIT_TIMEOUT_SEC` | 60 | wait for a place in the window | | | too short: a card counts as failed although nothing was sent |
 | `ENGINE_RESPONSE_TIMEOUT_SEC` | 120 | wait for the receipt or the card's answer | the network is slow, or phones answer late | | too short: cards end as unknown although the answer comes. go-smsc waits up to 120 s for one delivery and tries absent phones for a day |
-| `DB_MAX_OPEN_CONNS` | 25 | connections to Postgres | they are all in use and Postgres has CPU left | Postgres has few cores | more connections than Postgres can work on make each query slower. In one measurement 80 instead of 25 changed nothing |
-| `ENGINE_ACTIVATE_WORKERS` | 64 | cards prepared at the same time. Each waits until its send is on disk | `activate` in the queues grows and there is CPU left | | database load |
-| `ENGINE_DLR_WORKERS`, `ENGINE_MO_WORKERS` | 128, 64 | receipts and answers handled at the same time | `dlr` or `mo` in the queues grows | | database load |
+| `DB_MAX_OPEN_CONNS` | 25 | connections to Postgres. They stay open: a new one costs Postgres more than most queries | they are all in use and Postgres has CPU left | Postgres has few cores | more connections than Postgres can work on make each query slower. In one measurement 80 instead of 25 changed nothing |
+| `ENGINE_ACTIVATE_WORKERS` | 192 | cards prepared at the same time. Each waits until its send is on disk | the disk is slow and there is CPU left | the time per card matters more than the campaign | more sends share one write to the disk, and each waits a little longer: 192 instead of 64 gave 20 per cent more cards per second, and half of the cards were done in 0.13 s instead of 0.09 s, or in 0.6 s instead of 0.25 s with two commands and answers |
+| `ENGINE_DLR_WORKERS`, `ENGINE_MO_WORKERS` | 1024 | receipts and answers handled at the same time. They mostly wait for the disk | | | memory, a few KB each. The SMSC gets its acknowledgement when a worker has the message: after a crash it sends the others again |
 | `ENGINE_STATE_WRITER_WORKERS`, `_BATCH`, `_FLUSH_MS` | 4, 10,000, 2,000 | how card states go to the database | `card_state` in the queues grows | a shorter delay until the console shows a state | |
 | `ENGINE_MSG_WRITER_WORKERS`, `_BATCH`, `_FLUSH_MS` | 4, 10,000, 2,000 | the same for the message history | `message_log` in the queues grows | | |
 | `PLANNER_POLL_INTERVAL_MS` | 500 | how often the planner looks for campaigns to start | | | |
