@@ -96,9 +96,9 @@ func (o *Owner) readStored(ctx context.Context, c *ownedCampaign, rows []loadedC
 	var wanted []message
 	for i := range rows {
 		r := &rows[i]
-		// Nothing was sent in this step, or the trigger was answered and the
-		// card opens its session.
-		if r.state.Counter == 0 || r.state.Status == "awaiting_session" || r.state.Status == "in_session" {
+		// Nothing was sent in this step, or the card is in its session: then the
+		// answer to the trigger is only a record.
+		if r.state.Counter == 0 || r.state.Status == "in_session" {
 			continue
 		}
 		ids := r.state.MayHaveRun
@@ -143,26 +143,35 @@ func (o *Owner) storedOf(ctx context.Context, c *ownedCampaign, ids []string, fr
 		return nil, err
 	}
 	// The answer to a message says more than its receipt: it comes first, and
-	// the receipt is left out then.
+	// the receipt is left out then. The last row is the message itself, for the
+	// key set in its KIc or KID (TS 102 225 5.1.2, octets 6 and 7 of the packet).
 	res, err := o.db.WithContext(ctx).Raw(`
-		SELECT message_id, event, COALESCE(dlr_status, ''), COALESCE(error_code, ''), deliver_report, COALESCE(serving_node, ''), por
+		SELECT message_id, event, COALESCE(dlr_status, ''), COALESCE(error_code, ''), deliver_report, COALESCE(serving_node, ''), por,
+		       COALESCE(substring(secured_payload FROM 6 FOR 2), '')
 		FROM message_events
-		WHERE message_id IN (SELECT value::uuid FROM jsonb_array_elements_text(?::jsonb)) AND sent_at BETWEEN ? AND ? AND event IN (?, ?)
+		WHERE message_id IN (SELECT value::uuid FROM jsonb_array_elements_text(?::jsonb)) AND sent_at BETWEEN ? AND ? AND event IN (?, ?, ?)
 		ORDER BY message_id, event DESC, event_at`,
-		string(list), from, to, pipeline.EventReceipt, pipeline.EventAnswer).Rows()
+		string(list), from, to, pipeline.EventMade, pipeline.EventReceipt, pipeline.EventAnswer).Rows()
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = res.Close() }()
 	var out []pipeline.CardEvent
 	var last uuid.UUID
+	answers := map[string]int{} // message -> index in out
 	for res.Next() {
 		var id uuid.UUID
 		var event int16
-		var por, report []byte
+		var por, report, keys []byte
 		ev := pipeline.CardEvent{CampaignID: c.key, Stored: true, Timestamp: time.Now()}
-		if err := res.Scan(&id, &event, &ev.DLRStatus, &ev.ErrorCode, &report, &ev.ServingNode, &por); err != nil {
+		if err := res.Scan(&id, &event, &ev.DLRStatus, &ev.ErrorCode, &report, &ev.ServingNode, &por, &keys); err != nil {
 			return nil, err
+		}
+		if event == pipeline.EventMade {
+			if i, ok := answers[id.String()]; ok && len(keys) == 2 {
+				out[i].KVN = max(keys[0], keys[1]) >> 4
+			}
+			continue
 		}
 		if id == last {
 			continue
@@ -177,13 +186,17 @@ func (o *Owner) storedOf(ctx context.Context, c *ownedCampaign, ids []string, fr
 					return nil, fmt.Errorf("PoR of message %s: %w", id, err)
 				}
 			}
+			if card.state.Status == "awaiting_session" && ev.PoR != nil && ev.PoR.OK {
+				continue // that is why it waits for its session
+			}
+			answers[ev.MsgID] = len(out)
 			out = append(out, ev)
 			continue
 		}
 		ev.Type = "card.dlr_received"
-		// The SMSC refused the SMS. Whether only for now is not stored: the
-		// card tries again without losing an attempt.
-		ev.Backpressure = ev.DLRStatus == pipeline.DLRFailedSubmit
+		// The SMS did not leave, or the SMSC refused it. Whether only for now is
+		// not stored: the card tries again without losing an attempt.
+		ev.Backpressure = ev.DLRStatus == pipeline.DLRFailedSubmit || ev.DLRStatus == pipeline.DLRFailedPartialSubmit
 		if len(report) > 0 {
 			ev.DeliverReportHex = hex.EncodeToString(report)
 			if ud, err := pipeline.PoRInReport(report, ev.DLRStatus); err == nil && ud != nil {

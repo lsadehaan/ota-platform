@@ -81,6 +81,9 @@ type CardEvent struct {
 	Stored bool `json:"stored,omitempty"`
 	// PoR of a card.stored_answer, nil if the answer could not be decoded.
 	PoR *PoR `json:"por,omitempty"`
+	// KVN of a card.stored_answer: the key set that secured the command, 0 if
+	// the message log does not have it.
+	KVN byte `json:"kvn,omitempty"`
 
 	// For card.response_timeout: MsgID is the MT that got no answer.
 

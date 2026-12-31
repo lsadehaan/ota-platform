@@ -140,3 +140,37 @@ func (l *storedLog) PublishDurable(_ context.Context, ev pipeline.MessageEvent) 
 	return nil
 }
 func (l *storedLog) Close() error { return nil }
+
+// What is read for a taken card: the key set that secured the command goes with
+// its answer, and a trigger that was answered well is not answered again.
+func TestStoredAnswersOfACard(t *testing.T) {
+	database := testdb.DB(t)
+	ctx := context.Background()
+	f := newCardFixture(t)
+	camp, card := uuid.NewString(), uuid.NewString()
+	t.Cleanup(func() { database.Exec(`DELETE FROM message_events WHERE card_id = ?`, card) })
+	mt := made(card)
+	mt.CampaignID = camp
+	mt.SecuredPayload = []byte{0, 30, 0x15, 0x16, 0x39, 0x42, 0x42, 0xb0, 0, 0x12}
+	answer := pipeline.MessageEvent{MessageID: mt.MessageID, CardID: card, CampaignID: camp, Event: pipeline.EventAnswer, At: time.Now().UTC(),
+		PoR: &pipeline.PoR{OK: true, Counter: "0000000001"}}
+	receipt := pipeline.MessageEvent{MessageID: mt.MessageID, CardID: card, CampaignID: camp, Event: pipeline.EventReceipt, At: time.Now().UTC(), DLRStatus: "DELIVRD"}
+	if err := insertMessageEvents(ctx, f.db, []pipeline.MessageEvent{mt, receipt, answer}, zap.NewNop()); err != nil {
+		t.Fatal(err)
+	}
+	for status, want := range map[string]int{"awaiting_dlr": 1, "awaiting_por": 1, "pending": 1, "awaiting_session": 0, "in_session": 0} {
+		o := NewOwner(database, "test", zap.NewNop())
+		r := loadedCard{id: uuid.MustParse(card)}
+		r.state.Status, r.state.Counter, r.state.LastMsgID = status, 1, mt.MessageID
+		if err := o.readStored(ctx, &ownedCampaign{key: camp}, []loadedCard{r}); err != nil {
+			t.Fatal(err)
+		}
+		got := o.TakeStored(card)
+		if len(got) != want || want == 1 && (got[0].Type != "card.stored_answer" || got[0].KVN != 4 || got[0].PoR == nil || !got[0].PoR.OK) {
+			t.Errorf("%s: %+v, want %d", status, got, want)
+		}
+		if len(o.CardsWithStored()) != 0 {
+			t.Error("taken twice")
+		}
+	}
+}

@@ -8,7 +8,6 @@ import (
 
 	"go.uber.org/zap"
 
-	"ota-platform/internal/execstate"
 	"ota-platform/internal/pipeline"
 )
 
@@ -70,26 +69,15 @@ func (w *CardWorker) handleStoredAnswer(ctx context.Context, event *pipeline.Car
 	if cmd == nil {
 		return fmt.Errorf("no command found at sequence %d for campaign %s", state.CurrentStep, event.CampaignID)
 	}
-	var kvn byte
-	if cmd.Check != "" {
-		cardKeys, err := w.loadCardKeys(ctx, event.CardID)
-		if err != nil {
-			return fmt.Errorf("get card keys: %w", err)
-		}
-		kvn = cardKeys.KVN
-		if cmd.Check == execstate.CheckNew {
-			pending, ok, err := w.checkKVN(ctx, campaignCtx.params, event.CardID)
-			if err != nil {
-				return err
-			}
-			if ok {
-				kvn = pending
-			}
-		}
+	if cmd.Check != "" && event.KVN == 0 {
+		// The answer says which keys work only with the command it answers. The
+		// card keeps waiting, and is checked again.
+		w.logger.Warn("the answer to a key check is stored without its command", zap.String("card_id", event.CardID), zap.String("msg_id", event.MsgID))
+		return nil
 	}
 	answer := *event
 	if event.PoR != nil && event.PoR.Transport != "deliver_report" {
 		answer.MsgID = "" // an SMS from the card does not say which copy it answers
 	}
-	return w.applyAnswer(ctx, &answer, state, campaignCtx, cmd, kvn, event.PoR, event.ErrorCode)
+	return w.applyAnswer(ctx, &answer, state, campaignCtx, cmd, event.KVN, event.PoR, event.ErrorCode)
 }
