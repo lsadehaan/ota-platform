@@ -314,6 +314,45 @@ func TestGivingUpWaitsForThePlanner(t *testing.T) {
 	}
 }
 
+// Planners of several campaigns and an engine that shares do not wait for each
+// other for ever.
+func TestPlannersWhileGroupsClose(t *testing.T) {
+	a := NewOwner(nil, "a", zap.NewNop())
+	var all []int16
+	for n := range int16(cardgroup.Count) {
+		all = append(all, n)
+	}
+	a.setMine(all, true)
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 300 {
+				var cards []pipeline.CardEvent
+				for range 300 {
+					cards = append(cards, pipeline.CardEvent{CardID: uuid.NewString()})
+				}
+				_, leave := a.EnterAll(cards)
+				leave()
+			}
+		}()
+	}
+	go func() { wg.Wait(); close(done) }()
+	for deadline := time.After(30 * time.Second); ; {
+		a.setMine(all, false)
+		a.setMine(all, true)
+		select {
+		case <-done:
+			return
+		case <-deadline:
+			t.Fatal("they wait for each other")
+		default:
+		}
+	}
+}
+
 // A group that becomes busy while it is being closed stays.
 func TestGroupThatBecomesBusyStays(t *testing.T) {
 	database := testdb.DB(t)

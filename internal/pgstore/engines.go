@@ -98,26 +98,35 @@ func (o *Owner) Enter(cardID string) (leave func(), ok bool) {
 
 // EnterAll is Enter for many cards. It returns those that this engine owns.
 func (o *Owner) EnterAll(cards []pipeline.CardEvent) (mine []pipeline.CardEvent, leave func()) {
-	var entered [cardgroup.Count]func() // once per group: a second time could wait for itself
-	var refused [cardgroup.Count]bool
-	mine = make([]pipeline.CardEvent, 0, len(cards))
+	// Each group once and in the order of their numbers: a group that is being
+	// closed lets nobody in any more, so two callers that hold what the other
+	// one waits for would wait for ever.
+	var wanted, entered [cardgroup.Count]bool
 	for _, ev := range cards {
-		n, ok := groupOf(ev.CardID)
-		if !ok || refused[n] {
+		if n, ok := groupOf(ev.CardID); ok {
+			wanted[n] = true
+		}
+	}
+	for n := range wanted {
+		if !wanted[n] {
 			continue
 		}
-		if entered[n] == nil {
-			if entered[n], ok = o.Enter(ev.CardID); !ok {
-				refused[n] = true
-				continue
-			}
+		g := &o.gates[n]
+		g.mu.RLock()
+		if entered[n] = g.mine; !entered[n] {
+			g.mu.RUnlock()
 		}
-		mine = append(mine, ev)
+	}
+	mine = make([]pipeline.CardEvent, 0, len(cards))
+	for _, ev := range cards {
+		if n, ok := groupOf(ev.CardID); ok && entered[n] {
+			mine = append(mine, ev)
+		}
 	}
 	return mine, func() {
-		for _, leave := range entered {
-			if leave != nil {
-				leave()
+		for n, in := range entered {
+			if in {
+				o.gates[n].mu.RUnlock()
 			}
 		}
 	}
