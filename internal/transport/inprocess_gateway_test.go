@@ -510,3 +510,24 @@ func (logged) FindMT(_ context.Context, id string) (*execstate.SMPPMapping, erro
 	}
 	return nil, nil
 }
+
+// The receipt that go-smsc makes when it lost the real one: no submit date and
+// no TLVs. It says that the SMS was delivered, and nothing about the card's answer.
+func TestReceiptMadeByTheSMSC(t *testing.T) {
+	g := NewInProcessGateway(smpp.Config{}, smpp.PoolConfig{}, pipeline.NewBus(testBus), fakeCoordination{}, &engines{}, nil, zaptest.NewLogger(t))
+	g.smppPool = &fakeSMSC{}
+	msg := pipeline.SendSMSMessage{MsgID: "mt", CardID: "card", CampaignID: "camp", Parts: []pipeline.SMSPart{{Sequence: 1, Total: 1}}}
+	if err := g.HandleSendSMS(context.Background(), msg); err != nil {
+		t.Fatal(err)
+	}
+	got := workers(g)
+	err := g.deliverHandler(&smpp.Deliver{ESMClass: 0x04, TLVs: smpp.TLVSet{},
+		Payload: []byte("id:id1 sub:001 dlvrd:001 submit date:0000000000 done date:2612311200 stat:DELIVRD err:000 text:")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	evs := got()
+	if len(evs) != 1 || evs[0].DLRStatus != "DELIVRD" || evs[0].HasPoR || evs[0].PayloadHex != "" || evs[0].MsgID != "mt" {
+		t.Fatalf("events: %+v", evs)
+	}
+}
