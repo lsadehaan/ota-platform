@@ -349,7 +349,18 @@ func (w *CardWorker) HandleCardEvent(ctx context.Context, event *pipeline.CardEv
 
 	var out *outgoingSMS
 	unlock := lockCard(event.CardID)
+	if handleErr = w.applyStored(ctx, event.CardID); handleErr != nil {
+		unlock()
+		leave()
+		if event.Type != "card.stored" { // the sweeper sends that one again
+			again := *event
+			again.Taken = nil
+			w.events.Push(again, time.Now().Add(linkRecheck))
+		}
+		return handleErr
+	}
 	switch event.Type {
+	case "card.stored": // only for applyStored
 	case "card.activate":
 		out, handleErr = w.handleActivate(ctx, event)
 	case "card.dlr_received":
@@ -693,7 +704,9 @@ func (w *CardWorker) handleReceipt(ctx context.Context, event *pipeline.CardEven
 		text := dlrErrorText(event)
 		receipt.Error = &text
 	}
-	w.logEvent(ctx, receipt)
+	if !event.Stored {
+		w.logEvent(ctx, receipt)
+	}
 	w.broadcastCard(event.CampaignID, event.CardID, map[string]interface{}{
 		"msg_id": event.MsgID, "dlr_status": event.DLRStatus,
 	})
@@ -787,6 +800,9 @@ func submitStatus(status string) bool {
 
 // dlrErrorText explains a receipt that does not confirm the delivery.
 func dlrErrorText(event *pipeline.CardEvent) string {
+	if event.Stored {
+		return event.ErrorCode
+	}
 	var b strings.Builder
 	switch {
 	case event.DLRStatus == pipeline.DLRFailedSubmit:
@@ -930,11 +946,7 @@ func (w *CardWorker) handleMO(ctx context.Context, event *pipeline.CardEvent) er
 		answer := messageEvent(event, mtID, pipeline.EventAnswer, "failed", errText)
 		answer.MOID = moID
 		w.storeEvent(ctx, answer)
-		status := "unknown"
-		if campaignCtx.params.CampaignType == "scp81" {
-			status = "failed" // a trigger changes nothing on the card
-		}
-		return w.finish(ctx, event.CampaignID, event.CardID, state, status, state.CurrentStep, state.RetryCount, state.LastMsgID, errText)
+		return w.applyAnswer(ctx, event, state, campaignCtx, cmd, kvn, nil, errText)
 	}
 	if !bytes.Equal(resp.TAR[:], cmd.TAR) {
 		logMO("other_tar", fmt.Sprintf("response for TAR %x, expected %x", resp.TAR[:], cmd.TAR))
@@ -975,7 +987,23 @@ func (w *CardWorker) handleMO(ctx context.Context, event *pipeline.CardEvent) er
 	answer := messageEvent(event, mtID, pipeline.EventAnswer, mtStatus, errText)
 	answer.PoR, answer.MOID = por, moID
 	w.storeEvent(ctx, answer)
+	return w.applyAnswer(ctx, event, state, campaignCtx, cmd, kvn, por, errText)
+}
+
+// applyAnswer does what the card's answer to its step means for the card. por
+// is nil if the answer could not be decoded. errText says what is wrong with
+// the answer. event.MsgID is the message the card answered, if known, and kvn
+// the key set of the step.
+func (w *CardWorker) applyAnswer(ctx context.Context, event *pipeline.CardEvent, state *execstate.CardState, campaignCtx *campaignExecutionContext, cmd *execstate.CampaignCommandCache, kvn byte, por *pipeline.PoR, errText string) error {
+	if por == nil {
+		status := "unknown"
+		if campaignCtx.params.CampaignType == "scp81" {
+			status = "failed" // a trigger changes nothing on the card
+		}
+		return w.finish(ctx, event.CampaignID, event.CardID, state, status, state.CurrentStep, state.RetryCount, state.LastMsgID, errText)
+	}
 	w.broadcastCard(event.CampaignID, event.CardID, map[string]interface{}{"por": por})
+	accepted := por.StatusCode == int(gsm0348.RespOK)
 
 	if campaignCtx.params.CampaignType == "scp81" {
 		// The trigger's PoR. The card may already be in its session (the
@@ -990,11 +1018,11 @@ func (w *CardWorker) handleMO(ctx context.Context, event *pipeline.CardEvent) er
 	if cmd.Check != "" {
 		// A key check: status 00 shows the keys work, whatever the command's
 		// status word.
-		return w.checkAnswered(ctx, campaignCtx, cmd, event.CampaignID, event.CardID, state, kvn, resp.StatusCode == gsm0348.RespOK, errText, por)
+		return w.checkAnswered(ctx, campaignCtx, cmd, event.CampaignID, event.CardID, state, kvn, accepted, errText, por)
 	}
 	if por.OK && campaignCtx.params.CampaignType == keyRotationType && w.rotation != nil {
 		params := campaignCtx.params
-		problem, err := w.rotation.Confirm(ctx, event.CardID, byte(params.ToKVN), porResponseData(resp))
+		problem, err := w.rotation.Confirm(ctx, event.CardID, byte(params.ToKVN), mustHex(por.ResponseDataHex))
 		if err != nil {
 			return fmt.Errorf("confirm key rotation: %w", err)
 		}
@@ -1011,7 +1039,7 @@ func (w *CardWorker) handleMO(ctx context.Context, event *pipeline.CardEvent) er
 	if por.OK {
 		return w.advanceOrComplete(ctx, event.CampaignID, event.CardID, state, campaignCtx.commands, por)
 	}
-	if resp.StatusCode != gsm0348.RespOK && len(otherAttempts(state, waiting, event.MsgID)) > 0 {
+	if !accepted && len(otherAttempts(state, isAwaiting(state.Status), event.MsgID)) > 0 {
 		// The card refused this copy (often as a counter it already
 		// processed). That says nothing about another one.
 		return w.finishWith(ctx, event.CampaignID, event.CardID, state, "unknown", state.CurrentStep, state.RetryCount, state.LastMsgID,
@@ -1058,14 +1086,6 @@ func decodePoR(resp *gsm0348.ResponsePacket, transport string) *pipeline.PoR {
 	por.ResponseDataHex = hex.EncodeToString(data)
 	por.OK = resp.StatusCode == gsm0348.RespOK && (resp.Remote == nil || resp.Remote.Success())
 	return por
-}
-
-// porResponseData is the data of the card's answer (of the last command).
-func porResponseData(resp *gsm0348.ResponsePacket) []byte {
-	if resp.Remote != nil {
-		return resp.Remote.LastData
-	}
-	return resp.Data
 }
 
 func porErrorText(resp *gsm0348.ResponsePacket) string {
@@ -1527,6 +1547,9 @@ func (w *CardWorker) RunSweeper(ctx context.Context, interval time.Duration) {
 			if now.Sub(at) > sweepRepeat {
 				delete(queued, k)
 			}
+		}
+		for _, card := range w.leases.CardsWithStored() {
+			w.events.Push(pipeline.CardEvent{Type: "card.stored", EventID: uuid.New().String(), CardID: card, Timestamp: now}, now)
 		}
 		once := func(key string) bool {
 			if _, ok := queued[key]; ok {

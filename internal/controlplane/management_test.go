@@ -463,6 +463,13 @@ func TestKeyRotation(t *testing.T) {
 	if n := e.count("SELECT count(*) FROM audit_events WHERE action = 'card.keys_activated' AND object_id = ? AND actor_kind = 'engine'", card); n != 1 {
 		t.Fatalf("activation audit: %d", n)
 	}
+	// The next engine applies the same answer when this one died after that.
+	if problem, err := rot.Confirm(ctx, card, 4, answer); err != nil || problem != "" {
+		t.Fatalf("the same answer again: %q %v", problem, err)
+	}
+	if problem, err := rot.Confirm(ctx, card, 4, answer[:7]); err != nil || problem == "" {
+		t.Fatalf("a short answer after the activation: %q %v", problem, err)
+	}
 	other := f.cardIDs[1]
 	if n := e.count("SELECT count(*) FROM card_keys WHERE card_id = ? AND status = 'pending'", other); n != 3 {
 		t.Fatalf("other card changed: %d", n)

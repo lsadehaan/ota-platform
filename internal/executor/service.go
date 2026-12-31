@@ -92,6 +92,13 @@ type LeaseStore interface {
 	// returns false and the campaign to wait for.
 	Acquire(ctx context.Context, cardID, campaignID string) (bool, string, error)
 	Release(ctx context.Context, cardID, campaignID string) error
+	// TakeStored returns what an earlier engine stored of the answers to the
+	// card's last message and did not get to apply, once.
+	TakeStored(cardID string) []pipeline.CardEvent
+	// KeepStored puts them back.
+	KeepStored(answers []pipeline.CardEvent)
+	// CardsWithStored lists the cards that have such answers.
+	CardsWithStored() []string
 	// NextQueued is the waiting campaign that started first, or nil.
 	NextQueued(ctx context.Context, cardID string) (*QueuedCard, error)
 	// ReadyQueued lists queued cards that could go now (missed wake-ups).

@@ -6,6 +6,8 @@
 Uses a snapshot of bench.py. Each fault gets its own campaign over all cards:
 
     kill      kill -9 of an engine. The others take over its cards, then a new one starts
+    answer    kill -9 of an engine that has stored the answers of cards and not their next states: the engine that
+              takes the cards over applies these answers, and none of these commands ends unknown
     freeze    SIGSTOP of an engine until its claim has expired and the others have its cards, then SIGCONT: it has to stop
     postgres  kill -9 of Postgres under the engines
     smsc      the SMSC drops all links and refuses new ones for 10 s
@@ -113,6 +115,35 @@ class Engines:
         return bench.call(min(self.up), *request)
 
 
+def ports(name):
+    """the local TCP ports of the container's process (host network)"""
+    pid = docker("inspect", "-f", "{{.State.Pid}}", name)
+    return {ln.split()[3].rsplit(":", 1)[1] for ln in bench.sh("ss", "-Htnp").split("\n") if f"pid={pid}," in ln}
+
+
+def die_with_answers(engines, i, campaign):
+    """Kills an engine that cannot store card states for some seconds, but messages. Returns how many cards have a stored
+    answer that their state does not show; they are in the table bench_answered."""
+    lock = subprocess.Popen(["docker", "exec", "bench-postgres", "psql", "-U", "ota", "-d", "ota", "-c",
+                             "SET application_name = 'bench-lock'; BEGIN; LOCK TABLE card_states IN SHARE MODE; SELECT pg_sleep(60)"],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    time.sleep(6)
+    mine = ",".join(sorted(ports(f"bench-engine-{i}")))
+    engines.signal(i, "KILL")
+    # Postgres would still finish what the dead engine asked for once the lock is gone.
+    bench.psql(f"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE client_port IN ({mine})")
+    since = bench.psql(f"SELECT created_at FROM campaigns WHERE id = '{campaign}'")
+    bench.psql(f"""DROP TABLE IF EXISTS bench_answered; CREATE TABLE bench_answered AS
+        SELECT s.card_id, s.current_step FROM (SELECT DISTINCT ON (card_id) * FROM card_states WHERE campaign_id = '{campaign}' AND updated_at >= '{since}'
+                               ORDER BY card_id, transition_seq DESC) s
+        JOIN message_events m ON m.message_id = s.last_msg_id AND m.sent_at >= '{since}' AND m.event = 4
+        JOIN engines e ON s.card_group = ANY(e.groups) AND e.name = 'engine-{i}'
+        WHERE s.status LIKE 'awaiting%'""")
+    bench.psql("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = 'bench-lock'")
+    lock.wait()
+    return int(bench.psql("SELECT count(*) FROM bench_answered"))
+
+
 def received():
     return json.loads(bench.smsc("GET", "/"))["received"]
 
@@ -126,6 +157,13 @@ def cause(fault, engines, c, total, out):
             out["others_have_the_cards_s"] = engines.shared()
         engines.start(last)
         out["shared_again_s"] = engines.shared()
+    elif fault == "answer":
+        out["answers_stored_and_not_applied"] = die_with_answers(engines, last, c)
+        if engines.n > 1:
+            out["others_have_the_cards_s"] = engines.shared()
+        engines.start(last)
+        out["shared_again_s"] = engines.shared()
+        return out["answers_stored_and_not_applied"] > 0
     elif fault == "freeze":
         before = done()
         engines.signal(last, "STOP")
@@ -227,7 +265,7 @@ def main():
     ap.add_argument("--smsc", action="append", default=[], help="option for simcard (default -lose=0.01)")
     ap.add_argument("--faults", help="default: all")
     a = ap.parse_args()
-    faults = a.faults or "kill,freeze,postgres,smsc,overlap" + (",link,join,pause,abort,cap" if a.engines > 1 else "")
+    faults = a.faults or "kill,answer,freeze,postgres,smsc,overlap" + (",link,join,pause,abort,cap" if a.engines > 1 else "")
     bench.start_postgres(bench.restore(a, a.snapshot), ["synchronous_commit=off"])
     docker("update", "--restart", "no", "bench-postgres")
     bench.migrate(a.bin)
@@ -261,6 +299,10 @@ def main():
             card, fine = bench.check_cards(c, tag, a.commands)
             cards.append(card)
             ok = ok and fine
+        if fault == "answer":
+            r["of_these_unknown"] = int(bench.psql(f"""SELECT count(*) FROM bench_answered a JOIN card_states s USING (card_id, current_step)
+                WHERE s.campaign_id = '{c}' AND s.status = 'unknown'"""))
+            ok = ok and not r["of_these_unknown"]
         if len(started) > 1:
             r["cards_with_both_at_once"] = overlaps(*started)
             ok = ok and not r["cards_with_both_at_once"]

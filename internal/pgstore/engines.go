@@ -668,8 +668,13 @@ func (o *Owner) adopt(ctx context.Context, groups []int16) error {
 		if err != nil {
 			return err
 		}
+		stored, err := o.readStored(ctx, c, rows)
+		if err != nil {
+			return err
+		}
 		c.mu.Lock()
 		cards += c.merge(rows)
+		o.stored.add(stored)
 		c.mu.Unlock()
 	}
 	o.setMine(groups, true)
@@ -690,6 +695,7 @@ func (o *Owner) forget(groups []int16) {
 		c.forget(&gone)
 		c.mu.Unlock()
 	}
+	o.stored.forget(&gone)
 	if o.sharing.Forget != nil {
 		o.sharing.Forget(func(cardID string) bool {
 			n, ok := groupOf(cardID)
