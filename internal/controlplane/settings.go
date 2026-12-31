@@ -289,6 +289,10 @@ func (a *API) putSettings(c *gin.Context) {
 		updates["updated_by"] = currentPrincipal(c).actor()
 		updates["updated_at"] = time.Now()
 		err := a.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			// Not while an engine deletes by the old period.
+			if err := tx.Exec("SELECT pg_advisory_xact_lock_shared(?)", retentionLock).Error; err != nil {
+				return err
+			}
 			if err := tx.Model(&engineSettings{}).Where("id = 1").Updates(updates).Error; err != nil {
 				return err
 			}

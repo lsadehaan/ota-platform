@@ -165,6 +165,10 @@ func (a *API) exportCampaignResults(c *gin.Context) {
 	if err := withCardResults(c.Request.Context(), a.db, id, func(tx *gorm.DB) error { return a.writeCampaignResults(c, tx, id) }); err != nil {
 		if c.Writer.Written() {
 			a.logger.Error("export campaign results", zap.String("campaign_id", id.String()), zap.Error(err))
+			// Close the connection, so that the client does not take a part for the whole.
+			if conn, _, err := http.NewResponseController(c.Writer).Hijack(); err == nil {
+				_ = conn.Close()
+			}
 			return
 		}
 		a.fail(c, err)
@@ -175,6 +179,11 @@ func (a *API) writeCampaignResults(c *gin.Context, tx *gorm.DB, id uuid.UUID) er
 	ctx := c.Request.Context()
 	query := a.query.With(tx)
 	var camp db.Campaign
+	// The transaction is idle while a slow client reads; the server ends the
+	// download after 5 minutes.
+	if err := tx.Exec("SET LOCAL idle_in_transaction_session_timeout = '6min'").Error; err != nil {
+		return err
+	}
 	if err := tx.Select("id", "name").First(&camp, "id = ?", id).Error; err != nil {
 		return err
 	}
