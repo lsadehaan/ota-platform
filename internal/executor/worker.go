@@ -339,12 +339,6 @@ func (w *CardWorker) HandleCardEvent(ctx context.Context, event *pipeline.CardEv
 			return nil
 		}
 	}
-	// It waited past its place in the rate, with many others: it gets a new one.
-	if event.Held {
-		event.Held = false
-		w.queueActivation(ctx, 0, *event)
-		return nil
-	}
 
 	leave, mine := w.enter(event.CardID)
 	if event.Taken != nil {
@@ -354,6 +348,15 @@ func (w *CardWorker) HandleCardEvent(ctx context.Context, event *pipeline.CardEv
 		// Its new owner has what is stored of the card and goes on from there:
 		// cards to send, and answers that do not come.
 		w.logger.Debug("the card belongs to another engine", zap.String("type", event.Type), zap.String("card_id", event.CardID))
+		return nil
+	}
+
+	if event.Held {
+		// It waited past its place in the rate, with many others: it gets a new one.
+		leave()
+		again := *event
+		again.Held, again.Taken = false, nil
+		w.queueActivation(ctx, 0, again)
 		return nil
 	}
 
