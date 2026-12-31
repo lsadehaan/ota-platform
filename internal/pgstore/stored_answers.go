@@ -86,9 +86,9 @@ func (o *Owner) CardsWithStored() []string {
 const storedPerQuery = 5000
 
 // readStored looks up what the message log has for the messages that these
-// cards still wait for, or that they can still answer. Call it before the cards
-// are in the memory.
-func (o *Owner) readStored(ctx context.Context, c *ownedCampaign, rows []loadedCard) error {
+// cards still wait for, or that they can still answer. Add it to o.stored
+// together with the cards: without its card an answer would be dropped.
+func (o *Owner) readStored(ctx context.Context, c *ownedCampaign, rows []loadedCard) ([]pipeline.CardEvent, error) {
 	type message struct {
 		card *loadedCard
 		id   uuid.UUID
@@ -126,15 +126,14 @@ func (o *Owner) readStored(ctx context.Context, c *ownedCampaign, rows []loadedC
 		}
 		evs, err := o.storedOf(ctx, c, ids, from, to, cards)
 		if err != nil {
-			return fmt.Errorf("read the stored answers of campaign %s: %w", c.key, err)
+			return nil, fmt.Errorf("read the stored answers of campaign %s: %w", c.key, err)
 		}
 		found = append(found, evs...)
 	}
 	if len(found) > 0 {
 		o.logger.Info("answers stored and not applied yet", zap.String("campaign_id", c.key), zap.Int("events", len(found)))
-		o.stored.add(found)
 	}
-	return nil
+	return found, nil
 }
 
 func (o *Owner) storedOf(ctx context.Context, c *ownedCampaign, ids []string, from, to time.Time, cards map[uuid.UUID]*loadedCard) ([]pipeline.CardEvent, error) {
@@ -142,8 +141,8 @@ func (o *Owner) storedOf(ctx context.Context, c *ownedCampaign, ids []string, fr
 	if err != nil {
 		return nil, err
 	}
-	// The answer to a message says more than its receipt: it comes first, and
-	// the receipt is left out then. The last row is the message itself, for the
+	// The answer to a message says more than its receipts: it comes first, and
+	// they are left out then. The last row is the message itself, for the
 	// key set in its KIc or KID (TS 102 225 5.1.2, octets 6 and 7 of the packet).
 	res, err := o.db.WithContext(ctx).Raw(`
 		SELECT message_id, event, COALESCE(dlr_status, ''), COALESCE(error_code, ''), deliver_report, COALESCE(serving_node, ''), por,
@@ -157,7 +156,7 @@ func (o *Owner) storedOf(ctx context.Context, c *ownedCampaign, ids []string, fr
 	}
 	defer func() { _ = res.Close() }()
 	var out []pipeline.CardEvent
-	var last uuid.UUID
+	var answered uuid.UUID
 	answers := map[string]int{} // message -> index in out
 	for res.Next() {
 		var id uuid.UUID
@@ -173,13 +172,13 @@ func (o *Owner) storedOf(ctx context.Context, c *ownedCampaign, ids []string, fr
 			}
 			continue
 		}
-		if id == last {
+		if id == answered {
 			continue
 		}
-		last = id
 		card := cards[id]
 		ev.EventID, ev.CardID, ev.MsgID = uuid.NewString(), card.id.String(), id.String()
 		if event == pipeline.EventAnswer {
+			answered = id
 			ev.Type = "card.stored_answer"
 			if por != nil {
 				if err := json.Unmarshal(por, &ev.PoR); err != nil {

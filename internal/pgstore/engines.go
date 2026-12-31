@@ -668,11 +668,13 @@ func (o *Owner) adopt(ctx context.Context, groups []int16) error {
 		if err != nil {
 			return err
 		}
-		if err := o.readStored(ctx, c, rows); err != nil {
+		stored, err := o.readStored(ctx, c, rows)
+		if err != nil {
 			return err
 		}
 		c.mu.Lock()
 		cards += c.merge(rows)
+		o.stored.add(stored)
 		c.mu.Unlock()
 	}
 	o.setMine(groups, true)
