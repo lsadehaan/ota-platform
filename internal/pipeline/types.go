@@ -33,7 +33,7 @@ type CardEvent struct {
 	// event in hand. It needs room for one answer.
 	Taken chan<- bool `json:"-"`
 
-	Type       string `json:"type"`     // card.activate, card.dlr_received, card.mo_received
+	Type       string `json:"type"`     // card.activate, card.dlr_received, card.mo_received, card.stored_answer
 	EventID    string `json:"event_id"` // UUID for idempotency
 	CardID     string `json:"card_id"`
 	CampaignID string `json:"campaign_id"`
@@ -70,6 +70,13 @@ type CardEvent struct {
 	// Transport of the response packet: "mo_sms" (an SMS-SUBMIT from the
 	// card) or "deliver_report" (user data of the SMS-DELIVER-REPORT).
 	Transport string `json:"transport,omitempty"`
+
+	// Stored: the event comes from the message log. An earlier engine stored it
+	// there and died before it stored what became of the card. It is not logged
+	// again, and ErrorCode is the whole text that was stored with it.
+	Stored bool `json:"stored,omitempty"`
+	// PoR of a card.stored_answer, nil if the answer could not be decoded.
+	PoR *PoR `json:"por,omitempty"`
 
 	// For card.response_timeout: MsgID is the MT that got no answer.
 

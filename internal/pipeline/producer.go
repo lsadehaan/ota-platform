@@ -58,12 +58,21 @@ func (p *LogProducer) Publish(ctx context.Context, message interface{}) error {
 		return fmt.Errorf("LogProducer: expected MessageEvent, got %T", message)
 	}
 	select {
-	case p.shards.For(msg.MessageID) <- msg:
+	case p.shards.For(logKey(&msg)) <- msg:
 		return nil
 	default:
 		p.dropped.Add(1)
 		return nil
 	}
+}
+
+// logKey is the message whose channel the event takes: its own, for an MO that
+// of the MT it answers. So the MO is stored before the answer that names it.
+func logKey(ev *MessageEvent) string {
+	if ev.MTID != "" {
+		return ev.MTID
+	}
+	return ev.MessageID
 }
 
 // PublishDurable queues the event, waiting for room instead of dropping it,
@@ -75,7 +84,7 @@ func (p *LogProducer) PublishDurable(ctx context.Context, event MessageEvent) er
 	done := make(chan error, 1)
 	event.Done = done
 	select {
-	case p.shards.For(event.MessageID) <- event:
+	case p.shards.For(logKey(&event)) <- event:
 	case <-ctx.Done():
 		return ctx.Err()
 	}

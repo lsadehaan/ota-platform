@@ -400,7 +400,8 @@ run again. It leaves `unknown` cards out. Check them first, for example by readi
 response timeout makes more cards `unknown`.
 
 The engine stores each send before the SMS leaves. An engine that is killed at any point knows
-of every send after the restart and resends the same packet, or ends the card `unknown`. When it
+of every send after the restart and resends the same packet, or ends the card `unknown`. An answer or
+receipt that was stored before the crash counts: the engine applies it before it sends to the card. When it
 cannot store card states for `ENGINE_STATE_WRITER_FAILSTOP_SEC` (default 30), it stops instead of
 sending commands it could not record.
 

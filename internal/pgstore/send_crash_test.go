@@ -96,11 +96,12 @@ func (q *pushed) take() []pipeline.CardEvent {
 // engine is the executor side of one ota-engine process on the test database.
 type engine struct {
 	w      *executor.CardWorker
+	owner  *Owner
 	events *pushed
 	stop   context.CancelFunc
 }
 
-func startEngine(t *testing.T, database *gorm.DB, sms executor.Producer, campaignID, appID string) *engine {
+func startEngine(t *testing.T, database *gorm.DB, sms executor.Producer, log executor.MessageLog, campaignID, appID string) *engine {
 	t.Helper()
 	ctx := context.Background()
 	owner := startOwner(t, database)
@@ -123,9 +124,9 @@ func startEngine(t *testing.T, database *gorm.DB, sms executor.Producer, campaig
 	t.Cleanup(stop)
 
 	events := &pushed{}
-	w := executor.NewCardWorker(database, coord, owner, time.Minute, crashKeys{}, nil, sms, discard{}, events,
+	w := executor.NewCardWorker(database, coord, owner, time.Minute, crashKeys{}, nil, sms, log, events,
 		pipeline.NewThrottle(), pipeline.NewChannelCardStateWriter(pipeline.CardStateShards{states}), NewCounterStore(NewDBCounterAllocator(database)), nil, zap.NewNop())
-	return &engine{w: w, events: events, stop: stop}
+	return &engine{w: w, owner: owner, events: events, stop: stop}
 }
 
 func (e *engine) handle(t *testing.T, ev pipeline.CardEvent) {
@@ -158,7 +159,7 @@ func TestCrashAfterSendKeepsTheCounter(t *testing.T) {
 
 	// First engine: sends the command, then dies before a periodic flush.
 	sms := &crashSMS{t: t, db: database}
-	first := startEngine(t, database, sms, campaignID, appID)
+	first := startEngine(t, database, sms, discard{}, campaignID, appID)
 	first.handle(t, pipeline.CardEvent{Type: "card.activate", CampaignID: campaignID, CardID: cardID, Step: 1})
 	if len(sms.sent) != 1 {
 		t.Fatalf("%d SMS sent, want 1", len(sms.sent))
@@ -172,7 +173,7 @@ func TestCrashAfterSendKeepsTheCounter(t *testing.T) {
 	// Second engine on the same database, empty memory. It does what a
 	// restarted engine does with the card's stored state: it plans a
 	// pending card again; the sweeper times out a waiting one.
-	second := startEngine(t, database, sms, campaignID, appID)
+	second := startEngine(t, database, sms, discard{}, campaignID, appID)
 	var row db.CardExecutionState
 	if err := database.Where("campaign_id = ? AND card_id = ?", campaignID, cardID).Order("transition_seq DESC").First(&row).Error; err != nil {
 		t.Fatal(err)

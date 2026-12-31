@@ -63,6 +63,8 @@ type Owner struct {
 	// while the groups in memory change.
 	loads sync.RWMutex
 
+	stored storedAnswers
+
 	mu    sync.RWMutex
 	camps map[uuid.UUID]*ownedCampaign
 	order []*ownedCampaign // by start
@@ -231,6 +233,12 @@ type loadedCard struct {
 func (o *Owner) load(ctx context.Context, c *ownedCampaign, rev int64) error {
 	started := time.Now()
 	rows, err := o.readOpenCards(ctx, c, o.mineNow())
+	c.mu.Lock()
+	first := c.cards == nil
+	c.mu.Unlock()
+	if err == nil && first {
+		err = o.readStored(ctx, c, rows)
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.loading = false

@@ -74,6 +74,7 @@ type fakeLeases struct {
 	holder map[string]string // card -> campaign
 	order  []string          // campaign start order
 	coord  *fakeCoord
+	stored map[string][]pipeline.CardEvent // what an earlier engine left
 }
 
 func (l *fakeLeases) Acquire(_ context.Context, card, campaign string) (bool, string, error) {
@@ -102,6 +103,15 @@ func (l *fakeLeases) NextQueued(ctx context.Context, card string) (*QueuedCard, 
 	}
 	return nil, nil
 }
+func (l *fakeLeases) TakeStored(card string) []pipeline.CardEvent {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	evs := l.stored[card]
+	delete(l.stored, card)
+	return evs
+}
+func (l *fakeLeases) CardsWithStored() []string { return nil }
+
 func (l *fakeLeases) Enter(string) (func(), bool) { return func() {}, true }
 
 func (l *fakeLeases) ReadyQueued(context.Context) ([]QueuedCard, error) { return nil, nil }

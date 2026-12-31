@@ -19,8 +19,6 @@ import (
 	"ota-platform/internal/execstate"
 	"ota-platform/internal/pipeline"
 	"ota-platform/internal/stagemetrics"
-	"ota-platform/pkg/gsm0348"
-	"ota-platform/pkg/smsframe"
 )
 
 const correlationTTL = 30 * time.Minute
@@ -440,13 +438,9 @@ func (g *InProcessGateway) handleDLR(ctx context.Context, d *smpp.Deliver) error
 	tpdu := d.TLVs[TagDeliverReport]
 	var por []byte
 	if len(tpdu) > 0 {
-		rep, err := smsframe.ParseDeliverReport(tpdu, receipt.Status != "DELIVRD")
-		if err != nil {
+		var err error
+		if por, err = pipeline.PoRInReport(tpdu, receipt.Status); err != nil {
 			g.logger.Warn("undecodable SMS-DELIVER-REPORT in receipt", zap.String("tpdu", hex.EncodeToString(tpdu)), zap.Error(err))
-		} else if udh, _ := gsm0348.SplitResponseUD(rep.UD); udh != nil {
-			// TS 31.115 4.1: a response packet from the UICC may arrive
-			// without TP-UDHI; it is treated as if the bit were set.
-			por = rep.UD
 		}
 	}
 
