@@ -69,7 +69,8 @@ Chunks older than the retention setting are dropped, chunks older than 8 days ar
 
 TimescaleDB's own retention policy only looks at the age. It would also drop the states of a campaign that has been
 running for longer than that, and the engine would lose those cards. So the engine drops chunks itself, once an hour:
-older than the setting **and** older than the start of the oldest campaign that has not ended. The totals of a
+older than the setting **and** older than the start of the oldest campaign that has not ended. For card states, campaigns
+that ended within the period count as well, so a campaign has all of its card results or none (`campaigns.card_results_deleted_at`). The totals of a
 campaign are kept for ever.
 
 ### `campaign_totals`: progress
@@ -269,8 +270,6 @@ end. And all engines need a link to the SMSC: each has its own session, all unde
 
 Open, for the owner:
 
-- **Retention of card states.** After it, a campaign still shows its totals but no longer its cards. Proposal: a second
-  setting next to the one for messages, 0 (keep) by default.
 - **Which commit to deploy.** Do not deploy a commit between the merges of #68 (step b) and #70 (step d). Steps b and c
   alone are slower than the engine before them, on a full database by more than half; step d turns that around.
 - **Upgrade.** The migration converts the data of a lab in one go with the engine stopped. There is no way back to an

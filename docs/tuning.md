@@ -84,6 +84,25 @@ Start each with the same database and the same `OTA_CLUSTER_KEY`, and tell it wh
 
 The queues are at `GET /api/v1/debug/queues` (admin).
 
+## How long results are kept
+
+Two settings, on the page Settings (admin) or with `PUT /api/v1/settings`. They are in the database and hold for all
+engines. The engine deletes once an hour, whole days (UTC) at a time.
+
+| Setting | Default | Counted from | What goes | What stays |
+|---|---|---|---|---|
+| Card results (`card_state_retention_days`) | 397 days (13 months) | the end of the campaign | the list of its cards with status, error and PoR, the export of the results, the retry of failed cards | the campaign, its commands and its totals. Also its map on the campaign globe, until the globe is turned off and on again: that rebuilds the maps from card results |
+| Message log (`message_retention_days`) | 0 (for ever) | the day the SMS was sent | the SMS with their packets, receipts and answers | the results of the cards |
+
+- **A running or paused campaign loses nothing**, however old it is. While it is open, everything since its start stays,
+  also the data of other campaigns. A retry of an old campaign opens it again.
+- **All cards of a campaign or none.** A campaign shows its cards until the whole of it is past the period. It can take
+  longer than the period, never less.
+- **Fewer days for messages than for card results** is fine: a card keeps its status, error and PoR, and the campaign page
+  says from when on SMS are missing. Only results without a PoR of their own took it from the message; they show none then.
+- **A shorter period** that deletes card results at once asks first and says how many campaigns lose them. Every deletion is in
+  the audit trail (`card_results.delete`).
+
 ## What happens at a limit
 
 When the window, a throttle or the rate cap is reached, cards wait and the planner stops handing out new ones.

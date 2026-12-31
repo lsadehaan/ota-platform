@@ -45,6 +45,9 @@ type engineSettings struct {
 	CampaignGlobe          bool            `gorm:"column:campaign_globe"`
 	UpdatedBy              *string         `gorm:"column:updated_by"`
 	UpdatedAt              *time.Time      `gorm:"column:updated_at"`
+	// What retention does and has done (retention.go).
+	CardStateRetentionFrom *time.Time `gorm:"column:card_state_retention_from"`
+	MessagesDeletedBefore  *time.Time `gorm:"column:message_events_deleted_before"`
 }
 
 func (engineSettings) TableName() string { return "engine_settings" }
@@ -95,6 +98,10 @@ type settingsView struct {
 	CampaignGlobe          bool                 `json:"campaign_globe"`
 	UpdatedBy              *string              `json:"updated_by"`
 	UpdatedAt              *time.Time           `json:"updated_at"`
+	// No card results are deleted before the first (after an upgrade that set
+	// the period); messages from before the second have been deleted.
+	CardStateRetentionFrom *time.Time `json:"card_state_retention_from"`
+	MessagesDeletedBefore  *time.Time `json:"messages_deleted_before"`
 	// The SMSC link's rate cap, changed on the SMSC link page.
 	SMSCRateCap *int `json:"smsc_rate_cap_sms_per_sec"`
 	// From the engine's environment.
@@ -157,8 +164,9 @@ func (a *API) settingsView(ctx context.Context) (settingsView, error) {
 	version, commit := buildInfo()
 	return settingsView{
 		StartApproval: s.StartApproval, DefaultSendWindow: win, MessageRetentionDays: s.MessageRetentionDays,
-		CardStateRetentionDays: s.CardStateRetentionDays,
-		CampaignGlobe:          s.CampaignGlobe, UpdatedBy: s.UpdatedBy, UpdatedAt: utcPtr(s.UpdatedAt), SMSCRateCap: link.RateCap,
+		CardStateRetentionDays: s.CardStateRetentionDays, CardStateRetentionFrom: utcPtr(s.CardStateRetentionFrom),
+		MessagesDeletedBefore: utcPtr(s.MessagesDeletedBefore),
+		CampaignGlobe:         s.CampaignGlobe, UpdatedBy: s.UpdatedBy, UpdatedAt: utcPtr(s.UpdatedAt), SMSCRateCap: link.RateCap,
 		ProductName: a.runtime.ProductName, SimViewURL: a.runtime.SimViewURL, Lab: a.runtime.Lab,
 		Instance: a.instance, Version: version, Commit: commit, DefaultMaxAttempts: 1,
 		Environment: engineEnvironment(),
@@ -177,7 +185,9 @@ func (a *API) getSettings(c *gin.Context) {
 
 // putSettings: PUT /settings (admin) with any of start_approval,
 // default_send_window (null removes it), message_retention_days,
-// card_state_retention_days and campaign_globe. A new retention applies at once;
+// card_state_retention_days and campaign_globe. A new retention applies at once.
+// If that deletes card results, the answer is 409 with the number of campaigns
+// until the request says delete_card_results.
 // turning the globe on rebuilds its projection from the current card states.
 func (a *API) putSettings(c *gin.Context) {
 	var req map[string]json.RawMessage
@@ -190,6 +200,14 @@ func (a *API) putSettings(c *gin.Context) {
 	if err != nil {
 		a.fail(c, err)
 		return
+	}
+	mayDelete := false
+	if raw, ok := req["delete_card_results"]; ok {
+		if json.Unmarshal(raw, &mayDelete) != nil {
+			a.fail(c, errInvalid("delete_card_results must be true or false."))
+			return
+		}
+		delete(req, "delete_card_results")
 	}
 	updates := map[string]any{}
 	var changes []string
@@ -238,7 +256,18 @@ func (a *API) putSettings(c *gin.Context) {
 				return
 			}
 			if n != before.CardStateRetentionDays {
-				updates["card_state_retention_days"] = n
+				deleted, campaigns, err := resultsToDelete(a.db.WithContext(ctx), n)
+				if err != nil {
+					a.fail(c, err)
+					return
+				}
+				if campaigns > 0 && !mayDelete {
+					msg := fmt.Sprintf("Keeping card results for %d days deletes those of %s now.", n, campaignCount(campaigns))
+					c.Set("ota.error", msg)
+					c.AbortWithStatusJSON(http.StatusConflict, gin.H{"error": msg, "campaigns": campaigns, "before": deleted.UTC()})
+					return
+				}
+				updates["card_state_retention_days"], updates["card_state_retention_from"] = n, nil
 				changes = append(changes, "card state retention "+retentionText(before.CardStateRetentionDays)+" → "+retentionText(n))
 			}
 		case "campaign_globe":
@@ -260,6 +289,10 @@ func (a *API) putSettings(c *gin.Context) {
 		updates["updated_by"] = currentPrincipal(c).actor()
 		updates["updated_at"] = time.Now()
 		err := a.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			// Not while an engine deletes by the old period.
+			if err := tx.Exec("SELECT pg_advisory_xact_lock_shared(?)", retentionLock).Error; err != nil {
+				return err
+			}
 			if err := tx.Model(&engineSettings{}).Where("id = 1").Updates(updates).Error; err != nil {
 				return err
 			}
@@ -283,8 +316,8 @@ func (a *API) putSettings(c *gin.Context) {
 			a.geo.Changed(on)
 		}
 		// The hourly job would do it as well.
-		if err := ApplyRetention(ctx, a.db); err != nil {
-			a.logger.Error("old messages and card states not dropped", zap.Error(err))
+		if err := ApplyRetention(ctx, a.db, a.logger); err != nil {
+			a.logger.Error("old messages and card results not deleted", zap.Error(err))
 		}
 		sort.Strings(changes)
 		auditObject(c, "settings", "engine", strings.Join(changes, "; "))

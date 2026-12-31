@@ -9,10 +9,10 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
-import { DefinitionList, ErrorBox, FieldError, Help, Loading, PageHeader } from "@/components/common"
+import { DefinitionList, ErrorBox, FieldError, Help, Loading, Notice, PageHeader } from "@/components/common"
 import { RequirePermission } from "@/components/require-permission"
 import { SendWindowFields, type WindowForm, windowBody, windowForm, windowProblem, windowText } from "@/components/send-window"
-import { settingsAPI } from "@/lib/api"
+import { ApiError, settingsAPI } from "@/lib/api"
 import { formatDateTime } from "@/lib/format"
 import type { EngineSettings, StartApproval } from "@/lib/types"
 
@@ -44,12 +44,15 @@ function EditableSettings({ s }: { s: EngineSettings }) {
   if (!statesProblem && +states !== s.card_state_retention_days) changes.card_state_retention_days = +states
   const dirty = Object.keys(changes).length > 0
   const save = useMutation({
-    mutationFn: () => settingsAPI.update(changes),
+    mutationFn: (deleteResults: boolean) => settingsAPI.update(deleteResults ? { ...changes, delete_card_results: true } : changes),
     onSuccess: (v) => {
       qc.setQueryData(["settings"], v)
       setSaved(true)
     },
   })
+  // The engine does not delete card results before someone has seen how many.
+  const refused = save.error instanceof ApiError && save.error.status === 409 && typeof save.error.body.campaigns === "number" ? save.error : null
+  const losing = Number(refused?.body.campaigns ?? 0)
   return (
     <Card>
       <CardHeader>
@@ -64,7 +67,7 @@ function EditableSettings({ s }: { s: EngineSettings }) {
           className="space-y-6"
           onSubmit={(e) => {
             e.preventDefault()
-            if (!retentionProblem && !statesProblem && !winProblem && dirty) save.mutate()
+            if (!retentionProblem && !statesProblem && !winProblem && dirty) save.mutate(false)
           }}
           onChange={() => setSaved(false)}
         >
@@ -90,15 +93,27 @@ function EditableSettings({ s }: { s: EngineSettings }) {
           <div className="space-y-1.5">
             <Label htmlFor="retention">Message log kept for (days)</Label>
             <Input id="retention" inputMode="numeric" className="w-28" value={retention} onChange={(e) => setRetention(e.target.value)} />
-            <Help>0 keeps every SMS. SMS of a running campaign are always kept.</Help>
+            <Help>
+              Counted from the day an SMS was sent; 0 keeps every SMS. SMS of a running or paused campaign are always kept. With fewer days than
+              card results, a campaign shows the result of a card and no longer its SMS.
+            </Help>
             <FieldError message={retentionProblem} />
           </div>
 
           <div className="space-y-1.5">
             <Label htmlFor="state-retention">Card results kept for (days)</Label>
             <Input id="state-retention" inputMode="numeric" className="w-28" value={states} onChange={(e) => setStates(e.target.value)} />
-            <Help>0 keeps every result. An older campaign still shows its totals, but no longer its cards.</Help>
+            <Help>
+              Counted from the end of the campaign; 397 days are 13 months, 0 keeps every result. After that the campaign and its totals stay.
+              Its card list, the export of its results and the retry of failed cards go. A running or paused campaign keeps its cards.
+            </Help>
             <FieldError message={statesProblem} />
+            {s.card_state_retention_from && Date.parse(s.card_state_retention_from) > Date.now() && (
+              <Notice>
+                An upgrade set this period. The first card results are deleted after {formatDateTime(s.card_state_retention_from)}. Change the
+                period before then to keep them longer.
+              </Notice>
+            )}
           </div>
 
           <div className="flex items-center gap-3">
@@ -107,9 +122,33 @@ function EditableSettings({ s }: { s: EngineSettings }) {
             </Button>
             {saved && !dirty && <span className="text-sm text-muted-foreground">Saved.</span>}
           </div>
-          <ErrorBox error={save.error} />
+          {!refused && <ErrorBox error={save.error} />}
         </form>
       </CardContent>
+      <Dialog open={!!refused} onOpenChange={(open) => !open && !save.isPending && save.reset()}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>
+              Delete the card results of {losing} campaign{losing === 1 ? "" : "s"}?
+            </DialogTitle>
+            <DialogDescription>
+              With {+states} days the card results of {losing} ended campaign{losing === 1 ? "" : "s"} are deleted now. This cannot be undone.
+            </DialogDescription>
+          </DialogHeader>
+          <p className="text-sm">
+            The campaigns and their totals stay. Their card lists, result exports and the retry of failed cards go. Export the results first if
+            you need them.
+          </p>
+          <DialogFooter>
+            <Button variant="outline" disabled={save.isPending} onClick={() => save.reset()}>
+              Cancel
+            </Button>
+            <Button variant="destructive" disabled={save.isPending} onClick={() => save.mutate(true)}>
+              Delete and save
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </Card>
   )
 }
@@ -137,7 +176,8 @@ function GlobeSwitch({ s }: { s: EngineSettings }) {
         </p>
         {s.campaign_globe ? (
           <>
-            <Help>Turning it off removes its database load at once. The map is rebuilt when it is turned on again.</Help>
+            <Help>Turning it off removes its database load at once. The map is rebuilt when it is turned on again, without campaigns
+              whose card results have been deleted.</Help>
             <Button variant="outline" disabled={change.isPending} onClick={() => change.mutate(false)}>
               Turn off
             </Button>
@@ -161,7 +201,7 @@ function GlobeSwitch({ s }: { s: EngineSettings }) {
               cent fewer cards per second with the globe on.
             </p>
             <p>
-              Turning it on rebuilds the map from the cards of all campaigns. With large campaigns this takes a while; the map fills in as it
+              Turning it on rebuilds the map from the card results of all campaigns. A campaign whose card results have been deleted loses its map. With large campaigns this takes a while; the map fills in as it
               goes.
             </p>
           </div>
@@ -254,7 +294,7 @@ function Settings() {
 export default function SettingsPage() {
   return (
     <div className="max-w-5xl space-y-6">
-      <PageHeader title="Settings" description="Rules for starting and sending campaigns, how long SMS are kept, the campaign globe and the engine's configuration." />
+      <PageHeader title="Settings" description="Rules for starting and sending campaigns, how long SMS and card results are kept, the campaign globe and the engine's configuration." />
       <RequirePermission need="admin">
         <Settings />
       </RequirePermission>

@@ -237,7 +237,7 @@ func (cs *CampaignService) AbortCampaign(ctx context.Context, id uuid.UUID) erro
 // campaigns, and for running or paused campaigns that have failed cards.
 func (cs *CampaignService) RetryFailed(ctx context.Context, id uuid.UUID) error {
 	now := time.Now()
-	err := cs.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := withCardResults(ctx, cs.db, id, func(tx *gorm.DB) error {
 		camp, err := lockCampaign(ctx, tx, id)
 		if err != nil {
 			return err

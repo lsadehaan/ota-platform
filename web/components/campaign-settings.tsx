@@ -333,7 +333,7 @@ export function ExportResults({ campaign }: { campaign: Campaign }) {
   })
   return (
     <>
-      <Button variant="outline" size="sm" onClick={() => exp.mutate()} disabled={exp.isPending || campaign.status === "draft"}>
+      <Button variant="outline" size="sm" onClick={() => exp.mutate()} disabled={exp.isPending || campaign.status === "draft" || campaign.card_results_deleted}>
         <Download className="mr-2 h-4 w-4" /> Export CSV
       </Button>
       {exp.error && <ErrorBox error={exp.error} />}

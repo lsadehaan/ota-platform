@@ -162,23 +162,38 @@ func (a *API) exportCampaignResults(c *gin.Context) {
 		a.fail(c, err)
 		return
 	}
-	ctx := c.Request.Context()
-	var camp db.Campaign
-	if err := a.db.WithContext(ctx).Select("id", "name").First(&camp, "id = ?", id).Error; err != nil {
-		if err == gorm.ErrRecordNotFound {
-			a.fail(c, errNotFound("No campaign with this ID."))
+	if err := withCardResults(c.Request.Context(), a.db, id, func(tx *gorm.DB) error { return a.writeCampaignResults(c, tx, id) }); err != nil {
+		if c.Writer.Written() {
+			a.logger.Error("export campaign results", zap.String("campaign_id", id.String()), zap.Error(err))
+			// Close the connection, so that the client does not take a part for the whole.
+			if conn, _, err := http.NewResponseController(c.Writer).Hijack(); err == nil {
+				_ = conn.Close()
+			}
 			return
 		}
 		a.fail(c, err)
-		return
+	}
+}
+
+func (a *API) writeCampaignResults(c *gin.Context, tx *gorm.DB, id uuid.UUID) error {
+	ctx := c.Request.Context()
+	query := a.query.With(tx)
+	var camp db.Campaign
+	// The transaction is idle while a slow client reads; the server ends the
+	// download after 5 minutes.
+	if err := tx.Exec("SET LOCAL idle_in_transaction_session_timeout = '6min'").Error; err != nil {
+		return err
+	}
+	if err := tx.Select("id", "name").First(&camp, "id = ?", id).Error; err != nil {
+		return err
 	}
 	var steps int64
-	a.db.WithContext(ctx).Model(&db.CampaignCommand{}).Where("campaign_id = ?", id).Count(&steps)
-
-	since, err := a.query.CampaignSince(ctx, id)
+	if err := tx.Model(&db.CampaignCommand{}).Where("campaign_id = ?", id).Count(&steps).Error; err != nil {
+		return err
+	}
+	since, err := query.CampaignSince(ctx, id)
 	if err != nil {
-		a.fail(c, err)
-		return
+		return err
 	}
 
 	c.Header("Content-Type", "text/csv; charset=utf-8")
@@ -192,7 +207,7 @@ func (a *API) exportCampaignResults(c *gin.Context) {
 	after := ""
 	for {
 		var batch []resultRow
-		if err := a.db.WithContext(ctx).Raw(`
+		if err := tx.Raw(`
 			SELECT c.iccid, c.imsi, c.msisdn, l.status, l.current_step, l.retry_count,
 			       l.last_error, l.updated_at, l.last_msg_id, l.por
 			FROM campaign_cards(?, ?) l
@@ -200,8 +215,7 @@ func (a *API) exportCampaignResults(c *gin.Context) {
 			WHERE c.iccid > ?
 			ORDER BY c.iccid
 			LIMIT 2000`, id, since, after).Scan(&batch).Error; err != nil {
-			a.logger.Error("export campaign results", zap.String("campaign_id", id.String()), zap.Error(err))
-			return
+			return err
 		}
 		var msgs []uuid.UUID
 		for _, r := range batch {
@@ -209,10 +223,9 @@ func (a *API) exportCampaignResults(c *gin.Context) {
 				msgs = append(msgs, *r.LastMsgID)
 			}
 		}
-		pors, err := a.query.MessagePoRs(ctx, msgs)
+		pors, err := query.MessagePoRs(ctx, msgs)
 		if err != nil {
-			a.logger.Error("export campaign results", zap.String("campaign_id", id.String()), zap.Error(err))
-			return
+			return err
 		}
 		for _, r := range batch {
 			if len(r.PoR) == 0 && r.LastMsgID != nil {
@@ -227,7 +240,7 @@ func (a *API) exportCampaignResults(c *gin.Context) {
 			if err := w.Write([]string{r.ICCID, r.IMSI, r.MSISDN, r.Status, strconv.Itoa(r.CurrentStep),
 				strconv.FormatInt(steps, 10), strconv.Itoa(r.RetryCount + 1), porStatus, porOK, por.LastSW,
 				por.ResponseDataHex, por.Transport, csvSafe(r.LastError), r.UpdatedAt.UTC().Format(time.RFC3339)}); err != nil {
-				return
+				return err
 			}
 		}
 		rows += len(batch)
@@ -237,6 +250,7 @@ func (a *API) exportCampaignResults(c *gin.Context) {
 		after = batch[len(batch)-1].ICCID
 	}
 	auditObject(c, "campaign", id.String(), fmt.Sprintf("Results of %s: %d cards", camp.Name, rows))
+	return nil
 }
 
 // fileSafe keeps letters, digits, dot, dash and underscore for a file name.

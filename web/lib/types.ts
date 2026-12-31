@@ -202,6 +202,9 @@ export interface EngineSettings {
   default_send_window: SendWindow | null
   message_retention_days: number
   card_state_retention_days: number
+  /** No card results are deleted before this (the week after an upgrade that set the period). */
+  card_state_retention_from: string | null
+  messages_deleted_before: string | null
   campaign_globe: boolean
   updated_by: string | null
   updated_at: string | null
@@ -338,6 +341,11 @@ export interface Campaign {
   approval_required: boolean
   approved_by: string | null
   approved_at: string | null
+  card_results_deleted: boolean
+  /** The card results are not deleted before this; null: unfinished, for ever or gone. */
+  card_results_until: string | null
+  /** Set if some of the campaign's SMS are gone: those from before this. */
+  messages_deleted_before: string | null
   stats: CampaignStats
   commands?: CampaignCommand[]
 }

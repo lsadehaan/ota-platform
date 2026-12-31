@@ -291,10 +291,15 @@ script_hex, apdus: [{apdu_hex, description}]}}`; 422 with a message on bad param
 Campaign: `{id, name, status, campaign_type, template_id, template_params, summary,
 max_attempts, throttle_sms_per_sec, scheduled_at, started_at, completed_at, created_at,
 updated_at, created_by, send_window, send_window_open, send_window_changes_at,
-approval_required, approved_by, approved_at, stats: {total, pending, queued, in_progress, completed, failed,
+approval_required, approved_by, approved_at, card_results_deleted, card_results_until, messages_deleted_before, stats: {total, pending, queued, in_progress, completed, failed,
 unknown, skipped, progress_percent}, commands: [{sequence, application_id, application_name, tar,
 script_hex, expect_response}]}`
 
+- `card_results_deleted`: the result of each card is gone after the retention period
+  ([settings](#settings)); the campaign and its `stats` stay. `cards`, `results.csv` and
+  `retry-failed` then answer 410. `card_results_until`: not deleted before then; null if the
+  campaign has not ended, for ever or gone. `messages_deleted_before`: set if SMS of the campaign
+  are gone from the message log, those from before that time.
 - `status`: `draft` (created, not started), `scheduled`, `running`, `paused`,
   `completed` (every card done, none failed), `completed_with_errors`, `failed` (all
   failed), `aborted`.
@@ -520,17 +525,23 @@ etc., `GET /caps` etc. (CAP upload and inspection), `GET /debug/...` (admin): en
 
 | Method and path | Permission | Body / result |
 |---|---|---|
-| `GET /settings` | read | `{data: {start_approval, default_send_window, message_retention_days, card_state_retention_days, campaign_globe, updated_by, updated_at, smsc_rate_cap_sms_per_sec, product_name, sim_view_url, lab, instance, version, commit, default_max_attempts, environment: [{name, value}]}}` |
-| `PUT /settings` | admin | any of `{start_approval, default_send_window, message_retention_days, card_state_retention_days, campaign_globe}`; another field answers 422. Audited with the old and new values |
+| `GET /settings` | read | `{data: {start_approval, default_send_window, message_retention_days, card_state_retention_days, campaign_globe, updated_by, updated_at, card_state_retention_from, messages_deleted_before, smsc_rate_cap_sms_per_sec, product_name, sim_view_url, lab, instance, version, commit, default_max_attempts, environment: [{name, value}]}}` |
+| `PUT /settings` | admin | any of `{start_approval, default_send_window, message_retention_days, card_state_retention_days, campaign_globe}`, and `delete_card_results` (below); another field answers 422. Audited with the old and new values |
 
 - `start_approval`: `off`, `key_changes` (key rotations: `key_rotation` campaigns and the
   SCP81 PSK rotation need a second person's approval) or `all` (every campaign).
 - `default_send_window`: the send window new campaigns get in the console, or null.
 - `message_retention_days`: 0 keeps every SMS; otherwise the message log drops SMS older
   than this, a day at a time, checked every hour. Nothing since the start of the oldest
-  running or paused campaign is dropped. Campaign results keep each card's last PoR.
-- `card_state_retention_days`: the same for the results of single cards, 0 (keep) by default.
-  An older campaign no longer lists its cards.
+  running or paused campaign is dropped.
+- `card_state_retention_days`: how long after the end of a campaign the result of each card is
+  kept: 397 (13 months) by default, 0 for ever ([what goes and what stays](tuning.md#how-long-results-are-kept)).
+  If the new number deletes card results at once, the answer is 409 with
+  `{error, campaigns, before}`: how many campaigns lose them and that they started before
+  `before`. Send the same request with `delete_card_results: true` to go on.
+- `card_state_retention_from`: nothing is deleted before then (the week after an upgrade that set
+  the period), or null. `messages_deleted_before`: how far the engine has deleted messages.
+  Each deletion of card results is in the audit trail as `card_results.delete`.
 - `campaign_globe`: whether the [campaign globe](#campaign-globe) runs, `false` by default.
   It adds database work to every card state and delivery receipt (5 to 8 per cent fewer
   cards per second in the lab chain). Turning it on rebuilds its totals from the card states

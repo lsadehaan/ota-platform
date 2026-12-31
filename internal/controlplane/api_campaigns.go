@@ -76,15 +76,21 @@ type campaignView struct {
 	SendWindowOpen      *bool                `json:"send_window_open"`
 	SendWindowChangesAt *time.Time           `json:"send_window_changes_at"`
 	// Second-person approval before start (engine setting start_approval).
-	ApprovalRequired bool              `json:"approval_required"`
-	ApprovedBy       *string           `json:"approved_by"`
-	ApprovedAt       *time.Time        `json:"approved_at"`
-	Stats            campaignStatsView `json:"stats"`
-	Commands         []commandView     `json:"commands,omitempty"`
+	ApprovalRequired bool       `json:"approval_required"`
+	ApprovedBy       *string    `json:"approved_by"`
+	ApprovedAt       *time.Time `json:"approved_at"`
+	// The result of each card is kept for a time (engine setting
+	// card_state_retention_days); the campaign and its stats stay.
+	// CardResultsUntil: not deleted before then; null if unfinished, for ever
+	// or gone. MessagesDeletedBefore: set if some of its SMS are gone.
+	CardResultsDeleted    bool              `json:"card_results_deleted"`
+	CardResultsUntil      *time.Time        `json:"card_results_until"`
+	MessagesDeletedBefore *time.Time        `json:"messages_deleted_before"`
+	Stats                 campaignStatsView `json:"stats"`
+	Commands              []commandView     `json:"commands,omitempty"`
 }
 
-// newCampaignView builds the view; policy is the engine's start_approval.
-func newCampaignView(camp db.Campaign, stats store.CampaignStats, policy string) campaignView {
+func newCampaignView(camp db.Campaign, stats store.CampaignStats, settings engineSettings) campaignView {
 	params := camp.TemplateParams
 	if len(params) == 0 {
 		params = json.RawMessage("null")
@@ -95,9 +101,26 @@ func newCampaignView(camp db.Campaign, stats store.CampaignStats, policy string)
 		MaxAttempts: camp.MaxAttempts, ThrottleSMSPerSec: camp.ThrottleSMSPerSec,
 		ScheduledAt: utcPtr(camp.ScheduledAt), StartedAt: utcPtr(camp.StartedAt), CompletedAt: utcPtr(camp.CompletedAt),
 		CreatedAt: camp.CreatedAt.UTC(), UpdatedAt: camp.UpdatedAt.UTC(), CreatedBy: camp.CreatedBy,
-		ApprovalRequired: approvalRequired(policy, camp.CampaignType, camp.TemplateID),
+		ApprovalRequired: approvalRequired(settings.StartApproval, camp.CampaignType, camp.TemplateID),
 		ApprovedBy:       camp.ApprovedBy, ApprovedAt: utcPtr(camp.ApprovedAt),
 		Stats: statsView(stats),
+	}
+	if stats.Total > 0 {
+		start := camp.CreatedAt
+		if camp.StartedAt != nil {
+			start = *camp.StartedAt
+		}
+		v.CardResultsDeleted = camp.CardResultsDeletedAt != nil
+		if deletedFrom(start, settings.MessagesDeletedBefore) {
+			v.MessagesDeletedBefore = utcPtr(settings.MessagesDeletedBefore)
+		}
+		if days := settings.CardStateRetentionDays; days > 0 && camp.CompletedAt != nil && !v.CardResultsDeleted {
+			until := camp.CompletedAt.AddDate(0, 0, days)
+			if from := settings.CardStateRetentionFrom; from != nil && from.After(until) {
+				until = *from
+			}
+			v.CardResultsUntil = utcPtr(&until)
+		}
 	}
 	// A window that no longer parses is shown as none; the engine logs it.
 	if w, err := pipeline.ParseSendWindow(camp.SendWindow); err == nil && w != nil {
@@ -131,11 +154,11 @@ func (a *API) campaignDetail(ctx context.Context, id uuid.UUID) (campaignView, e
 	if err != nil {
 		return campaignView{}, err
 	}
-	policy, err := a.approvalPolicy(ctx)
+	settings, err := loadSettings(ctx, a.db)
 	if err != nil {
 		return campaignView{}, err
 	}
-	v := newCampaignView(camp, stats, policy)
+	v := newCampaignView(camp, stats, settings)
 	v.Commands = make([]commandView, 0, len(cmds))
 	for _, cmd := range cmds {
 		v.Commands = append(v.Commands, commandView{
@@ -264,14 +287,14 @@ func (a *API) listCampaigns(c *gin.Context) {
 		a.fail(c, err)
 		return
 	}
-	policy, err := a.approvalPolicy(ctx)
+	settings, err := loadSettings(ctx, a.db)
 	if err != nil {
 		a.fail(c, err)
 		return
 	}
 	out := make([]campaignView, 0, len(camps))
 	for _, camp := range camps {
-		out = append(out, newCampaignView(camp, stats[camp.ID], policy))
+		out = append(out, newCampaignView(camp, stats[camp.ID], settings))
 	}
 	listResponse(c, out, total, p)
 }
@@ -310,23 +333,16 @@ func (a *API) listCampaignCards(c *gin.Context) {
 		filter.Status = status
 	}
 	ctx := c.Request.Context()
-	var n int64
-	if err := a.db.WithContext(ctx).Model(&db.Campaign{}).Where("id = ?", id).Count(&n).Error; err != nil {
-		a.fail(c, err)
-		return
-	}
-	if n == 0 {
-		a.fail(c, errNotFound("No campaign with this ID."))
-		return
-	}
 	var sequences []int
-	if err := a.db.WithContext(ctx).Model(&db.CampaignCommand{}).Where("campaign_id = ?", id).
-		Order("sequence").Pluck("sequence", &sequences).Error; err != nil {
-		a.fail(c, err)
-		return
-	}
-	cards, total, err := a.query.ListCampaignCards(ctx, filter)
-	if err != nil {
+	var cards []store.CampaignCardView
+	var total int64
+	if err := withCardResults(ctx, a.db, id, func(tx *gorm.DB) error {
+		err := tx.Model(&db.CampaignCommand{}).Where("campaign_id = ?", id).Order("sequence").Pluck("sequence", &sequences).Error
+		if err == nil {
+			cards, total, err = a.query.With(tx).ListCampaignCards(ctx, filter)
+		}
+		return err
+	}); err != nil {
 		a.fail(c, err)
 		return
 	}
