@@ -7,7 +7,7 @@ Uses a snapshot of bench.py. Each fault gets its own campaign over all cards:
 
     kill      kill -9 of an engine. The others take over its cards, then a new one starts
     answer    kill -9 of an engine that has stored the answers of cards and not their next states: the engine that
-              takes the cards over applies these answers, and none of these cards ends unknown
+              takes the cards over applies these answers, and none of these commands ends unknown
     freeze    SIGSTOP of an engine until its claim has expired and the others have its cards, then SIGCONT: it has to stop
     postgres  kill -9 of Postgres under the engines
     smsc      the SMSC drops all links and refuses new ones for 10 s
@@ -134,7 +134,7 @@ def die_with_answers(engines, i, campaign):
     bench.psql(f"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE client_port IN ({mine})")
     since = bench.psql(f"SELECT created_at FROM campaigns WHERE id = '{campaign}'")
     bench.psql(f"""DROP TABLE IF EXISTS bench_answered; CREATE TABLE bench_answered AS
-        SELECT s.card_id FROM (SELECT DISTINCT ON (card_id) * FROM card_states WHERE campaign_id = '{campaign}' AND updated_at >= '{since}'
+        SELECT s.card_id, s.current_step FROM (SELECT DISTINCT ON (card_id) * FROM card_states WHERE campaign_id = '{campaign}' AND updated_at >= '{since}'
                                ORDER BY card_id, transition_seq DESC) s
         JOIN message_events m ON m.message_id = s.last_msg_id AND m.sent_at >= '{since}' AND m.event = 4
         JOIN engines e ON s.card_group = ANY(e.groups) AND e.name = 'engine-{i}'
@@ -300,7 +300,7 @@ def main():
             cards.append(card)
             ok = ok and fine
         if fault == "answer":
-            r["of_these_unknown"] = int(bench.psql(f"""SELECT count(*) FROM bench_answered a JOIN card_states s USING (card_id)
+            r["of_these_unknown"] = int(bench.psql(f"""SELECT count(*) FROM bench_answered a JOIN card_states s USING (card_id, current_step)
                 WHERE s.campaign_id = '{c}' AND s.status = 'unknown'"""))
             ok = ok and not r["of_these_unknown"]
         if len(started) > 1:
