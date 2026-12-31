@@ -33,6 +33,10 @@ type CardEvent struct {
 	// event in hand. It needs room for one answer.
 	Taken chan<- bool `json:"-"`
 
+	// Held is set on a card.activate that waited for the link or the send
+	// window, past the place it had in the sending rate.
+	Held bool `json:"held,omitempty"`
+
 	Type       string `json:"type"`     // card.activate, card.dlr_received, card.mo_received, card.stored_answer
 	EventID    string `json:"event_id"` // UUID for idempotency
 	CardID     string `json:"card_id"`
@@ -51,8 +55,12 @@ type CardEvent struct {
 	// TLV 0x0423, network type GSM), 0 if it has none.
 	MAPError int `json:"map_error,omitempty"`
 	// Backpressure is set when the submit failed with back-pressure
-	// (ESME_RTHROTTLED, ESME_RMSGQFUL or ESME_RSYSERR): no stage outcome was counted for it.
+	// (ESME_RTHROTTLED, ESME_RMSGQFUL or ESME_RSYSERR, or no place in the window
+	// for a long time): no stage outcome was counted for it.
 	Backpressure bool `json:"backpressure,omitempty"`
+	// NoLink is set when the submit failed because there was no link to the
+	// SMSC: the SMS did not leave, and no stage outcome was counted for it.
+	NoLink bool `json:"no_link,omitempty"`
 
 	// DeliverReportHex is the SMS-DELIVER-REPORT TPDU the SMSC returned in
 	// the receipt (SMPP TLV 0x1400), if any. HasPoR is set when its user data

@@ -50,9 +50,8 @@ Start each with the same database and the same `OTA_CLUSTER_KEY`, and tell it wh
 - **All engines bind with the same `system_id`** (`SMPP_SYSTEM_ID`), each with its own session. An SMSC sends the receipt
   for an SMS only to the account that sent it. With an account per engine the receipts of an engine that has died would wait
   until it is back, and its cards would time out. go-smsc allows several sessions per account from 0.6.
-  A session that hangs gets its part of the receipts until the SMSC closes it, so the SMSC should notice soon: go-smsc
-  with `GW_ENQUIRE_LINK_SEC=3` and `GW_IDLE_TIMEOUT_SEC=10`. With its defaults a hung engine stopped the campaign for at least two
-  minutes in our test.
+  A session that hangs gets its part of the receipts until the SMSC closes it or passes it over. go-smsc does so from
+  version 0.6 on. With an older one, or another SMSC, let it check its links every few seconds.
   `SMPP_WINDOW_SIZE` counts for each engine, a rate cap for all together.
 - An engine without a link to the SMSC for 30 seconds leaves its cards to those that have one.
 - The console and the API work at any engine. A pause made at one engine reaches the others in half a second at most, a
@@ -72,7 +71,7 @@ Start each with the same database and the same `OTA_CLUSTER_KEY`, and tell it wh
 | `SMPP_CONNECTIONS` | 1 | SMPP sessions | one lost connection must not stop the sending, or an operator grants the rate per connection | the SMSC refuses binds | go-smsc before 0.6 keeps one session per `system_id` and closes the others |
 | Rate cap (page SMSC link) | none | commands per second of all campaigns. A command of three parts counts once and sends three SMS | | the SMSC has an agreed rate | |
 | Throttle of a campaign | none | the same for one campaign | | other campaigns or the network need room | |
-| `SMPP_SUBMIT_TIMEOUT_SEC` | 60 | wait for a place in the window | | | too short: a card counts as failed although nothing was sent |
+| `SMPP_SUBMIT_TIMEOUT_SEC` | 60 | wait for a place in the window of a link that is up | | | |
 | `ENGINE_RESPONSE_TIMEOUT_SEC` | 120 | wait for the receipt or the card's answer | the network is slow, or phones answer late | | too short: cards end as unknown although the answer comes. go-smsc waits up to 120 s for one delivery and tries absent phones for a day |
 | `DB_MAX_OPEN_CONNS` | 25 | connections to Postgres. They stay open: a new one costs Postgres more than most queries | they are all in use and Postgres has CPU left | Postgres has few cores | more connections than Postgres can work on make each query slower. In one measurement 80 instead of 25 changed nothing |
 | `ENGINE_ACTIVATE_WORKERS` | 192 | cards prepared at the same time. Each waits until its send is on disk | the disk is slow and there is CPU left | the time per card matters more than the campaign | more sends share one write to the disk, and each waits a little longer: 192 instead of 64 gave 20 per cent more cards per second, and half of the cards were done in 0.13 s instead of 0.09 s, or in 0.6 s instead of 0.25 s with two commands and answers |
@@ -87,10 +86,16 @@ The queues are at `GET /api/v1/debug/queues` (admin).
 
 ## What happens at a limit
 
-When the window, a throttle or the rate cap is reached, cards wait and the planner stops handing out new ones. An SMS
-that finds no place in the window for `SMPP_SUBMIT_TIMEOUT_SEC` counts as a failed attempt of its card. If the SMSC answers `ESME_RTHROTTLED`, `ESME_RMSGQFUL` or `ESME_RSYSERR` (go-smsc
-does while it stops), the card waits and tries again, after 1 second and then twice as long each time, up to 30 seconds.
-This uses up an attempt only after 10 minutes, counted again when another engine takes the card. A rate above the agreed one still slows a campaign down: set the rate cap.
+When the window, a throttle or the rate cap is reached, cards wait and the planner stops handing out new ones.
+
+If the SMSC answers `ESME_RTHROTTLED`, `ESME_RMSGQFUL` or `ESME_RSYSERR` (go-smsc does while it stops), or an SMS finds no
+place in the window for `SMPP_SUBMIT_TIMEOUT_SEC`, the card waits and tries again, after 1 second and then twice as long
+each time, up to 30 seconds. This uses up an attempt only after 10 minutes, counted again when another engine takes the
+card. A rate above the agreed one still slows a campaign down: set the rate cap.
+
+While an engine has no link to the SMSC its cards wait, for as long as it takes, and keep their attempts. Pause, abort and
+the send window work as usual. After 30 seconds engines that have a link take the cards over. An SMS that the SMSC had not
+answered when the link broke may have arrived: its card waits for the answer, and the time without one is an attempt.
 
 ## Find what holds a campaign back
 

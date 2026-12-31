@@ -51,7 +51,7 @@ type Service struct {
 	publisher    Publisher
 	preloader    Preloader
 	throttle     *pipeline.Throttle
-	link         *pipeline.LinkGate    // nil: sending is always on
+	link         *pipeline.LinkGate    // nil: always open
 	windows      *pipeline.SendWindows // nil: campaigns send at any time
 	logger       *zap.Logger
 	pollInterval time.Duration
@@ -89,7 +89,7 @@ func NewService(work Work, publisher Publisher, preloader Preloader, throttle *p
 }
 
 // SetLinkGate makes the planner hold new cards while sending on the SMSC
-// link is off.
+// link is off, or while there is no link.
 func (s *Service) SetLinkGate(g *pipeline.LinkGate) { s.link = g }
 
 // SetSendWindows makes the planner hold a campaign's cards outside its send

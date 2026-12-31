@@ -11,6 +11,7 @@ Uses a snapshot of bench.py. Each fault gets its own campaign over all cards:
     freeze    SIGSTOP of an engine until its claim has expired and the others have its cards, then SIGCONT: it has to stop
     postgres  kill -9 of Postgres under the engines
     smsc      the SMSC drops all links and refuses new ones for 10 s
+    away      the same for 90 s, longer than SMPP_SUBMIT_TIMEOUT_SEC: the cards wait and lose no attempt
     overlap   kill -9 of an engine while two campaigns over the same cards run: no card gets the second one
               before it has ended the first
 
@@ -193,6 +194,16 @@ def cause(fault, engines, c, total, out):
     elif fault == "smsc":
         bench.smsc("POST", "/outage?s=10")
         time.sleep(10)
+    elif fault == "away":
+        since = bench.psql("SELECT now()")
+        bench.smsc("POST", "/outage?s=90")
+        time.sleep(90)
+        # An SMS that was under way when the links broke may cost an attempt, one that never left must not.
+        out["attempts_lost"] = int(bench.psql(f"""SELECT count(*) FROM card_states WHERE campaign_id = '{c}' AND updated_at >= '{since}'
+            AND (last_error LIKE '%refused%' OR last_error LIKE '%no link%') AND last_error NOT LIKE '%trying again in%'"""))
+        out["cards_that_waited"] = int(bench.psql(f"""SELECT count(DISTINCT card_id) FROM card_states WHERE campaign_id = '{c}'
+            AND updated_at >= '{since}' AND last_error LIKE '%no link%trying again in%'"""))
+        return not out["attempts_lost"]
     elif fault == "link":
         bench.smsc("POST", f"/outage?s=45&system_id=ota-{last}")
         engines.up.discard(last)
@@ -265,7 +276,7 @@ def main():
     ap.add_argument("--smsc", action="append", default=[], help="option for simcard (default -lose=0.01)")
     ap.add_argument("--faults", help="default: all")
     a = ap.parse_args()
-    faults = a.faults or "kill,answer,freeze,postgres,smsc,overlap" + (",link,join,pause,abort,cap" if a.engines > 1 else "")
+    faults = a.faults or "kill,answer,freeze,postgres,smsc,away,overlap" + (",link,join,pause,abort,cap" if a.engines > 1 else "")
     bench.start_postgres(bench.restore(a, a.snapshot), ["synchronous_commit=off"])
     docker("update", "--restart", "no", "bench-postgres")
     bench.migrate(a.bin)

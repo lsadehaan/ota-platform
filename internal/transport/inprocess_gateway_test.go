@@ -35,6 +35,14 @@ type fakeSMSC struct {
 	SMPPClient
 	answers []error
 	n       int
+	down    bool
+}
+
+func (f *fakeSMSC) ActiveConnections() int {
+	if f.down {
+		return 0
+	}
+	return 1
 }
 
 func (f *fakeSMSC) Submit(*smpp.SubmitRequest) (*smpp.SubmitResponse, error) {
@@ -204,7 +212,7 @@ func TestSubmitFailureOutcome(t *testing.T) {
 		status  string
 	}{
 		{"refused", 1, []error{refused}, pipeline.DLRFailedSubmit},
-		{"no connection", 1, []error{errors.New("pool not connected")}, pipeline.DLRFailedSubmit},
+		{"no place in the window", 1, []error{errors.New("no bound connections with available window capacity")}, pipeline.DLRFailedSubmit},
 		{"no response", 1, []error{smpp.ErrResponseTimeout}, pipeline.DLRUnansweredSubmit},
 		{"connection lost", 1, []error{lost}, pipeline.DLRUnansweredSubmit},
 		{"outcome unknown", 1, []error{noOutcome}, pipeline.DLRUnansweredSubmit},
@@ -218,6 +226,26 @@ func TestSubmitFailureOutcome(t *testing.T) {
 				t.Fatalf("events: %+v, want %s", evs, c.status)
 			}
 		})
+	}
+}
+
+// Without a link the SMS does not leave, and says so at once. It has no stage
+// outcome: it is sent when the link is back.
+func TestSubmitWithoutALink(t *testing.T) {
+	rec, read := stagemetricstest.New(t)
+	smsc := &fakeSMSC{down: true}
+	evs := sendWith(t, rec, 1, smsc)
+	if len(evs) != 1 || !evs[0].NoLink || evs[0].Backpressure || evs[0].DLRStatus != pipeline.DLRFailedSubmit || smsc.n != 0 {
+		t.Fatalf("events %+v, %d submits", evs, smsc.n)
+	}
+	got := read()
+	for o, n := range got.Messages {
+		if n != 0 {
+			t.Errorf("%s = %d", o, n)
+		}
+	}
+	if got.Backpressure != 0 {
+		t.Errorf("back-pressure %d", got.Backpressure)
 	}
 }
 
@@ -264,7 +292,7 @@ func TestStageOutcomesOfSubmits(t *testing.T) {
 		{"queue full", 2, []error{nil, queueFull}, "", 1},
 		{"system error", 1, []error{sysErr}, "", 1},
 		{"refused for good", 1, []error{invalid}, stagemetrics.Rejected, 0},
-		{"no connection", 1, []error{errors.New("pool not connected")}, stagemetrics.Failed, 0},
+		{"no place in the window", 1, []error{errors.New("no bound connections with available window capacity")}, "", 1},
 		{"no response", 1, []error{smpp.ErrResponseTimeout}, stagemetrics.Failed, 0},
 		{"outcome unknown", 1, []error{noOutcome}, stagemetrics.Failed, 0},
 	} {
@@ -414,6 +442,7 @@ func TestPartReceiptsOfACardThatCameBack(t *testing.T) {
 type stuck struct{ SMPPClient }
 
 func (stuck) Submit(*smpp.SubmitRequest) (*smpp.SubmitResponse, error) { select {} }
+func (stuck) ActiveConnections() int                                   { return 1 }
 func (stuck) Close() error                                             { return nil }
 
 // Once the links are closed nothing waits for them.

@@ -103,7 +103,7 @@ type CardWorker struct {
 	smsProducer    Producer                // publishes to send-sms channel
 	logProducer    MessageLog              // publishes to message-log channel
 	events         EventQueue              // the engine's own events: resends, next steps, timeouts, wake-ups
-	link           *pipeline.LinkGate      // nil: sending is always on
+	link           *pipeline.LinkGate      // nil: always open
 	windows        *pipeline.SendWindows   // nil: campaigns send at any time
 	throttle       *pipeline.Throttle      // campaign throttles, shared with the planner
 	cardState      CardStateWriter         // writes card state via batched channel writer
@@ -202,7 +202,8 @@ func (w *CardWorker) SetStageMetrics(r *stagemetrics.Recorder) { w.stage = r }
 // SetSCP81 enables SCP81 campaigns.
 func (w *CardWorker) SetSCP81(h SCP81Hook) { w.scp81 = h }
 
-// SetLinkGate makes activations wait while sending on the SMSC link is off.
+// SetLinkGate makes activations wait while sending on the SMSC link is off, and
+// while there is no link.
 func (w *CardWorker) SetLinkGate(g *pipeline.LinkGate) { w.link = g }
 
 // SetSendWindows makes a campaign's activations wait outside its send window.
@@ -323,14 +324,17 @@ func (w *CardWorker) HandleCardEvent(ctx context.Context, event *pipeline.CardEv
 		w.telemetry.finishEvent(ctx, span, started, event.Type, handleErr)
 	}()
 
-	// Sending switched off: the activation waits, the card is not touched.
-	if event.Type == "card.activate" && w.link.Off() {
+	// Sending switched off, or no link: the activation waits, the card is not
+	// touched.
+	if event.Type == "card.activate" && w.link.Closed() {
+		event.Held = true
 		w.events.Push(*event, time.Now().Add(linkRecheck))
 		return nil
 	}
 	// Outside the campaign's send window: the activation waits for it.
 	if event.Type == "card.activate" {
 		if closed, until := w.windows.Closed(event.CampaignID); closed {
+			event.Held = true
 			w.events.Push(*event, until)
 			return nil
 		}
@@ -417,7 +421,7 @@ func (w *CardWorker) sendSMS(ctx context.Context, event *pipeline.CardEvent, out
 			return gerr // the card moved on meanwhile
 		}
 		w.stage.Count(ctx, stagemetrics.Failed)
-		return w.retryOrFail(ctx, event.CampaignID, event.CardID, "could not hand the SMS to the gateway: "+err.Error(), false, false)
+		return w.retryOrFail(ctx, event.CampaignID, event.CardID, "could not hand the SMS to the gateway: "+err.Error(), false, sentOrLost)
 	}
 	w.telemetry.recordOp(ctx, "activate", "send_sms", time.Since(opStart))
 	w.logger.Info("sent OTA command",
@@ -450,6 +454,13 @@ func (w *CardWorker) handleActivate(ctx context.Context, event *pipeline.CardEve
 			zap.String("campaign_id", event.CampaignID),
 			zap.String("status", status),
 		)
+		return nil, nil
+	}
+	if event.Held {
+		// It waited past its place in the rate, with many others: it gets a new one.
+		again := *event
+		again.Held, again.Taken = false, nil
+		w.queueActivation(ctx, 0, again)
 		return nil, nil
 	}
 
@@ -785,7 +796,14 @@ func (w *CardWorker) handleReceipt(ctx context.Context, event *pipeline.CardEven
 		reason = "dlr_unknown"
 	}
 	w.telemetry.recordRetry(ctx, reason)
-	return w.retryOrFail(ctx, event.CampaignID, event.CardID, dlrErrorText(event), unknown, event.Backpressure)
+	held := sentOrLost
+	switch {
+	case event.NoLink:
+		held = noLink
+	case event.Backpressure:
+		held = refusedForNow
+	}
+	return w.retryOrFail(ctx, event.CampaignID, event.CardID, dlrErrorText(event), unknown, held)
 }
 
 // submitStatus reports whether a receipt status stands for a submit that
@@ -805,6 +823,8 @@ func dlrErrorText(event *pipeline.CardEvent) string {
 	}
 	var b strings.Builder
 	switch {
+	case event.NoLink:
+		return "the message was not sent: there is no link to the SMSC"
 	case event.DLRStatus == pipeline.DLRFailedSubmit:
 		b.WriteString("the SMSC refused the message")
 	case event.DLRStatus == pipeline.DLRFailedPartialSubmit:
@@ -1123,17 +1143,28 @@ func (w *CardWorker) handleTimeout(ctx context.Context, event *pipeline.CardEven
 	}
 	w.logEvent(ctx, messageEvent(event, event.MsgID, pipeline.EventTimeout, "timeout", errText))
 	w.telemetry.recordRetry(ctx, "timeout")
-	return w.retryOrFail(ctx, event.CampaignID, event.CardID, errText, true, false)
+	return w.retryOrFail(ctx, event.CampaignID, event.CardID, errText, true, sentOrLost)
 }
+
+// held says that the SMSC did not take an SMS for a reason that has nothing to
+// do with the card.
+type held int
+
+const (
+	sentOrLost    held = iota // the attempt counts
+	refusedForNow             // back-pressure
+	noLink                    // there is no link to the SMSC
+)
 
 // retryOrFail resends the card's current step if attempts are left, otherwise
 // ends the card: failed, or unknown if the command may have run on the card.
 // mayHaveRun says so for the attempt that just ended; then the command is sent
 // again only if the card checks the counter and so refuses a second copy.
-// refused: the SMSC does not take the SMS at the moment (back-pressure). The card
-// waits and tries again without using up an attempt, until refusedFor is over. No
-// stage outcome was counted, so ending the card counts it as failed.
-func (w *CardWorker) retryOrFail(ctx context.Context, campaignID, cardID, errText string, mayHaveRun, refused bool) error {
+// A card whose SMS the SMSC refuses for now waits and tries again without using
+// up an attempt, until refusedFor is over. No stage outcome was counted for the
+// SMS, so ending the card counts it as failed. Without a link the card waits as
+// long as it takes.
+func (w *CardWorker) retryOrFail(ctx context.Context, campaignID, cardID, errText string, mayHaveRun bool, why held) error {
 	state, err := w.coord.GetCardState(ctx, campaignID, cardID)
 	if err != nil {
 		return fmt.Errorf("get card state: %w", err)
@@ -1145,8 +1176,12 @@ func (w *CardWorker) retryOrFail(ctx context.Context, campaignID, cardID, errTex
 	if err != nil {
 		return fmt.Errorf("load campaign context: %w", err)
 	}
-	if refused {
-		if wait, ok := w.refusedWait(campaignID, cardID, state.CurrentStep); ok {
+	if why != sentOrLost {
+		wait, ok := linkRecheck, true // then it waits at the link gate
+		if why == refusedForNow {
+			wait, ok = w.refusedWait(campaignID, cardID, state.CurrentStep)
+		}
+		if ok {
 			next := *state
 			next.Status = "pending"
 			if err := w.transition(ctx, campaignID, cardID, state, next, fmt.Sprintf("%s; trying again in %s", errText, wait), time.Now(), nil); err != nil {
@@ -1200,7 +1235,7 @@ func (w *CardWorker) retryOrFail(ctx context.Context, campaignID, cardID, errTex
 		})
 		return nil
 	}
-	if refused {
+	if why == refusedForNow {
 		// the last SMS was refused with back-pressure and is not sent again
 		w.stage.Count(ctx, stagemetrics.Failed)
 	}
@@ -1896,7 +1931,7 @@ func (w *CardWorker) handleSessionFinished(ctx context.Context, event *pipeline.
 	}
 	if event.Retryable {
 		w.telemetry.recordRetry(ctx, "scp81_session")
-		return w.retryOrFail(ctx, event.CampaignID, event.CardID, errText, false, false)
+		return w.retryOrFail(ctx, event.CampaignID, event.CardID, errText, false, sentOrLost)
 	}
 	return w.finish(ctx, event.CampaignID, event.CardID, state, "failed", state.CurrentStep, state.RetryCount, state.LastMsgID, errText)
 }
