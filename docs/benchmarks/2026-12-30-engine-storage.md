@@ -148,6 +148,7 @@ follow from the lost SMS. The rest comes from the short response timeout of this
 given to an engine that died comes again after up to 30 s, too late. The default timeout is 120 s.
 
 Before the change to the workers, 26 % were unknown after `kill -9`: answers had been acknowledged to the SMSC while they
-waited in the engine's memory. Now an answer is acknowledged when a worker has it.
+waited in the engine's memory. Now an answer is acknowledged when a worker has it. What the workers have in hand at a crash, a few hundred answers at
+this speed, is still lost: those cards get the same command with the same counter again, refuse it, and end as unknown.
 
 A power failure of the server was not tested.
