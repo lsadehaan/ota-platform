@@ -52,6 +52,8 @@ type Owner struct {
 	logger *zap.Logger
 	poke   chan struct{}
 
+	stopRenewing context.CancelFunc // set by Start
+
 	mu    sync.RWMutex
 	camps map[uuid.UUID]*ownedCampaign
 	order []*ownedCampaign // by start
@@ -121,8 +123,9 @@ func NewOwner(database *gorm.DB, name string, logger *zap.Logger) *Owner {
 func (o *Owner) ID() uuid.UUID { return o.id }
 
 // Start claims all card groups, waiting while another engine has them, and
-// loads the unfinished campaigns.
-func (o *Owner) Start(ctx context.Context) error {
+// loads the unfinished campaigns. The claim is renewed until GiveUp; onLost is
+// called when it is gone.
+func (o *Owner) Start(ctx context.Context, onLost func(error)) error {
 	for {
 		other, err := o.claim(ctx)
 		if err != nil {
@@ -138,7 +141,38 @@ func (o *Owner) Start(ctx context.Context) error {
 			return ctx.Err()
 		}
 	}
-	return o.refresh(ctx, true)
+	renewing, stop := context.WithCancel(context.WithoutCancel(ctx))
+	o.stopRenewing = stop
+	go o.renew(renewing, onLost) // now: the loading can take longer than the claim lives
+	if err := o.refresh(ctx, true); err != nil {
+		_ = o.GiveUp(context.WithoutCancel(ctx))
+		return err
+	}
+	return nil
+}
+
+func (o *Owner) renew(ctx context.Context, onLost func(error)) {
+	ticker := time.NewTicker(claimRenew)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		once, cancel := context.WithTimeout(ctx, claimLife)
+		res := o.db.WithContext(once).Exec(`UPDATE engines SET expires_at = now() + make_interval(secs => ?) WHERE id = ?`, claimLife.Seconds(), o.id)
+		cancel()
+		switch {
+		case ctx.Err() != nil:
+			return
+		case res.Error != nil:
+			o.logger.Error("renew the engine's claim", zap.Error(res.Error))
+		case res.RowsAffected == 0:
+			onLost(ErrNotOwner)
+			return
+		}
+	}
 }
 
 // claim registers the engine with all groups. It returns the name of the
@@ -171,6 +205,7 @@ func (o *Owner) claim(ctx context.Context) (string, error) {
 
 // GiveUp ends the claim. Nothing may be stored any more.
 func (o *Owner) GiveUp(ctx context.Context) error {
+	o.stopRenewing()
 	return o.db.WithContext(ctx).Exec(`DELETE FROM engines WHERE id = ?`, o.id).Error
 }
 
@@ -191,37 +226,15 @@ func (o *Owner) Fence(tx *gorm.DB) error {
 	return nil
 }
 
-// Run renews the claim and follows the campaigns until ctx ends. onLost is
-// called when the claim is gone.
-func (o *Owner) Run(ctx context.Context, onLost func(error)) {
-	renew, campaigns := time.NewTicker(claimRenew), time.NewTicker(campaignsEvery)
-	defer renew.Stop()
-	defer campaigns.Stop()
-	go func() {
-		// Not with the campaigns: a slow query there must not cost the claim.
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-renew.C:
-			}
-			res := o.db.WithContext(ctx).Exec(`UPDATE engines SET expires_at = now() + make_interval(secs => ?) WHERE id = ?`, claimLife.Seconds(), o.id)
-			if ctx.Err() != nil {
-				return
-			}
-			if res.Error != nil {
-				o.logger.Error("renew the engine's claim", zap.Error(res.Error))
-			} else if res.RowsAffected == 0 {
-				onLost(ErrNotOwner)
-				return
-			}
-		}
-	}()
+// Run follows the campaigns until ctx ends.
+func (o *Owner) Run(ctx context.Context) {
+	ticker := time.NewTicker(campaignsEvery)
+	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-campaigns.C:
+		case <-ticker.C:
 		case <-o.poke:
 		}
 		if err := o.refresh(ctx, false); err != nil && ctx.Err() == nil {

@@ -43,17 +43,18 @@ def stats(campaign):
 
 
 def check(campaign):
+    since = bench.psql(f"SELECT created_at FROM campaigns WHERE id = '{campaign}'")
     return bench.pjson(f"""
-        WITH latest AS (SELECT DISTINCT ON (card_id) card_id, status FROM card_states WHERE campaign_id = '{campaign}'
+        WITH latest AS (SELECT DISTINCT ON (card_id) card_id, status FROM card_states WHERE campaign_id = '{campaign}' AND updated_at >= '{since}'
                         ORDER BY card_id, transition_seq DESC),
              states AS (SELECT status, count(*) AS n FROM latest GROUP BY status),
-             twice AS (SELECT card_id FROM card_states WHERE campaign_id = '{campaign}' AND counter <> 0
+             twice AS (SELECT card_id FROM card_states WHERE campaign_id = '{campaign}' AND updated_at >= '{since}' AND counter <> 0
                        GROUP BY card_id HAVING count(DISTINCT counter) > 1),
-             doubled AS (SELECT card_id FROM card_states WHERE campaign_id = '{campaign}'
+             doubled AS (SELECT card_id FROM card_states WHERE campaign_id = '{campaign}' AND updated_at >= '{since}'
                          GROUP BY card_id, transition_seq HAVING count(*) > 1)
         SELECT json_build_object('states', (SELECT json_object_agg(status, n) FROM states),
             'cards_with_two_counters', (SELECT count(*) FROM twice), 'steps_stored_twice', (SELECT count(*) FROM doubled),
-            'cards_sent_again', (SELECT count(*) FROM (SELECT card_id FROM card_states WHERE campaign_id = '{campaign}'
+            'cards_sent_again', (SELECT count(*) FROM (SELECT card_id FROM card_states WHERE campaign_id = '{campaign}' AND updated_at >= '{since}'
                 AND status = 'awaiting_dlr' GROUP BY card_id HAVING count(*) > 1) r))""")
 
 

@@ -92,12 +92,13 @@ func run(ctx context.Context, logger *zap.Logger) error {
 	// The engine's cards: claim them and load the campaigns that have not
 	// ended, before anything else works on the database or the SMSC link.
 	owner := pgstore.NewOwner(database, integration.InstanceFromEnv(), logger.Named("owner"))
-	if err := owner.Start(ctx); err != nil {
-		return fmt.Errorf("take over the cards: %w", err)
-	}
-	go owner.Run(runCtx, func(err error) {
+	err = owner.Start(ctx, func(err error) {
 		logger.Fatal("another engine took over, stopping", zap.Error(err))
 	})
+	if err != nil {
+		return fmt.Errorf("take over the cards: %w", err)
+	}
+	go owner.Run(runCtx)
 
 	// 3. Pipeline bus (Go channels).
 	bus := pipeline.NewBus(cfg.bus)

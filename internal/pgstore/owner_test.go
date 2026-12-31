@@ -102,7 +102,7 @@ func startOwner(t *testing.T, database *gorm.DB) *Owner {
 		t.Fatal(err)
 	}
 	o := NewOwner(database, "test", zap.NewNop())
-	if err := o.Start(context.Background()); err != nil {
+	if err := o.Start(context.Background(), func(error) {}); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = o.GiveUp(context.Background()) })
@@ -430,7 +430,7 @@ func TestSecondEngineWaitsAndFirstIsFenced(t *testing.T) {
 	second := NewOwner(database, "second", zap.NewNop())
 	soon, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
 	defer cancel()
-	if err := second.Start(soon); !errors.Is(err, context.DeadlineExceeded) {
+	if err := second.Start(soon, func(error) {}); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("a second engine started: %v", err)
 	}
 
@@ -444,7 +444,7 @@ func TestSecondEngineWaitsAndFirstIsFenced(t *testing.T) {
 		t.Fatalf("the renewal waits for a fenced transaction: %v", err)
 	}
 	started := make(chan error, 1)
-	go func() { started <- second.Start(ctx) }()
+	go func() { started <- second.Start(ctx, func(error) {}) }()
 	select {
 	case err := <-started:
 		t.Fatalf("the takeover did not wait: %v", err)
