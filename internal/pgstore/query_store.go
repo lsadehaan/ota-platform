@@ -113,7 +113,8 @@ func (s *QueryStore) ListCampaignCards(ctx context.Context, filter store.Campaig
 		return nil, 0, err
 	}
 	// First the cards of the page, then the newest state of these only: a
-	// campaign can have millions of cards.
+	// campaign can have millions of cards. The campaign's totals include cards
+	// deleted since; counting the others would read all of them.
 	page := `SELECT c.id FROM campaign_targets t JOIN cards c ON c.id = t.card_id WHERE t.campaign_id = @campaign`
 	total := `SELECT COALESCE((SELECT total FROM campaign_stats WHERE campaign_id = @campaign), 0)`
 	with := ""

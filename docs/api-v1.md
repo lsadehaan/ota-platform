@@ -325,7 +325,7 @@ script_hex, expect_response}]}`
 | `GET /campaigns?status=&type=&search=` | read | list (each with `stats`, without `commands`); `type` is a `campaign_type` |
 | `POST /campaigns` | operate | see below → 201 `{data: Campaign}` |
 | `GET /campaigns/:id` | read | |
-| `GET /campaigns/:id/cards?status=` | read | paginated CampaignCard list |
+| `GET /campaigns/:id/cards?status=` | read | paginated CampaignCard list. `total` without a status is that of `stats`: it includes cards deleted since |
 | `POST /campaigns/:id/start` | operate | `draft`/`scheduled` → `running`, else 409 |
 | `POST /campaigns/:id/pause`, `/resume`, `/abort` | operate | pause: `running` → `paused`; resume: `paused` → `running`; abort: `draft`/`scheduled`/`running`/`paused` → `aborted` (unfinished cards → `skipped`, `last_error` "aborted"); 409 otherwise |
 | `POST /campaigns/:id/retry-failed` | operate | puts failed cards (not `unknown` ones) back to pending at the first command, campaign → running; 409 unless the campaign is `completed_with_errors`, `failed`, or `running`/`paused` with failed cards |
