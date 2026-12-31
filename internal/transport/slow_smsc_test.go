@@ -47,7 +47,7 @@ func TestSlowSMSCDoesNotDeadlock(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	bus := pipeline.NewBus(pipeline.BusConfig{Events: 2, MessageLog: 1000, MessageWriters: 1, CardStates: 1000})
+	bus := pipeline.NewBus(pipeline.BusConfig{Events: 2, Inbound: 2, MessageLog: 1000, MessageWriters: 1, CardStates: 1000})
 	go bus.FollowUps.Run(ctx)
 
 	coord := newMemCoord()
