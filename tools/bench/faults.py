@@ -201,12 +201,13 @@ def cause(fault, engines, c, total, out):
                 rates.append(round((received() - at) / (time.time() - t)))
 
         engines.call("PUT", "/api/v1/smsc/rate-cap", {"rate_cap_sms_per_sec": cap})
-        time.sleep(3)
+        time.sleep(6)  # the engines read it every 2 s, and what the workers have already goes out
         watch(20)
         engines.signal(last, "KILL")
         watch(30)
         engines.start(last)
         engines.shared()
+        time.sleep(5)  # while cards change their engine the parts of the rate add up to less
         watch(20)
         engines.call("PUT", "/api/v1/smsc/rate-cap", {"rate_cap_sms_per_sec": None})
         out["cap"], out["sms_per_s"] = cap, rates

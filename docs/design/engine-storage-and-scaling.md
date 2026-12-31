@@ -252,7 +252,7 @@ the link, receipts in hand, writers. Then it gives its groups away. An engine th
 its claim waits until the claim ends.
 
 Two limits follow from this. While an SCP81 campaign has sessions in most groups, a new engine gets its part only as they
-end. And all engines need a link to the SMSC: each has its own bind, so the SMSC must allow one per engine.
+end. And all engines need a link to the SMSC: each has its own session, all under one `system_id`, so the SMSC must allow as many sessions as there are engines.
 
 ## Decisions
 

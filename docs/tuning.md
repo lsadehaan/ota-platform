@@ -43,11 +43,15 @@ Start each with the same database and the same `OTA_CLUSTER_KEY`, and tell it wh
 
 - An engine that starts finds the others in the database and gets its part of the cards within seconds. After a normal
   stop the others take them over at once, after a crash when the claim ends, up to 15 seconds later. RESULTS
-- **Each engine has its own bind at the SMSC.** go-smsc keeps one session per `system_id`, so give each engine its own.
+- **All engines bind with the same `system_id`** (`SMPP_SYSTEM_ID`), each with its own session. An SMSC sends the receipt
+  for an SMS only to the account that sent it. With an account per engine the receipts of an engine that has died would wait
+  until it is back, and its cards would time out. go-smsc allows several sessions per account from 0.6.
   `SMPP_WINDOW_SIZE` counts for each engine, a rate cap for all together.
 - An engine without a link to the SMSC for 30 seconds leaves its cards to those that have one.
 - The console and the API work at any engine. A pause made at one engine reaches the others in half a second at most, a
-  new throttle, send window or rate cap in 2 seconds.
+  new throttle, send window or rate cap in 2 seconds. What is on its way to the link by then, up to 4,000 SMS per engine,
+  still goes out at the old speed.
+- While cards change their engine the engines together send less than the rate cap or throttle allows, never more.
 - The clocks of the engines may differ by 30 seconds at most.
 - Each engine opens up to `DB_MAX_OPEN_CONNS` connections to Postgres, and `ENGINE_STATE_WRITER_WORKERS` more for the card
   states. An engine does not start if `max_connections` of Postgres is too low for that many engines: with the defaults,
