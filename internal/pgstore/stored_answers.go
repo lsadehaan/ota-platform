@@ -64,6 +64,9 @@ func (o *Owner) TakeStored(cardID string) []pipeline.CardEvent {
 	return evs
 }
 
+// KeepStored puts them back.
+func (o *Owner) KeepStored(answers []pipeline.CardEvent) { o.stored.add(answers) }
+
 // CardsWithStored lists the cards that TakeStored has something for.
 func (o *Owner) CardsWithStored() []string {
 	s := &o.stored

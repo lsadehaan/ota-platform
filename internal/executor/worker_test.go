@@ -110,6 +110,11 @@ func (l *fakeLeases) TakeStored(card string) []pipeline.CardEvent {
 	delete(l.stored, card)
 	return evs
 }
+func (l *fakeLeases) KeepStored(evs []pipeline.CardEvent) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.stored[evs[0].CardID] = evs
+}
 func (l *fakeLeases) CardsWithStored() []string { return nil }
 
 func (l *fakeLeases) Enter(string) (func(), bool) { return func() {}, true }

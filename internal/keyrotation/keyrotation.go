@@ -148,18 +148,23 @@ func zero(keys []keystore.KeyValue) {
 // pendingSet returns the card's pending key set kvn, checked to be a full
 // SCP80 set (KIc, KID, KIK at 1, 2, 3). The caller zeroizes it.
 func (r *Rotator) pendingSet(ctx context.Context, tx *gorm.DB, cardID uuid.UUID, kvn byte) ([]keystore.KeyValue, error) {
-	keys, err := r.keys.Values(ctx, tx, cardID, kvn, []string{keystore.StatusPending}, setTypes)
+	return r.keySet(ctx, tx, cardID, kvn, keystore.StatusPending)
+}
+
+// keySet is pendingSet for a set with this status.
+func (r *Rotator) keySet(ctx context.Context, tx *gorm.DB, cardID uuid.UUID, kvn byte, status string) ([]keystore.KeyValue, error) {
+	keys, err := r.keys.Values(ctx, tx, cardID, kvn, []string{status}, setTypes)
 	if err != nil {
 		return nil, err
 	}
 	if len(keys) != 3 {
 		zero(keys)
-		return nil, fmt.Errorf("the card has no complete pending key set %02X (KIc, KID and KIK)", kvn)
+		return nil, fmt.Errorf("the card has no complete %s key set %02X (KIc, KID and KIK)", status, kvn)
 	}
 	for i, k := range keys {
 		if int(k.KID) != i+1 || k.Type != setTypes[i] {
 			zero(keys)
-			return nil, fmt.Errorf("pending key set %02X must hold KIc, KID and KIK at key identifiers 1, 2 and 3", kvn)
+			return nil, fmt.Errorf("%s key set %02X must hold KIc, KID and KIK at key identifiers 1, 2 and 3", status, kvn)
 		}
 	}
 	return keys, nil
@@ -212,7 +217,8 @@ func (r *Rotator) PutKey(ctx context.Context, cardID string, fromKVN, toKVN byte
 // version and the check value of every key, GPCS 11.8.3) against the pending
 // set and, when they match, activates it (see Activate). problem says why the
 // answer does not confirm the keys; err is a failure of the engine (nothing
-// was changed).
+// was changed). The same answer again, after the set was activated, confirms it
+// too: an engine that dies after this leaves the answer to the next one.
 func (r *Rotator) Confirm(ctx context.Context, cardID string, toKVN byte, responseData []byte) (problem string, err error) {
 	id, err := uuid.Parse(cardID)
 	if err != nil {
@@ -223,7 +229,11 @@ func (r *Rotator) Confirm(ctx context.Context, cardID string, toKVN byte, respon
 		if err != nil {
 			return err
 		}
-		keys, err := r.pendingSet(ctx, tx, id, toKVN)
+		status := keystore.StatusPending
+		if from == toKVN {
+			status = keystore.StatusActive
+		}
+		keys, err := r.keySet(ctx, tx, id, toKVN, status)
 		if err != nil {
 			problem = err.Error()
 			return nil
@@ -240,6 +250,9 @@ func (r *Rotator) Confirm(ctx context.Context, cardID string, toKVN byte, respon
 		if !bytes.Equal(responseData, want) {
 			problem = fmt.Sprintf("the card answered %s, not key version %02X with the check values of the pending keys",
 				hexOrNothing(responseData), toKVN)
+			return nil
+		}
+		if from == toKVN {
 			return nil
 		}
 		return activate(tx, id, from, toKVN, fmt.Sprintf("the card confirmed its new key set %02X", toKVN))
