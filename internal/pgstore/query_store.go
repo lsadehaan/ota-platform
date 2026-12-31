@@ -325,7 +325,7 @@ func (s *QueryStore) GetCardState(ctx context.Context, cardID uuid.UUID) (*store
 	var since []time.Time
 	if err := s.db.WithContext(ctx).Raw(`SELECT COALESCE(c.started_at, c.created_at)
 		FROM campaign_targets t JOIN campaigns c ON c.id = t.campaign_id
-		WHERE t.card_id = ? ORDER BY 1 DESC`, cardID).Scan(&since).Error; err != nil {
+		WHERE t.card_id = ? AND c.card_results_deleted_at IS NULL ORDER BY 1 DESC`, cardID).Scan(&since).Error; err != nil {
 		return nil, fmt.Errorf("campaigns of the card: %w", err)
 	}
 	// The newest campaign usually has it; an older one can still run.
@@ -341,6 +341,7 @@ func (s *QueryStore) GetCardState(ctx context.Context, cardID uuid.UUID) (*store
 			       l.last_error AS last_error_text, l.updated_at
 			FROM campaign_targets t CROSS JOIN LATERAL campaign_cards(t.campaign_id, ?) l
 			WHERE t.card_id = ? AND l.card_group = card_group(?) AND l.card_id = ?
+			  AND NOT EXISTS (SELECT 1 FROM campaigns c WHERE c.id = t.campaign_id AND c.card_results_deleted_at IS NOT NULL)
 			ORDER BY l.updated_at DESC LIMIT 1`, start, cardID, cardID, cardID).Scan(&rows).Error; err != nil {
 			return nil, fmt.Errorf("get card state: %w", err)
 		}
