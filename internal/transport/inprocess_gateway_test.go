@@ -248,6 +248,7 @@ func TestReceiptServingNode(t *testing.T) {
 func TestStageOutcomesOfSubmits(t *testing.T) {
 	throttled := &smpp.StatusError{Command: "submit_sm", Status: smpp.StatusThrottled}
 	queueFull := &smpp.StatusError{Command: "submit_sm", Status: smpp.StatusMsgQFull}
+	sysErr := &smpp.StatusError{Command: "submit_sm", Status: smpp.StatusSysErr}
 	invalid := &smpp.StatusError{Command: "submit_sm", Status: smpp.StatusSubmitFail}
 	noOutcome := &smpp.StatusError{Command: "submit_sm", Status: 0x400}
 	for _, c := range []struct {
@@ -261,6 +262,7 @@ func TestStageOutcomesOfSubmits(t *testing.T) {
 		{"all parts accepted", 3, nil, stagemetrics.Forwarded, 0},
 		{"throttled", 1, []error{throttled}, "", 1},
 		{"queue full", 2, []error{nil, queueFull}, "", 1},
+		{"system error", 1, []error{sysErr}, "", 1},
 		{"refused for good", 1, []error{invalid}, stagemetrics.Rejected, 0},
 		{"no connection", 1, []error{errors.New("pool not connected")}, stagemetrics.Failed, 0},
 		{"no response", 1, []error{smpp.ErrResponseTimeout}, stagemetrics.Failed, 0},

@@ -560,9 +560,9 @@ func submitOutcome(err error) (outcome stagemetrics.Outcome, backpressure bool) 
 	var se *smpp.StatusError
 	if errors.As(err, &se) && !se.ConnectionLost {
 		switch {
-		case se.Status == smpp.StatusThrottled, se.Status == smpp.StatusMsgQFull:
+		case se.Transient(): // throttled, queue full, or a system error: go-smsc answers that while it stops
 			return "", true
-		case se.Status != 0x00000400 && !se.Transient():
+		case se.Status != 0x00000400:
 			return stagemetrics.Rejected, false
 		}
 	}

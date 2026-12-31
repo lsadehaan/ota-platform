@@ -54,7 +54,7 @@ func New(meter metric.Meter) (*Recorder, error) {
 		return nil, err
 	}
 	backpressure, err := meter.Int64Counter("pipeline_stage_backpressure_received",
-		metric.WithDescription("Submits the SMSC refused with ESME_RTHROTTLED or ESME_RMSGQFUL"))
+		metric.WithDescription("Submits the SMSC refused with ESME_RTHROTTLED, ESME_RMSGQFUL or ESME_RSYSERR"))
 	if err != nil {
 		return nil, err
 	}
