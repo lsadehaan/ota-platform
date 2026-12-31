@@ -1244,7 +1244,8 @@ func (w *CardWorker) toStep(ctx context.Context, campaignID, cardID string, stat
 // queueActivation queues an activation the engine raises itself (a resend,
 // the next step, a queued card's turn). For a throttled campaign it is due at
 // the campaign's next free slot: the card waits, it is never failed for the
-// throttle. It is not due before wait is over.
+// throttle. wait comes before the slot, so that cards that wait equally long
+// still come one after the other.
 func (w *CardWorker) queueActivation(ctx context.Context, wait time.Duration, ev pipeline.CardEvent) {
 	// The throttle knows a changed rate; the cached one only stands in until
 	// the engine has read it.
@@ -1255,7 +1256,7 @@ func (w *CardWorker) queueActivation(ctx context.Context, wait time.Duration, ev
 	} else if perSec := cc.params.ThrottleSMSPerSec; perSec != nil {
 		fallback = *perSec
 	}
-	w.events.Push(ev, time.Now().Add(max(wait, w.throttle.Reserve(ev.CampaignID, fallback))))
+	w.events.Push(ev, time.Now().Add(wait+w.throttle.Reserve(ev.CampaignID, fallback)))
 }
 
 // finish puts the card in a final state for the campaign, releases the card

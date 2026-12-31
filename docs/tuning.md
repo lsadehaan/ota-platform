@@ -90,7 +90,7 @@ The queues are at `GET /api/v1/debug/queues` (admin).
 When the window, a throttle or the rate cap is reached, cards wait and the planner stops handing out new ones. An SMS
 that finds no place in the window for `SMPP_SUBMIT_TIMEOUT_SEC` counts as a failed attempt of its card. If the SMSC answers `ESME_RTHROTTLED`, `ESME_RMSGQFUL` or `ESME_RSYSERR` (go-smsc
 does while it stops), the card waits and tries again, after 1 second and then twice as long each time, up to 30 seconds.
-This uses up an attempt only after 10 minutes. A rate above the agreed one still slows a campaign down: set the rate cap.
+This uses up an attempt only after 10 minutes, counted again when another engine takes the card. A rate above the agreed one still slows a campaign down: set the rate cap.
 
 ## Find what holds a campaign back
 
