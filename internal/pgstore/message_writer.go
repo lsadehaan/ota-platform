@@ -53,7 +53,7 @@ func RunMessageWriter(ctx context.Context, ch <-chan pipeline.MessageEvent, data
 	attempts := 0
 	ticker := time.NewTicker(cfg.FlushInterval)
 	defer ticker.Stop()
-	var last time.Time        // the start of the last batch
+	var last time.Time          // the start of the last batch
 	var waited <-chan time.Time // set while an event waits: when to write
 
 	flush := func() {

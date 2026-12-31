@@ -9,7 +9,6 @@ services:
       SMPP_WINDOW_SIZE: "200"
       SMPP_DELIVER_WORKERS: "16"
       DB_MAX_OPEN_CONNS: "24"
-      DB_MAX_IDLE_CONNS: "12"
       GOMEMLIMIT: "3GiB"
 
   mock-smsc:
