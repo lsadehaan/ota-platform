@@ -401,5 +401,13 @@ func TestProjectionIsBounded(t *testing.T) {
 		testdb.Bounded(t, testdb.DB(t), 2, q)
 	}
 	testdb.Bounded(t, testdb.DB(t), 0, queueAll)
+
+	// A card that was deleted since is no target any more, but still counts.
+	mustExec(t, db, "INSERT INTO campaign_totals (campaign_id, card_group, completed) VALUES ($1, card_group($2), 1)", old, card)
+	mustExec(t, db, queueAll)
+	var queued int
+	if err := db.QueryRow("SELECT count(*) FROM campaign_geo_queue WHERE campaign_id = $1 AND card_id = $2", old, card).Scan(&queued); err != nil || queued != 1 {
+		t.Errorf("a deleted card is queued %d times (%v), want once", queued, err)
+	}
 	mustExec(t, db, "TRUNCATE campaign_geo_queue")
 }

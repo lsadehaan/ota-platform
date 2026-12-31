@@ -36,11 +36,21 @@ func Stored(ctx context.Context, db *sql.DB) (bool, error) {
 	return on, err
 }
 
-// queueAll queues every card of every started campaign. It asks the campaigns
-// and not card_states, which would mean reading all of it.
-const queueAll = `INSERT INTO campaign_geo_queue (campaign_id, card_id)
-	SELECT t.campaign_id, t.card_id FROM campaign_targets t JOIN campaigns c ON c.id = t.campaign_id
-	WHERE c.status NOT IN ('draft', 'scheduled')`
+// queueAll queues every card of every started campaign. The campaigns' targets
+// name them without reading card_states. Only a campaign with fewer targets
+// than its totals count has lost some, with cards that were deleted since: its
+// states name them all.
+const queueAll = `
+	WITH started AS (
+		SELECT c.id, COALESCE(c.started_at, c.created_at) - INTERVAL '1 hour' AS since,
+			(SELECT count(*) FROM campaign_targets t WHERE t.campaign_id = c.id) AS targets,
+			(SELECT total FROM campaign_stats s WHERE s.campaign_id = c.id) AS total
+		FROM campaigns c WHERE c.status NOT IN ('draft', 'scheduled')
+	)
+	INSERT INTO campaign_geo_queue (campaign_id, card_id)
+	SELECT t.campaign_id, t.card_id FROM started c JOIN campaign_targets t ON t.campaign_id = c.id
+	UNION
+	SELECT c.id, l.card_id FROM started c CROSS JOIN LATERAL campaign_cards(c.id, c.since) l WHERE c.targets < c.total`
 
 // TurnOn turns the globe on inside tx (which also stores the setting): it
 // creates the triggers and rebuilds the projection of every real campaign
