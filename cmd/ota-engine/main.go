@@ -230,13 +230,14 @@ func run(ctx context.Context, logger *zap.Logger) error {
 	}
 	peers.Handle("deliver", deliver(gateway.Deliver))
 	peers.Handle("deliver-own", deliver(gateway.DeliverOwn))
-	go watchReady(runCtx, gateway.ActiveConnections, owner.SetReady, logger)
+	// SMS wait at the gate while sending is switched off or there is no link.
+	linkGate := pipeline.NewLinkGate()
+	linkGate.SetLink(false)
+	go watchReady(runCtx, gateway.ActiveConnections, owner.SetReady, linkGate.SetLink, logger)
 
 	// The engine as a stage of the SMS chain: how full it is (pipeline_stage_*).
 	var rateLimit atomic.Int64
 	go watchRunningCampaigns(runCtx, database, throttle, windows, &rateLimit, logger.Named("throttle"))
-	// Sending on the SMSC link: the switch in the database, held by the gate.
-	linkGate := pipeline.NewLinkGate()
 	cardWorker.SetLinkGate(linkGate)
 	plannerSvc.SetLinkGate(linkGate)
 	go controlplane.WatchSMSCLink(runCtx, database, linkGate, throttle, logger.Named("smsc-link"))
@@ -445,13 +446,16 @@ const sendPatience = 5 * time.Second
 // its cards to engines that can send.
 const linkPatience = 30 * time.Second
 
-// watchReady tells the other engines whether this one can send.
-func watchReady(ctx context.Context, connections func() int, setReady func(bool), logger *zap.Logger) {
+// watchReady tells the gate whether there is a link to the SMSC, and the other
+// engines whether this one can send.
+func watchReady(ctx context.Context, connections func() int, setReady, setLink func(bool), logger *zap.Logger) {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	ready, lastUp := false, time.Now()
 	for {
-		switch up := connections() > 0; {
+		up := connections() > 0
+		setLink(up)
+		switch {
 		case up:
 			lastUp = time.Now()
 			if !ready {

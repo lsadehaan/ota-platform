@@ -89,8 +89,24 @@ func TestLinkGate(t *testing.T) {
 	if err := g.Wait(ctx); err == nil {
 		t.Fatal("Wait ignored the context")
 	}
+	// Without a link it stays closed when sending is switched on, and the other
+	// way round. Off is only the switch.
+	g.SetLink(false)
+	g.Set(false)
+	if !g.Closed() || g.Off() {
+		t.Fatal("sending is on, but there is no link")
+	}
+	g.Set(true)
+	g.SetLink(true)
+	if !g.Closed() || !g.Off() {
+		t.Fatal("the link is there, but sending is off")
+	}
+	g.Set(false)
+	if err := g.Wait(context.Background()); err != nil || g.Closed() {
+		t.Fatal("sending is on and the link is there")
+	}
 	var nilGate *LinkGate
-	if nilGate.Off() || nilGate.Wait(context.Background()) != nil {
+	if nilGate.Off() || nilGate.Closed() || nilGate.Wait(context.Background()) != nil {
 		t.Fatal("a nil gate is open")
 	}
 }

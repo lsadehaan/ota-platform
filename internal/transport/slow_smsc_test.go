@@ -140,6 +140,10 @@ func sameStripeCards(n int) []string {
 // ---- slow SMSC ----
 
 type slowSMSC struct {
+	t       *testing.T
+	mu      sync.Mutex
+	ln      net.Listener
+	conns   []net.Conn
 	port    int
 	delay   time.Duration
 	submits atomic.Int64
@@ -148,23 +152,45 @@ type slowSMSC struct {
 
 func startSlowSMSC(t *testing.T, delay time.Duration) *slowSMSC {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	s := &slowSMSC{t: t, delay: delay}
+	s.start()
+	t.Cleanup(s.stop)
+	return s
+}
+
+// start listens, after stop on the same port again.
+func (s *slowSMSC) start() {
+	s.t.Helper()
+	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", s.port))
 	if err != nil {
-		t.Fatal(err)
+		s.t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = ln.Close() })
-	s := &slowSMSC{port: ln.Addr().(*net.TCPAddr).Port, delay: delay}
+	s.mu.Lock()
+	s.ln, s.port = ln, ln.Addr().(*net.TCPAddr).Port
+	s.mu.Unlock()
 	go func() {
 		for {
 			conn, err := ln.Accept()
 			if err != nil {
 				return
 			}
-			t.Cleanup(func() { _ = conn.Close() })
+			s.mu.Lock()
+			s.conns = append(s.conns, conn)
+			s.mu.Unlock()
 			go s.serve(conn)
 		}
 	}()
-	return s
+}
+
+// stop drops all links and refuses new ones.
+func (s *slowSMSC) stop() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_ = s.ln.Close()
+	for _, c := range s.conns {
+		_ = c.Close()
+	}
+	s.conns = nil
 }
 
 func (s *slowSMSC) serve(conn net.Conn) {

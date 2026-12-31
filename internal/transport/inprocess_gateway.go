@@ -61,6 +61,7 @@ type correlationEntry struct {
 // once the owner has them.
 type InProcessGateway struct {
 	smppPool     SMPPClient
+	patience     time.Duration // how long an SMS waits for a place in the window
 	bus          *pipeline.Bus
 	correlations sync.Map // smppMsgID -> *correlationEntry
 	multipart    sync.Map // msgID -> *multipartState
@@ -129,6 +130,7 @@ func NewInProcessGateway(
 		resolver:     resolver,
 		logger:       logger,
 		telemetry:    newGatewayTelemetry(logger),
+		patience:     poolConfig.SubmitTimeout,
 		window:       max(poolConfig.WindowSize, 0) * max(poolConfig.Connections, 0),
 		link: LinkConfig{Host: smppConfig.Host, Port: smppConfig.Port, SystemID: smppConfig.SystemID,
 			SourceAddr: smppConfig.SourceAddr, Connections: poolConfig.Connections, WindowSize: poolConfig.WindowSize,
@@ -139,13 +141,14 @@ func NewInProcessGateway(
 	} else {
 		g.stage = r
 	}
+	poolConfig.SubmitTimeout = poolWait // the rest of the wait is submitWhenFree's
 	g.smppPool = smpp.NewPool(smppConfig, poolConfig, g.deliverHandler, logger.Named("smpp-pool"))
 	return g
 }
 
 // Start connects the SMPP pool and starts background cleanup. If the SMSC
 // cannot be reached yet, it keeps trying every few seconds in the background;
-// until then submits fail and the cards are resent or failed as usual.
+// until then the cards wait.
 func (g *InProcessGateway) Start(ctx context.Context) error {
 	go g.cleanupCorrelations(ctx)
 	if err := g.smppPool.Connect(ctx); err != nil {
@@ -195,8 +198,40 @@ func (g *InProcessGateway) Close() error {
 // errStopping: the engine stops, the SMS was not sent.
 var errStopping = errors.New("the engine is stopping")
 
-// submit sends one SMS. The pool would keep it waiting for a link for as long as
-// the submit timeout, also when all links are closed for good.
+// errNoLink: there is no link to the SMSC, the SMS was not sent.
+var errNoLink = errors.New("no link to the SMSC")
+
+// errNoPlace: the link had no place in its window for as long as the submit
+// timeout, the SMS was not sent.
+var errNoPlace = errors.New("no place in the SMPP window")
+
+// poolWait is how long the pool waits for a place in the window before
+// submitWhenFree looks whether there still is a link.
+const poolWait = time.Second
+
+// submitWhenFree sends one SMS when a link has a place in its window.
+func (g *InProcessGateway) submitWhenFree(req *smpp.SubmitRequest) (*smpp.SubmitResponse, error) {
+	deadline := time.Now().Add(g.patience)
+	for {
+		if g.smppPool.ActiveConnections() == 0 {
+			return nil, errNoLink
+		}
+		resp, err := g.smppPool.Submit(req)
+		var se *smpp.StatusError
+		if err == nil || errors.Is(err, smpp.ErrResponseTimeout) || errors.As(err, &se) {
+			return resp, err
+		}
+		// Any other error of the pool means that the SMS did not leave: no
+		// link, no place, or the link broke while it was written.
+		if !time.Now().Before(deadline) {
+			return nil, fmt.Errorf("%w: %w", errNoPlace, err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// submit sends one SMS, and does not wait for a place in the window any more
+// when the engine stops.
 func (g *InProcessGateway) submit(req *smpp.SubmitRequest) (*smpp.SubmitResponse, error) {
 	select {
 	case <-g.closed:
@@ -209,7 +244,7 @@ func (g *InProcessGateway) submit(req *smpp.SubmitRequest) (*smpp.SubmitResponse
 	}
 	done := make(chan result, 1)
 	go func() {
-		resp, err := g.smppPool.Submit(req)
+		resp, err := g.submitWhenFree(req)
 		done <- result{resp, err}
 	}()
 	select {
@@ -264,9 +299,10 @@ func (g *InProcessGateway) HandleSendSMS(ctx context.Context, msg pipeline.SendS
 		}
 		if err != nil {
 			g.telemetry.recordSubmitFailure(ctx, "submit_error")
-			if outcome, backpressure := submitOutcome(err); backpressure {
+			switch outcome, backpressure := submitOutcome(err); {
+			case backpressure:
 				g.stage.Backpressure(ctx)
-			} else {
+			case outcome != "":
 				g.stage.Count(ctx, outcome)
 			}
 			handleErr = g.handleSubmitFailure(ctx, &msg, submitted, err, fmt.Errorf("part %d: %w", part.Sequence, err))
@@ -548,9 +584,19 @@ func unanswered(err error) bool {
 	return errors.As(err, &se) && (se.ConnectionLost || se.Status == 0x00000400)
 }
 
+// notSent reports whether the message did not leave because there is no link.
+func notSent(err error) bool { return errors.Is(err, errNoLink) || errors.Is(err, errStopping) }
+
 // submitOutcome classifies a failed submit: back-pressure (the message is
 // sent again, it has no outcome yet), a permanent refusal, or another failure.
+// A message that did not leave because there is no link has no outcome either.
 func submitOutcome(err error) (outcome stagemetrics.Outcome, backpressure bool) {
+	if notSent(err) {
+		return "", false
+	}
+	if errors.Is(err, errNoPlace) {
+		return "", true
+	}
 	var se *smpp.StatusError
 	if errors.As(err, &se) && !se.ConnectionLost {
 		switch {
@@ -593,6 +639,7 @@ func (g *InProcessGateway) handleSubmitFailure(ctx context.Context, msg *pipelin
 		Timestamp:  time.Now(),
 	}
 	_, event.Backpressure = submitOutcome(cause)
+	event.NoLink = notSent(cause)
 	select {
 	case g.bus.DLRCh <- event:
 	case <-ctx.Done():

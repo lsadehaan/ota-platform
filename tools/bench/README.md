@@ -41,7 +41,7 @@ sudo ./faults.py --bin bin --snapshot empty --engines 2
 | `kill`, `freeze` | the engine dies, or is stopped with SIGSTOP and continued after its claim ended |
 | `answer` | an engine dies that has stored answers of cards and not their next states |
 | `postgres` | Postgres dies |
-| `smsc` | the SMSC drops all links for 10 s |
+| `smsc`, `away` | the SMSC drops all links for 10 s, or for 90 s |
 | `overlap` | `kill` with two campaigns over the same cards |
 | `link` | one engine loses its link for longer than 30 s |
 | `join` | one more engine starts, and is stopped again |
