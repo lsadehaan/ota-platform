@@ -13,6 +13,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"go.uber.org/zap"
 	"gorm.io/gorm"
 
 	"ota-platform/internal/db"
@@ -478,6 +479,7 @@ func (a *API) saveCampaign(c *gin.Context, req createCampaignRequest) {
 		groupID = &id
 	}
 
+	var targets int64
 	err = a.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Omit("CAPFile", "Script", "CampaignCommands", "CampaignTargets").Create(&camp).Error; err != nil {
 			return err
@@ -488,7 +490,8 @@ func (a *API) saveCampaign(c *gin.Context, req createCampaignRequest) {
 				return err
 			}
 		}
-		if err := addTargets(ctx, tx, camp.ID, cardIDs, groupID, profileIDs, apps); err != nil {
+		var err error
+		if targets, err = addTargets(ctx, tx, camp.ID, cardIDs, groupID, profileIDs, apps); err != nil {
 			return err
 		}
 		if camp.CampaignType == "scp81" {
@@ -502,6 +505,14 @@ func (a *API) saveCampaign(c *gin.Context, req createCampaignRequest) {
 	if err != nil {
 		a.fail(c, err)
 		return
+	}
+
+	// Until Postgres has counted it, it takes a large new campaign for a small
+	// one, and a page of its card list for seconds of work.
+	if targets >= largeCampaign {
+		if err := a.db.WithContext(ctx).Exec("ANALYZE campaign_targets (campaign_id)").Error; err != nil {
+			a.logger.Error("statistics of the campaigns' cards", zap.Error(err))
+		}
 	}
 
 	if req.Start && camp.Status == "draft" {
@@ -635,68 +646,72 @@ func (a *API) campaignFromRequest(ctx context.Context, req createCampaignRequest
 	return camp, cmds, apps, nil
 }
 
+// largeCampaign is a number of cards from which on the statistics of Postgres
+// cannot wait for its next round.
+const largeCampaign = 50_000
+
 // addTargets inserts the union of the card IDs, the group's members and the
 // profiles' active cards, and checks that every card's profile has the
-// campaign's applications. In the order of the indexes, millions of cards go in
+// campaign's applications; it returns their number. In the order of the indexes, millions of cards go in
 // faster.
-func addTargets(ctx context.Context, tx *gorm.DB, campaignID uuid.UUID, cardIDs []uuid.UUID, groupID *uuid.UUID, profileIDs []uuid.UUID, apps []db.Application) error {
+func addTargets(ctx context.Context, tx *gorm.DB, campaignID uuid.UUID, cardIDs []uuid.UUID, groupID *uuid.UUID, profileIDs []uuid.UUID, apps []db.Application) (int64, error) {
 	tx = tx.WithContext(ctx)
 	if len(cardIDs) > 0 {
 		res := tx.Exec(`INSERT INTO campaign_targets (campaign_id, card_id)
 			SELECT ?, id FROM cards WHERE id IN ? ON CONFLICT DO NOTHING`, campaignID, cardIDs)
 		if res.Error != nil {
-			return res.Error
+			return 0, res.Error
 		}
 		if int(res.RowsAffected) != len(cardIDs) {
 			var missing []string
 			if err := tx.Raw(`SELECT x::text FROM unnest(?::uuid[]) AS x WHERE x NOT IN (SELECT id FROM cards)`, uuidArray(cardIDs)).
 				Scan(&missing).Error; err != nil {
-				return err
+				return 0, err
 			}
-			return errInvalid("Unknown card ID(s): %s.", strings.Join(missing, ", "))
+			return 0, errInvalid("Unknown card ID(s): %s.", strings.Join(missing, ", "))
 		}
 	}
 	if groupID != nil {
 		var groups []db.CardGroup
 		if err := tx.Select("id", "rule").Where("id = ?", *groupID).Find(&groups).Error; err != nil {
-			return err
+			return 0, err
 		}
 		if len(groups) == 0 {
-			return errInvalid("No card group with ID %s.", *groupID)
+			return 0, errInvalid("No card group with ID %s.", *groupID)
 		}
 		var rule *groupRule
 		if len(groups[0].Rule) > 0 {
 			rule = &groupRule{}
 			if err := json.Unmarshal(groups[0].Rule, rule); err != nil {
-				return err
+				return 0, err
 			}
 		}
 		// A rule group's cards are the ones that match now.
 		where, args := groupMembersWhere(*groupID, rule)
 		if err := tx.Exec(`INSERT INTO campaign_targets (campaign_id, card_id)
 			SELECT ?, c.id FROM cards c WHERE `+where+` ORDER BY c.id ON CONFLICT DO NOTHING`, append([]any{campaignID}, args...)...).Error; err != nil {
-			return err
+			return 0, err
 		}
 	}
 	if len(profileIDs) > 0 {
 		var n int64
 		if err := tx.Model(&db.Profile{}).Where("id IN ?", profileIDs).Count(&n).Error; err != nil {
-			return err
+			return 0, err
 		}
 		if int(n) != len(profileIDs) {
-			return errInvalid("profile_ids contains an unknown profile.")
+			return 0, errInvalid("profile_ids contains an unknown profile.")
 		}
 		if err := tx.Exec(`INSERT INTO campaign_targets (campaign_id, card_id)
 			SELECT ?, id FROM cards WHERE profile_id IN ? AND status = 'active' ORDER BY id ON CONFLICT DO NOTHING`, campaignID, profileIDs).Error; err != nil {
-			return err
+			return 0, err
 		}
 	}
 	var total int64
 	if err := tx.Model(&db.CampaignTarget{}).Where("campaign_id = ?", campaignID).Count(&total).Error; err != nil {
-		return err
+		return 0, err
 	}
 	if total == 0 {
-		return errInvalid("The campaign has no target cards. Choose cards, a card group or profiles with cards.")
+		return 0, errInvalid("The campaign has no target cards. Choose cards, a card group or profiles with cards.")
 	}
 	for _, app := range apps {
 		var bad []struct {
@@ -708,14 +723,14 @@ func addTargets(ctx context.Context, tx *gorm.DB, campaignID uuid.UUID, cardIDs 
 			FROM campaign_targets t JOIN cards c ON c.id = t.card_id JOIN profiles p ON p.id = c.profile_id
 			WHERE t.campaign_id = ? AND c.profile_id <> ?
 			ORDER BY c.iccid LIMIT 1`, campaignID, app.ProfileID).Scan(&bad).Error; err != nil {
-			return err
+			return 0, err
 		}
 		if len(bad) > 0 {
-			return errInvalid("Card %s (profile %q) does not have the application %q (TAR %s).",
+			return 0, errInvalid("Card %s (profile %q) does not have the application %q (TAR %s).",
 				bad[0].ICCID, bad[0].ProfileName, app.Name, lowerHex(app.TAR))
 		}
 	}
-	return nil
+	return total, nil
 }
 
 // uuidArray renders IDs as a Postgres array literal.
