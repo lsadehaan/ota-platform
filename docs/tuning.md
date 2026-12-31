@@ -42,10 +42,17 @@ Start each with the same database and the same `OTA_CLUSTER_KEY`, and tell it wh
 | `OTA_INSTANCE` | a name for each, shown on the health page and in the log |
 
 - An engine that starts finds the others in the database and gets its part of the cards within seconds. After a normal
-  stop the others take them over at once, after a crash when the claim ends, up to 15 seconds later. RESULTS
+  stop the others take them over at once, after a crash when the claim ends, up to 15 seconds later.
+- **A second engine is for failover, not for speed.** Postgres is the limit: with 4 vCPU of its own it was full at about 10,000 to 11,700
+  cards/s with one engine, and at 8,400 to 8,800 with four, because every engine stores its own, smaller batches. More
+  engines help only where the engine's CPU is short: held to 1 vCPU each, one did 3,700 cards/s, two 5,000, four
+  8,200 ([measurements](benchmarks/2026-12-30-engine-storage.md#several-engines)).
 - **All engines bind with the same `system_id`** (`SMPP_SYSTEM_ID`), each with its own session. An SMSC sends the receipt
   for an SMS only to the account that sent it. With an account per engine the receipts of an engine that has died would wait
   until it is back, and its cards would time out. go-smsc allows several sessions per account from 0.6.
+  A session that hangs gets its part of the receipts until the SMSC closes it, so the SMSC should notice soon: go-smsc
+  with `GW_ENQUIRE_LINK_SEC=3` and `GW_IDLE_TIMEOUT_SEC=10`. With its defaults a hung engine stopped the campaign for at least two
+  minutes in our test.
   `SMPP_WINDOW_SIZE` counts for each engine, a rate cap for all together.
 - An engine without a link to the SMSC for 30 seconds leaves its cards to those that have one.
 - The console and the API work at any engine. A pause made at one engine reaches the others in half a second at most, a

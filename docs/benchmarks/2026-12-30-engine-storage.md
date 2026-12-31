@@ -206,4 +206,44 @@ Before the change to the workers, 26 % were unknown after `kill -9`: answers had
 waited in the engine's memory. Now an answer is acknowledged when a worker has it. What the workers have in hand at a crash, a few hundred answers at
 this speed, is still lost: those cards get the same command with the same counter again, refuse it, and end as unknown.
 
+### Two and four engines
+
+The same campaign and checks with the engines sharing the cards. "Ran twice, in the wrong order or not at all", two
+counters for one command and steps stored twice were 0 in every run, and the totals equalled the states.
+
+| Fault | Engines | Unknown | Sent again, same counter | Others have the cards after | Shared again after |
+|---|---|---|---|---|---|
+| `kill -9` of one engine, started again | 2 | 2,099 | 3,120 | 13.5 s | 3.7 s |
+| | 4 | 2,083 | 3,176 | 15.0 s | 3.4 s |
+| One engine frozen past its claim, then woken: it stops and is started again | 2 | 1,467 | 2,605 | 13.7 s | 4.3 s |
+| | 4 | 1,990 | 3,074 | 13.5 s | 3.4 s |
+| One engine added, then one stopped normally | 2 | 956 | 1,953 | 0.3 s after the stop, which took 5.6 s | 4.4 s after the start |
+| | 4 | 1,032 | 2,057 | 0.2 s after the stop, which took 2.6 s | 9.5 s after the start |
+| One engine loses its link to the SMSC for 45 s | 2 | 1,027 | 4,284 | - | 22.0 s |
+| | 4 | 1,024 | 4,331 | - | 18.5 s |
+| The SMSC drops all links for 10 s | 2 | 1,018 | 2,134 | - | - |
+| | 4 | 996 | 2,138 | - | - |
+| `kill -9` of Postgres: all engines stop and are started again | 2 | 3,614 | 6,215 | - | - |
+| | 4 | 8,599 | 16,005 | - | - |
+| `kill -9` of one engine with two campaigns over the same cards | 2 | 1,022 | 2,017 | 12.2 s | 4.2 s |
+| | 4 | 975 | 1,954 | 14.8 s | 4.8 s |
+
+- **Pause** at one engine: with 2 engines 228 more SMS left (91 with 4 engines), none after 3 s. **Abort**: none after 1 s, and all
+  cards ended as completed or skipped.
+- **Rate cap** of 1,000 SMS/s: 991 to 1,003 with 2 engines. While one is dead the other sends its own half,
+  500, until it has all cards. With 4 engines 1,000 to
+  1,013, and 750 while one is dead.
+- What the engines have on its way to the link when a cap is set still goes out: set in the
+  middle of a campaign, 4 engines sent 1,750 SMS/s in the 5 s that began 6 s later.
+
+**Through go-smsc** (main of 2026-12-30), both engines with the same account, go-smsc in front of `simcard`:
+
+| Fault | Unknown | Others have the cards after | |
+|---|---|---|---|
+| `kill -9` of one engine | 5,928 and 7,505 | 12.5 and 12.7 s | more than without go-smsc: receipts and answers of the dead engine come later than the 15 s response timeout of this test |
+| One engine frozen, go-smsc's defaults | - | - | **failed**: the campaign stood still for at least 120 s. The frozen session got every second receipt, and those waiting for it held up all others |
+| One engine frozen, `GW_ENQUIRE_LINK_SEC=3`, `GW_IDLE_TIMEOUT_SEC=10` | 2,040 | 13.1 s | go-smsc closes the session within 15 s |
+
+In these runs too no command ran twice.
+
 A power failure of the server was not tested.

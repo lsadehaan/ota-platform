@@ -244,7 +244,9 @@ def main():
             "commands": bench.commands(app, tag, a.commands, a.por)})["data"]["id"] for tag in tags]
         c = started[0]
         total = stats(c)["total"]
-        until("a quarter of the cards", lambda: stats(c)["completed"] > total / 4, 600)
+        # The cap comes at once: it needs SMS left to send until the test ends, and several engines send most within half a minute.
+        if fault != "cap":
+            until("a quarter of the cards", lambda: stats(c)["completed"] > total / 4, 600)
         out, t = {"completed_before": stats(c)["completed"]}, time.time()
         ok = cause(fault, engines, c, total, out)
         out["fault_s"], cards = round(time.time() - t, 1), []
