@@ -204,8 +204,6 @@ export interface EngineSettings {
   card_state_retention_days: number
   /** No card results are deleted before this (the week after an upgrade that set the period). */
   card_state_retention_from: string | null
-  /** Card results of campaigns that started before this have been deleted. */
-  card_states_deleted_before: string | null
   messages_deleted_before: string | null
   campaign_globe: boolean
   updated_by: string | null

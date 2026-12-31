@@ -100,8 +100,8 @@ func TestRetention(t *testing.T) {
 		t.Fatalf("no end: %v", v)
 	}
 
-	// The old campaign ended 50 days ago. The long one holds what is younger
-	// than its start, but the old one counts as deleted as a whole.
+	// The old campaign ended 50 days ago. The long one holds what is from
+	// its start on, but the old one is deleted as a whole.
 	r := put(409, map[string]any{"card_state_retention_days": 45})
 	if r.Body["campaigns"] != float64(1) || !strings.Contains(string(r.Raw), "those of 1 campaign") {
 		t.Fatalf("warning: %s", r.Raw)
@@ -114,6 +114,13 @@ func TestRetention(t *testing.T) {
 	expect("the week after an upgrade", [2]int64{2, 5})
 	e.exec("UPDATE engine_settings SET card_state_retention_days = 55, card_state_retention_from = NULL")
 	put(200, map[string]any{"card_state_retention_days": 45, "delete_card_results": true})
+	hold := e.db.Begin() // a retry or an export
+	if err := hold.Exec("SELECT pg_advisory_xact_lock_shared(74211)").Error; err != nil {
+		t.Fatal(err)
+	}
+	state(old, 60)
+	expect("while someone reads card results", [2]int64{3, 5})
+	hold.Rollback()
 	expect("results of 45 days", [2]int64{2, 4})
 	if n := e.count("SELECT count(*) FROM audit_events WHERE action = 'card_results.delete' AND summary LIKE 'Card results of 1 campaign from before%'"); n != 1 {
 		t.Fatalf("%d audit events of the deletion", n)

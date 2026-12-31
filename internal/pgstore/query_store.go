@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 
+	"ota-platform/internal/controlplane"
 	"ota-platform/internal/db"
 	"ota-platform/internal/msgid"
 	"ota-platform/internal/pipeline"
@@ -709,3 +710,6 @@ func (s *QueryStore) errorCounts(ctx context.Context, query string, args []any) 
 	}
 	return out, nil
 }
+
+// With returns the store on tx.
+func (s *QueryStore) With(tx *gorm.DB) controlplane.QueryStore { return NewQueryStore(tx) }

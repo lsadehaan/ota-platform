@@ -70,8 +70,7 @@ Chunks older than the retention setting are dropped, chunks older than 8 days ar
 TimescaleDB's own retention policy only looks at the age. It would also drop the states of a campaign that has been
 running for longer than that, and the engine would lose those cards. So the engine drops chunks itself, once an hour:
 older than the setting **and** older than the start of the oldest campaign that has not ended. For card states, campaigns
-that ended within the period count as well, so a campaign has all of its card results or none. `engine_settings` stores
-up to when chunks were dropped; a campaign that started before that has no card results any more. The totals of a
+that ended within the period count as well, so a campaign has all of its card results or none (`campaigns.card_results_deleted_at`). The totals of a
 campaign are kept for ever.
 
 ### `campaign_totals`: progress

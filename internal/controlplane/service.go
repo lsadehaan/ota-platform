@@ -23,6 +23,8 @@ type CoordinationStore interface {
 // card states the control plane owns (initial, aborted, retried). Methods
 // with a tx argument run in the caller's transaction (nil = standalone).
 type QueryStore interface {
+	// With returns the store on tx.
+	With(tx *gorm.DB) QueryStore
 	CampaignStats(ctx context.Context, campaignID uuid.UUID) (store.CampaignStats, error)
 	CampaignStatsBatch(ctx context.Context, campaignIDs []uuid.UUID) (map[uuid.UUID]store.CampaignStats, error)
 	ListCampaignCards(ctx context.Context, filter store.CampaignCardFilter) ([]store.CampaignCardView, int64, error)

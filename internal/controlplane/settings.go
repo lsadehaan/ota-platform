@@ -46,9 +46,8 @@ type engineSettings struct {
 	UpdatedBy              *string         `gorm:"column:updated_by"`
 	UpdatedAt              *time.Time      `gorm:"column:updated_at"`
 	// What retention does and has done (retention.go).
-	CardStateRetentionFrom  *time.Time `gorm:"column:card_state_retention_from"`
-	CardStatesDeletedBefore *time.Time `gorm:"column:card_states_deleted_before"`
-	MessagesDeletedBefore   *time.Time `gorm:"column:message_events_deleted_before"`
+	CardStateRetentionFrom *time.Time `gorm:"column:card_state_retention_from"`
+	MessagesDeletedBefore  *time.Time `gorm:"column:message_events_deleted_before"`
 }
 
 func (engineSettings) TableName() string { return "engine_settings" }
@@ -99,11 +98,10 @@ type settingsView struct {
 	CampaignGlobe          bool                 `json:"campaign_globe"`
 	UpdatedBy              *string              `json:"updated_by"`
 	UpdatedAt              *time.Time           `json:"updated_at"`
-	// Nothing is deleted before the first (after an upgrade that set the
-	// period); what is from before the others has been deleted.
-	CardStateRetentionFrom  *time.Time `json:"card_state_retention_from"`
-	CardStatesDeletedBefore *time.Time `json:"card_states_deleted_before"`
-	MessagesDeletedBefore   *time.Time `json:"messages_deleted_before"`
+	// No card results are deleted before the first (after an upgrade that set
+	// the period); messages from before the second have been deleted.
+	CardStateRetentionFrom *time.Time `json:"card_state_retention_from"`
+	MessagesDeletedBefore  *time.Time `json:"messages_deleted_before"`
 	// The SMSC link's rate cap, changed on the SMSC link page.
 	SMSCRateCap *int `json:"smsc_rate_cap_sms_per_sec"`
 	// From the engine's environment.
@@ -167,8 +165,8 @@ func (a *API) settingsView(ctx context.Context) (settingsView, error) {
 	return settingsView{
 		StartApproval: s.StartApproval, DefaultSendWindow: win, MessageRetentionDays: s.MessageRetentionDays,
 		CardStateRetentionDays: s.CardStateRetentionDays, CardStateRetentionFrom: utcPtr(s.CardStateRetentionFrom),
-		CardStatesDeletedBefore: utcPtr(s.CardStatesDeletedBefore), MessagesDeletedBefore: utcPtr(s.MessagesDeletedBefore),
-		CampaignGlobe: s.CampaignGlobe, UpdatedBy: s.UpdatedBy, UpdatedAt: utcPtr(s.UpdatedAt), SMSCRateCap: link.RateCap,
+		MessagesDeletedBefore: utcPtr(s.MessagesDeletedBefore),
+		CampaignGlobe:         s.CampaignGlobe, UpdatedBy: s.UpdatedBy, UpdatedAt: utcPtr(s.UpdatedAt), SMSCRateCap: link.RateCap,
 		ProductName: a.runtime.ProductName, SimViewURL: a.runtime.SimViewURL, Lab: a.runtime.Lab,
 		Instance: a.instance, Version: version, Commit: commit, DefaultMaxAttempts: 1,
 		Environment: engineEnvironment(),

@@ -91,7 +91,7 @@ engines. The engine deletes once an hour, whole days (UTC) at a time.
 
 | Setting | Default | Counted from | What goes | What stays |
 |---|---|---|---|---|
-| Card results (`card_state_retention_days`) | 397 days (13 months) | the end of the campaign | the list of its cards with status, error and PoR, the export of the results, the retry of failed cards | the campaign, its commands, its totals and what the campaign globe shows of it |
+| Card results (`card_state_retention_days`) | 397 days (13 months) | the end of the campaign | the list of its cards with status, error and PoR, the export of the results, the retry of failed cards | the campaign, its commands and its totals. Also its map on the campaign globe, until the globe is turned off and on again: that rebuilds the maps from card results |
 | Message log (`message_retention_days`) | 0 (for ever) | the day the SMS was sent | the SMS with their packets, receipts and answers | the results of the cards |
 
 - **A running or paused campaign loses nothing**, however old it is. While it is open, everything since its start stays,

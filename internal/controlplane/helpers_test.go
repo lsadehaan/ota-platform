@@ -48,7 +48,7 @@ func truncateAll(t *testing.T, db *gorm.DB) {
 		t.Fatalf("reset smsc_link: %v", err)
 	}
 	if err := db.Exec(`UPDATE engine_settings SET start_approval = 'off', default_send_window = NULL, message_retention_days = 0,
-		card_state_retention_days = 0, card_state_retention_from = NULL, card_states_deleted_before = NULL, message_events_deleted_before = NULL,
+		card_state_retention_days = 0, card_state_retention_from = NULL, message_events_deleted_before = NULL,
 		updated_by = NULL, updated_at = NULL`).Error; err != nil {
 		t.Fatalf("reset engine_settings: %v", err)
 	}

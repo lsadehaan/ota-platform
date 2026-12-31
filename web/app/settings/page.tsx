@@ -114,9 +114,6 @@ function EditableSettings({ s }: { s: EngineSettings }) {
                 period before then to keep them longer.
               </Notice>
             )}
-            {s.card_states_deleted_before && (
-              <Help>Deleted so far: the card results of campaigns that started before {formatDateTime(s.card_states_deleted_before)}.</Help>
-            )}
           </div>
 
           <div className="flex items-center gap-3">
@@ -179,7 +176,8 @@ function GlobeSwitch({ s }: { s: EngineSettings }) {
         </p>
         {s.campaign_globe ? (
           <>
-            <Help>Turning it off removes its database load at once. The map is rebuilt when it is turned on again.</Help>
+            <Help>Turning it off removes its database load at once. The map is rebuilt when it is turned on again, without campaigns
+              whose card results have been deleted.</Help>
             <Button variant="outline" disabled={change.isPending} onClick={() => change.mutate(false)}>
               Turn off
             </Button>
@@ -203,7 +201,7 @@ function GlobeSwitch({ s }: { s: EngineSettings }) {
               cent fewer cards per second with the globe on.
             </p>
             <p>
-              Turning it on rebuilds the map from the cards of all campaigns. With large campaigns this takes a while; the map fills in as it
+              Turning it on rebuilds the map from the card results of all campaigns. A campaign whose card results have been deleted loses its map. With large campaigns this takes a while; the map fills in as it
               goes.
             </p>
           </div>

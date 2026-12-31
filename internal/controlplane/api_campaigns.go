@@ -110,7 +110,7 @@ func newCampaignView(camp db.Campaign, stats store.CampaignStats, settings engin
 		if camp.StartedAt != nil {
 			start = *camp.StartedAt
 		}
-		v.CardResultsDeleted = deletedFrom(start, settings.CardStatesDeletedBefore)
+		v.CardResultsDeleted = camp.CardResultsDeletedAt != nil
 		if deletedFrom(start, settings.MessagesDeletedBefore) {
 			v.MessagesDeletedBefore = utcPtr(settings.MessagesDeletedBefore)
 		}
@@ -313,24 +313,6 @@ func (a *API) getCampaign(c *gin.Context) {
 	single(c, http.StatusOK, v)
 }
 
-// cardResultsKept returns an error for a person if there is no such campaign
-// or its card results have been deleted.
-func cardResultsKept(ctx context.Context, tx *gorm.DB, id uuid.UUID) error {
-	var gone []bool
-	if err := tx.WithContext(ctx).Raw(`SELECT `+campaignStart+` < COALESCE((SELECT card_states_deleted_before FROM engine_settings), '-infinity')
-			AND EXISTS (SELECT 1 FROM campaign_totals t WHERE t.campaign_id = c.id)
-		FROM campaigns c WHERE id = ?`, id).Scan(&gone).Error; err != nil {
-		return err
-	}
-	switch {
-	case len(gone) == 0:
-		return errNotFound("No campaign with this ID.")
-	case gone[0]:
-		return newError(http.StatusGone, "The card results of this campaign were deleted after the retention period. Its totals are kept.")
-	}
-	return nil
-}
-
 func (a *API) listCampaignCards(c *gin.Context) {
 	id, err := pathUUID(c, "id")
 	if err != nil {
@@ -351,18 +333,16 @@ func (a *API) listCampaignCards(c *gin.Context) {
 		filter.Status = status
 	}
 	ctx := c.Request.Context()
-	if err := cardResultsKept(ctx, a.db, id); err != nil {
-		a.fail(c, err)
-		return
-	}
 	var sequences []int
-	if err := a.db.WithContext(ctx).Model(&db.CampaignCommand{}).Where("campaign_id = ?", id).
-		Order("sequence").Pluck("sequence", &sequences).Error; err != nil {
-		a.fail(c, err)
-		return
-	}
-	cards, total, err := a.query.ListCampaignCards(ctx, filter)
-	if err != nil {
+	var cards []store.CampaignCardView
+	var total int64
+	if err := withCardResults(ctx, a.db, id, func(tx *gorm.DB) error {
+		err := tx.Model(&db.CampaignCommand{}).Where("campaign_id = ?", id).Order("sequence").Pluck("sequence", &sequences).Error
+		if err == nil {
+			cards, total, err = a.query.With(tx).ListCampaignCards(ctx, filter)
+		}
+		return err
+	}); err != nil {
 		a.fail(c, err)
 		return
 	}

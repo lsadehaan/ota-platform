@@ -525,7 +525,7 @@ etc., `GET /caps` etc. (CAP upload and inspection), `GET /debug/...` (admin): en
 
 | Method and path | Permission | Body / result |
 |---|---|---|
-| `GET /settings` | read | `{data: {start_approval, default_send_window, message_retention_days, card_state_retention_days, campaign_globe, updated_by, updated_at, card_state_retention_from, card_states_deleted_before, messages_deleted_before, smsc_rate_cap_sms_per_sec, product_name, sim_view_url, lab, instance, version, commit, default_max_attempts, environment: [{name, value}]}}` |
+| `GET /settings` | read | `{data: {start_approval, default_send_window, message_retention_days, card_state_retention_days, campaign_globe, updated_by, updated_at, card_state_retention_from, messages_deleted_before, smsc_rate_cap_sms_per_sec, product_name, sim_view_url, lab, instance, version, commit, default_max_attempts, environment: [{name, value}]}}` |
 | `PUT /settings` | admin | any of `{start_approval, default_send_window, message_retention_days, card_state_retention_days, campaign_globe}`, and `delete_card_results` (below); another field answers 422. Audited with the old and new values |
 
 - `start_approval`: `off`, `key_changes` (key rotations: `key_rotation` campaigns and the
@@ -540,8 +540,8 @@ etc., `GET /caps` etc. (CAP upload and inspection), `GET /debug/...` (admin): en
   `{error, campaigns, before}`: how many campaigns lose them and that they started before
   `before`. Send the same request with `delete_card_results: true` to go on.
 - `card_state_retention_from`: nothing is deleted before then (the week after an upgrade that set
-  the period), or null. `card_states_deleted_before`, `messages_deleted_before`: how far the
-  engine has deleted. Each deletion of card results is in the audit trail as `card_results.delete`.
+  the period), or null. `messages_deleted_before`: how far the engine has deleted messages.
+  Each deletion of card results is in the audit trail as `card_results.delete`.
 - `campaign_globe`: whether the [campaign globe](#campaign-globe) runs, `false` by default.
   It adds database work to every card state and delivery receipt (5 to 8 per cent fewer
   cards per second in the lab chain). Turning it on rebuilds its totals from the card states

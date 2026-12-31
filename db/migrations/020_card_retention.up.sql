@@ -4,23 +4,29 @@
 --
 -- card_state_retention_from: nothing is deleted before then. After an upgrade
 -- that sets the period, that is a week: time to look and to change it.
--- *_deleted_before: how far the engine has deleted. A campaign that started
--- before that no longer has all of its card results.
+-- message_events_deleted_before: how far the engine has deleted messages.
 ALTER TABLE engine_settings
     ALTER COLUMN card_state_retention_days SET DEFAULT 397,
     ADD COLUMN card_state_retention_from     TIMESTAMPTZ,
-    ADD COLUMN card_states_deleted_before    TIMESTAMPTZ,
     ADD COLUMN message_events_deleted_before TIMESTAMPTZ;
 
--- What an earlier version has deleted already.
-UPDATE engine_settings SET message_events_deleted_before = COALESCE(
-    (SELECT min(range_start) FROM timescaledb_information.chunks WHERE hypertable_name = 'message_events'), date_trunc('day', now(), 'UTC'))
-WHERE message_retention_days > 0;
-UPDATE engine_settings SET card_states_deleted_before = d.before
-FROM (SELECT COALESCE((SELECT min(range_start) FROM timescaledb_information.chunks WHERE hypertable_name = 'card_states'),
+-- When the card results of a campaign were deleted. Its totals stay.
+ALTER TABLE campaigns ADD COLUMN card_results_deleted_at TIMESTAMPTZ;
+
+-- What an earlier version has deleted already: a campaign from before the
+-- oldest day left may miss messages, and has fewer cards than its totals count
+-- if it has lost results.
+UPDATE engine_settings SET message_events_deleted_before = d.before
+FROM (SELECT COALESCE((SELECT min(range_start) FROM timescaledb_information.chunks WHERE hypertable_name = 'message_events'),
                       date_trunc('day', now(), 'UTC')) AS before) d
-WHERE card_state_retention_days > 0
-  AND EXISTS (SELECT 1 FROM campaigns c JOIN campaign_stats s ON s.campaign_id = c.id WHERE COALESCE(c.started_at, c.created_at) < d.before);
+WHERE message_retention_days > 0
+   OR EXISTS (SELECT 1 FROM audit_events WHERE action = 'settings.update' AND outcome = 'ok' AND summary ~ 'message retention .*→ [0-9]+ days');
+UPDATE campaigns c SET card_results_deleted_at = now()
+FROM campaign_stats s
+WHERE s.campaign_id = c.id AND c.status NOT IN ('draft', 'scheduled', 'running', 'paused')
+  AND COALESCE(c.started_at, c.created_at) < COALESCE(
+      (SELECT min(range_start) FROM timescaledb_information.chunks WHERE hypertable_name = 'card_states'), 'infinity')
+  AND s.total > (SELECT count(*) FROM campaign_cards(c.id, COALESCE(c.started_at, c.created_at) - INTERVAL '1 hour'));
 
 -- 0 was the default. It stays where an admin has chosen it: the audit trail knows.
 UPDATE engine_settings SET card_state_retention_days = 397,

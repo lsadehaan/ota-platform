@@ -24,13 +24,19 @@ func TestCardRetention(t *testing.T) {
 		name        string
 		before      []string
 		days        int
-		waits, gone bool
+		waits, gone bool // gone: the campaign's card results
 	}{
 		{"new", nil, 397, false, false},
 		{"lab", []string{campaign, changed("message retention 30 days → keep")}, 397, true, false},
 		{"chosen", []string{campaign, changed("campaign globe on → off; card state retention 30 days → keep")}, 0, false, false},
 		{"set", []string{campaign, `UPDATE engine_settings SET card_state_retention_days = 90`,
 			`INSERT INTO campaign_totals (campaign_id, card_group, completed) VALUES ('00000000-0000-0000-0000-000000000001', 0, 1)`}, 90, false, true},
+		{"off again", []string{campaign, changed("card state retention 90 days → keep"),
+			`INSERT INTO campaign_totals (campaign_id, card_group, completed) VALUES ('00000000-0000-0000-0000-000000000001', 0, 1)`}, 0, false, true},
+		{"whole", []string{campaign, `UPDATE engine_settings SET card_state_retention_days = 30`,
+			`INSERT INTO campaign_totals (campaign_id, card_group, completed) VALUES ('00000000-0000-0000-0000-000000000001', 0, 1)`,
+			`INSERT INTO card_states (campaign_id, card_group, card_id, transition_seq, updated_at, status, current_step)
+				VALUES ('00000000-0000-0000-0000-000000000001', 0, gen_random_uuid(), 3, now(), 'completed', 1)`}, 30, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db := testdb.Through(t, "019_engines_share_groups.up.sql")
@@ -55,7 +61,7 @@ func scan(t *testing.T, db *gorm.DB, out any) {
 	t.Helper()
 	if err := db.Raw(`SELECT card_state_retention_days AS days,
 		COALESCE(card_state_retention_from > now() + INTERVAL '6 days', false) AS waits,
-		card_states_deleted_before IS NOT NULL AS gone FROM engine_settings`).Scan(out).Error; err != nil {
+		EXISTS (SELECT 1 FROM campaigns WHERE card_results_deleted_at IS NOT NULL) AS gone FROM engine_settings`).Scan(out).Error; err != nil {
 		t.Fatal(err)
 	}
 }
