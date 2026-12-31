@@ -277,7 +277,7 @@ func TestPartReceiptsAfterRestart(t *testing.T) {
 		{"others open", nil, []receipt{{1, "DELIVRD", false}}, ""},
 		{"the last one", []execstate.PartReceipt{{Part: 1, Status: "DELIVRD"}, {Part: 3, Status: "DELIVRD"}}, []receipt{{2, "DELIVRD", false}}, "DELIVRD"},
 		{"one was unknown", []execstate.PartReceipt{{Part: 1, Status: "UNKNOWN"}}, []receipt{{2, "DELIVRD", false}, {3, "DELIVRD", false}}, "UNKNOWN"},
-		{"already decided", []execstate.PartReceipt{{Part: 1, Status: "UNDELIV"}}, []receipt{{2, "DELIVRD", false}, {3, "DELIVRD", false}}, ""},
+		{"one had failed", []execstate.PartReceipt{{Part: 1, Status: "UNDELIV"}}, []receipt{{2, "DELIVRD", false}, {3, "DELIVRD", false}}, "UNDELIV"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			g := NewInProcessGateway(smpp.Config{}, smpp.PoolConfig{}, pipeline.NewBus(testBus), restarted{c.stored}, nil, zaptest.NewLogger(t))
