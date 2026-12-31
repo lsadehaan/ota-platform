@@ -27,8 +27,8 @@ const (
 var benchCommand = []byte{0x00, 0xa4, 0x00, 0x0c, 0x02, 0x6f, 0x7b, 0x00, 0xd6, 0x00, 0x00, 0x0c, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff}
 
 // card is what a card keeps: the highest counter it has accepted and the
-// commands it ran, in order: by name, or in full if it is not exactly one
-// benchmark command.
+// commands it ran, in order: by name, or "?" and all of it if it is not
+// exactly one benchmark command.
 type card struct {
 	mu      sync.Mutex
 	counter uint64
@@ -86,11 +86,11 @@ func (c *card) run(cmd *command) byte {
 		return rscCNTRLow
 	}
 	c.counter = n
-	name, ok := bytes.CutPrefix(cmd.data, benchCommand)
-	if !ok || len(name) != idLen {
-		name = cmd.data
+	ran := "?" + hex.EncodeToString(cmd.data)
+	if name, ok := bytes.CutPrefix(cmd.data, benchCommand); ok && len(name) == idLen {
+		ran = hex.EncodeToString(name)
 	}
-	c.ran = append(c.ran, hex.EncodeToString(name))
+	c.ran = append(c.ran, ran)
 	return rscOK
 }
 

@@ -125,7 +125,7 @@ def check_cards(campaign, tag, n):
     for ln in smsc("GET", "/ran").split("\n"):
         number, _, ids = ln.partition(" ")
         ids = ids.split()
-        out["not_one_command"] += any(len(x) != 8 for x in ids)
+        out["not_one_command"] += any(x[0] == "?" for x in ids)
         mine = [i for i, x in enumerate(ids) if x.startswith(tag)]
         if mine:
             ran[number.lstrip("+")] = [ids[i] for i in mine]

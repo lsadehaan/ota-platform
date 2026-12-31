@@ -63,7 +63,7 @@ func TestCard(t *testing.T) {
 					t.Errorf("command %d: status %02x, want %02x", i, got, want.rsc)
 				}
 			}
-			if got := c.ran; len(got) != 2 || got[0] != "aa000001" || got[1] != hex.EncodeToString(b) {
+			if got := c.ran; len(got) != 2 || got[0] != "aa000001" || got[1] != "?"+hex.EncodeToString(b) {
 				t.Errorf("the card ran %v", got)
 			}
 		})
