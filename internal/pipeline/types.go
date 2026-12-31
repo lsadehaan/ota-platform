@@ -33,6 +33,10 @@ type CardEvent struct {
 	// event in hand. It needs room for one answer.
 	Taken chan<- bool `json:"-"`
 
+	// Held is set on a card.activate that waited for the link or the send
+	// window, past the place it had in the sending rate.
+	Held bool `json:"held,omitempty"`
+
 	Type       string `json:"type"`     // card.activate, card.dlr_received, card.mo_received, card.stored_answer
 	EventID    string `json:"event_id"` // UUID for idempotency
 	CardID     string `json:"card_id"`

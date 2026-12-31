@@ -327,15 +327,23 @@ func (w *CardWorker) HandleCardEvent(ctx context.Context, event *pipeline.CardEv
 	// Sending switched off, or no link: the activation waits, the card is not
 	// touched.
 	if event.Type == "card.activate" && w.link.Closed() {
+		event.Held = true
 		w.events.Push(*event, time.Now().Add(linkRecheck))
 		return nil
 	}
 	// Outside the campaign's send window: the activation waits for it.
 	if event.Type == "card.activate" {
 		if closed, until := w.windows.Closed(event.CampaignID); closed {
+			event.Held = true
 			w.events.Push(*event, until)
 			return nil
 		}
+	}
+	// It waited past its place in the rate, with many others: it gets a new one.
+	if event.Held {
+		event.Held = false
+		w.queueActivation(ctx, 0, *event)
+		return nil
 	}
 
 	leave, mine := w.enter(event.CardID)

@@ -48,6 +48,8 @@ func TestCardWaitsWithoutALink(t *testing.T) {
 	h.handle(next())
 	waiting := next()
 	gate.SetLink(true)
+	h.handle(waiting) // takes a new place in the rate
+	waiting = next()
 	for _, status := range []string{"paused", "aborted"} {
 		h.coord.status["camp"] = status
 		h.handle(waiting)
@@ -69,9 +71,35 @@ func TestCardWaitsWithoutALink(t *testing.T) {
 		t.Fatalf("%d SMS outside the send window", n)
 	}
 	windows.Set("camp", nil)
-	h.handle(waiting)
+	h.handle(next())
+	h.handle(next())
 	if n := len(h.packets()); n != 1 {
 		t.Fatalf("%d SMS with the link back, want 1", n)
+	}
+}
+
+// Many cards that waited for the link do not leave at once when it is back:
+// each gets a place in the campaign's rate.
+func TestHeldCardsKeepTheRate(t *testing.T) {
+	h := newHarness(t, 1, "camp")
+	perSec := 1
+	h.coord.params["camp"].ThrottleSMSPerSec = &perSec
+	gate := pipeline.NewLinkGate()
+	h.w.SetLinkGate(gate)
+	gate.SetLink(false)
+	for range 5 {
+		h.activate("camp", "card1", 0)
+	}
+	held := h.activations()
+	gate.SetLink(true)
+	for _, ev := range held {
+		h.handle(ev)
+	}
+	if n := len(h.packets()); n != 0 || len(held) != 5 {
+		t.Fatalf("%d SMS without a place in the rate, %d held", n, len(held))
+	}
+	if n := h.w.throttle.Queued(); n < 4 {
+		t.Errorf("%d wait for their place, want 4", n)
 	}
 }
 
