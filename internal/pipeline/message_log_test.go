@@ -7,21 +7,21 @@ import (
 	"time"
 )
 
-// Every action for one message goes to one channel, in order, so the writer
-// that has the create also gets the updates, a durable one included.
+// Every event of one message goes to one channel, in order, a durable one
+// included.
 func TestLogProducerKeepsAMessageOnOneChannel(t *testing.T) {
 	shards := make(MessageLogShards, 4)
 	for i := range shards {
-		shards[i] = make(chan MessageLogAction, 100)
+		shards[i] = make(chan MessageEvent, 100)
 	}
 	p := NewLogProducer(shards, false)
 	ctx := context.Background()
 	for i := range 20 {
 		id := fmt.Sprintf("msg-%d", i)
-		_ = p.Publish(ctx, MessageLogAction{Action: "create", Log: &MessageLogEntry{ID: id}})
-		_ = p.Publish(ctx, MessageLogAction{Action: "update", ID: id, Updates: map[string]interface{}{"status": "submitted"}})
+		_ = p.Publish(ctx, MessageEvent{MessageID: id, Event: EventMade})
+		_ = p.Publish(ctx, MessageEvent{MessageID: id, Event: EventAccepted})
 	}
-	// A durable update: answer it, and note the channel it came on.
+	// A durable event: answer it, and note the channel it came on.
 	durableOn := make(chan int, 1)
 	go func() {
 		for {
@@ -42,7 +42,7 @@ func TestLogProducerKeepsAMessageOnOneChannel(t *testing.T) {
 	}()
 	dctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	if err := p.PublishDurable(dctx, MessageLogAction{Action: "update", ID: "msg-7", Updates: map[string]interface{}{"status": "processed"}}); err != nil {
+	if err := p.PublishDurable(dctx, MessageEvent{MessageID: "msg-7", Event: EventAnswer}); err != nil {
 		t.Fatal(err)
 	}
 	durable := <-durableOn
@@ -52,7 +52,7 @@ func TestLogProducerKeepsAMessageOnOneChannel(t *testing.T) {
 	for i, ch := range shards {
 		for len(ch) > 0 {
 			a := <-ch
-			id := a.messageID()
+			id := a.MessageID
 			if prev, ok := seen[id]; ok && prev != i {
 				t.Fatalf("%s on channels %d and %d", id, prev, i)
 			}

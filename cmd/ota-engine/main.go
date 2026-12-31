@@ -81,9 +81,6 @@ func run(ctx context.Context, logger *zap.Logger) error {
 
 	// 2. Postgres (GORM): the only authoritative store.
 	database := bootstrap.MustGormDB(logger)
-	if err := controlplane.ApplyStoredRetention(ctx, database); err != nil {
-		logger.Warn("message retention not applied", zap.Error(err))
-	}
 
 	// 3. Pipeline bus (Go channels).
 	bus := pipeline.NewBus(cfg.bus)
@@ -112,7 +109,7 @@ func run(ctx context.Context, logger *zap.Logger) error {
 
 	// 5. Channel producers.
 	smsProducer := pipeline.NewSMSProducer(bus.SendSMSCh)
-	logProducer := pipeline.NewLogProducer(bus.MessageLog, cfg.msgLogDisabled)
+	logProducer := pipeline.NewLogProducer(bus.MessageLog, cfg.bus.MessageLogOff)
 	throttle := pipeline.NewThrottle()
 	windows := pipeline.NewSendWindows()
 	stateWriter := pipeline.NewChannelCardStateWriter(bus.CardStateCh)
@@ -262,6 +259,7 @@ func run(ctx context.Context, logger *zap.Logger) error {
 	// 13. Campaign completion and scheduled starts.
 	go runCompletionChecker(runCtx, database, wsHub, throttle, logger.Named("completion-checker"))
 	go campaignSvc.RunScheduler(runCtx)
+	go controlplane.RunRetention(runCtx, database, logger.Named("retention"))
 
 	// 13b. Restart: put the cards of running campaigns that were not sent yet
 	// back in front of the planner. Cards waiting for an answer keep waiting.

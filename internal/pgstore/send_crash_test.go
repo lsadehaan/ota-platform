@@ -68,7 +68,7 @@ func (p *crashSMS) Close() error { return nil }
 type discard struct{}
 
 func (discard) Publish(context.Context, interface{}) error { return nil }
-func (discard) PublishDurable(context.Context, pipeline.MessageLogAction) error {
+func (discard) PublishDurable(context.Context, pipeline.MessageEvent) error {
 	return nil
 }
 func (discard) Close() error { return nil }
@@ -144,13 +144,13 @@ func TestCrashAfterSendKeepsTheCounter(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		database.Exec(`DELETE FROM card_execution_states WHERE campaign_id = ?`, campaignID)
+		database.Exec(`DELETE FROM card_states WHERE campaign_id = ?`, campaignID)
 		database.Exec(`DELETE FROM card_counters WHERE card_id = ?`, cardID)
 		database.Exec(`DELETE FROM campaigns WHERE id = ?`, campaignID)
 	})
 	// The campaign start's row (InitializeCampaign): pending, no counter.
-	if err := database.Exec(`INSERT INTO card_execution_states (card_id, campaign_id, status, current_step, retry_count, transition_seq, updated_at)
-		VALUES (?, ?, 'pending', 1, 0, 0, now())`, cardID, campaignID).Error; err != nil {
+	if err := database.Exec(`INSERT INTO card_states (card_group, card_id, campaign_id, status, current_step, retry_count, transition_seq, updated_at)
+		VALUES (card_group(?), ?, ?, 'pending', 1, 0, 0, now())`, cardID, cardID, campaignID).Error; err != nil {
 		t.Fatal(err)
 	}
 

@@ -154,16 +154,6 @@ def import_cards(count):
 def load_history(campaigns, days):
     """campaigns old campaigns, spread over the last days, four at a time."""
     sql = (HERE / "history.sql").read_text()
-    # The plain table's indexes are rebuilt afterwards: with random keys they do not fit in memory while loading.
-    saved = pjson("""SELECT json_agg(json_build_object('drop', d, 'create', c)) FROM (
-        SELECT 'ALTER TABLE ' || conrelid::regclass || ' DROP CONSTRAINT ' || conname AS d,
-               'ALTER TABLE ' || conrelid::regclass || ' ADD CONSTRAINT ' || conname || ' ' || pg_get_constraintdef(oid) AS c
-          FROM pg_constraint WHERE contype = 'p' AND conrelid = to_regclass('card_execution_states')
-        UNION ALL
-        SELECT 'DROP INDEX ' || indexrelid::regclass, pg_get_indexdef(indexrelid)
-          FROM pg_index WHERE indrelid = to_regclass('card_execution_states') AND NOT indisprimary) x""") or []
-    for s in sorted(saved, key=lambda s: s["drop"]):
-        psql(s["drop"])
     todo, lock, failed = list(range(campaigns)), threading.Lock(), []
 
     def worker():
@@ -183,8 +173,13 @@ def load_history(campaigns, days):
     [t.join() for t in ts]
     if failed:
         sys.exit(failed[0])
-    for s in saved:
-        psql("SET maintenance_work_mem = '2GB'; " + s["create"])
+
+
+def settle():
+    """Do now what the database would do in the background during the runs."""
+    for job in psql("SELECT job_id FROM timescaledb_information.jobs WHERE proc_name IN ('policy_compression', 'policy_columnstore')").split():
+        psql(f"CALL run_job({job})")
+    psql("VACUUM ANALYZE")
 
 
 def cpu_seconds(name):
@@ -208,11 +203,10 @@ def sizes():
 def measure(campaign):
     """cards/s (first SMS to last final state) and seconds per card, from the stored states."""
     since = psql(f"SELECT created_at FROM campaigns WHERE id = '{campaign}'")
-    states = psql("SELECT coalesce(to_regclass('card_states')::text, 'card_execution_states')")
     return pjson(f"""
         WITH s AS (SELECT card_id, min(updated_at) FILTER (WHERE status = 'awaiting_dlr') AS sent,
                           max(updated_at) FILTER (WHERE status IN {FINAL}) AS done
-                   FROM {states} WHERE campaign_id = '{campaign}' AND updated_at >= '{since}'
+                   FROM card_states WHERE campaign_id = '{campaign}' AND updated_at >= '{since}'
                    GROUP BY card_id),
              l AS (SELECT sent, done, extract(epoch FROM done - sent) AS s FROM s)
         SELECT json_build_object('cards', count(*), 'done', count(done),
@@ -295,7 +289,7 @@ def do_prepare(a):
     remove("bench-engine-0", "bench-smsc")
     if a.history:
         load_history(a.history, a.days)
-    psql("VACUUM ANALYZE")
+    settle()
     print(json.dumps({"snapshot": a.snapshot, "sizes": sizes()}))
     save(a, a.snapshot)
 
@@ -303,7 +297,7 @@ def do_prepare(a):
 def do_migrate(a):
     start_postgres(restore(a, a.snapshot), a.pg)
     took = migrate(a.bin)
-    psql("VACUUM ANALYZE")
+    settle()
     print(json.dumps({"snapshot": a.to, "migrate_s": took, "sizes": sizes()}))
     save(a, a.to)
 

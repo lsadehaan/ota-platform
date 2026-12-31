@@ -430,7 +430,7 @@ the network's delivery receipt) or `mo_sms` (a separate deliver_sm).
 
 | Method and path | Permission |
 |---|---|
-| `GET /monitoring/messages?campaign_id=&card_id=&msisdn=&direction=&status=&from=&to=` | read (newest first, paginated; `direction` `MT`/`MO`, `from`/`to` RFC 3339) |
+| `GET /monitoring/messages?campaign_id=&card_id=&msisdn=&direction=&status=&from=&to=` | read (newest first, paginated; without `campaign_id`, `card_id` and `from`: the last 30 days; `direction` `MT`/`MO`, `from`/`to` RFC 3339) |
 | `GET /monitoring/messages/:id` | read |
 
 ## Campaign globe
@@ -517,15 +517,17 @@ etc., `GET /caps` etc. (CAP upload and inspection), `GET /debug/...` (admin): en
 
 | Method and path | Permission | Body / result |
 |---|---|---|
-| `GET /settings` | read | `{data: {start_approval, default_send_window, message_retention_days, campaign_globe, updated_by, updated_at, smsc_rate_cap_sms_per_sec, product_name, sim_view_url, lab, instance, version, commit, default_max_attempts, environment: [{name, value}]}}` |
-| `PUT /settings` | admin | any of `{start_approval, default_send_window, message_retention_days, campaign_globe}`; another field answers 422. Audited with the old and new values |
+| `GET /settings` | read | `{data: {start_approval, default_send_window, message_retention_days, card_state_retention_days, campaign_globe, updated_by, updated_at, smsc_rate_cap_sms_per_sec, product_name, sim_view_url, lab, instance, version, commit, default_max_attempts, environment: [{name, value}]}}` |
+| `PUT /settings` | admin | any of `{start_approval, default_send_window, message_retention_days, card_state_retention_days, campaign_globe}`; another field answers 422. Audited with the old and new values |
 
 - `start_approval`: `off`, `key_changes` (key rotations: `key_rotation` campaigns and the
   SCP81 PSK rotation need a second person's approval) or `all` (every campaign).
 - `default_send_window`: the send window new campaigns get in the console, or null.
 - `message_retention_days`: 0 keeps every SMS; otherwise the message log drops SMS older
-  than this (a TimescaleDB retention policy on `message_history`, applied at once and at
-  engine start). Campaign results keep each card's last PoR.
+  than this, a day at a time, checked every hour. Nothing since the start of the oldest
+  running or paused campaign is dropped. Campaign results keep each card's last PoR.
+- `card_state_retention_days`: the same for the results of single cards, 0 (keep) by default.
+  An older campaign no longer lists its cards.
 - `campaign_globe`: whether the [campaign globe](#campaign-globe) runs, `false` by default.
   It adds database work to every card state and delivery receipt (5 to 8 per cent fewer
   cards per second in the lab chain). Turning it on rebuilds its totals from the card states

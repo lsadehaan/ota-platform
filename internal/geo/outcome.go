@@ -86,7 +86,7 @@ func (c Counts) Settled() int64 {
 // IsZero reports whether every count is zero.
 func (c Counts) IsZero() bool { return c == Counts{} }
 
-// Classify maps a card's state in a campaign (card_execution_states) to its
+// Classify maps a card's state in a campaign (card_states) to its
 // outcome. por is the decoded PoR stored with the state (JSON) or empty.
 //
 // The failure kinds come from the engine's own texts for last_error (package

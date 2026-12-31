@@ -10,9 +10,12 @@ package testdb
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"os"
+	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
@@ -75,6 +78,40 @@ func DB(t testing.TB) *gorm.DB {
 	return db
 }
 
+// Through gives the test a database of its own, migrated up to and with the
+// step last, to test the step after it.
+func Through(t testing.TB, last string) *gorm.DB {
+	t.Helper()
+	main := DB(t)
+	name := "ota_step_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	if err := main.Exec("CREATE DATABASE " + name).Error; err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := main.Exec("DROP DATABASE " + name + " WITH (FORCE)").Error; err != nil {
+			t.Error(err)
+		}
+	})
+	u, err := url.Parse(os.Getenv(EnvURL))
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.Path = "/" + name
+	database, err := gorm.Open(postgres.Open(u.String()), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if s, err := database.DB(); err == nil {
+			_ = s.Close()
+		}
+	})
+	if err := migrate.Through(context.Background(), database, migrate.Env{}, last); err != nil {
+		t.Fatal(err)
+	}
+	return database
+}
+
 // resetSchema drops the views and tables of public (not those of extensions)
 // and applies the embedded migrations.
 func resetSchema(database *gorm.DB) error {
@@ -98,5 +135,5 @@ func resetSchema(database *gorm.DB) error {
 			return err
 		}
 	}
-	return migrate.All(context.Background(), database, migrate.Env{})
+	return migrate.Through(context.Background(), database, migrate.Env{}, "")
 }

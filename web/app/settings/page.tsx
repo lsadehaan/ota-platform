@@ -31,13 +31,17 @@ function EditableSettings({ s }: { s: EngineSettings }) {
   const [approval, setApproval] = useState<StartApproval>(s.start_approval)
   const [win, setWin] = useState<WindowForm>(windowForm(s.default_send_window))
   const [retention, setRetention] = useState(String(s.message_retention_days))
+  const [states, setStates] = useState(String(s.card_state_retention_days))
   const [saved, setSaved] = useState(false)
-  const retentionProblem = /^\d+$/.test(retention.trim()) && +retention <= 3650 ? null : "Enter 0 (keep) to 3650 days."
+  const daysProblem = (v: string) => (/^\d+$/.test(v.trim()) && +v <= 3650 ? null : "Enter 0 (keep) to 3650 days.")
+  const retentionProblem = daysProblem(retention)
+  const statesProblem = daysProblem(states)
   const winProblem = windowProblem(win)
   const changes: Parameters<typeof settingsAPI.update>[0] = {}
   if (approval !== s.start_approval) changes.start_approval = approval
   if (windowText(windowBody(win)) !== windowText(s.default_send_window)) changes.default_send_window = windowBody(win)
   if (!retentionProblem && +retention !== s.message_retention_days) changes.message_retention_days = +retention
+  if (!statesProblem && +states !== s.card_state_retention_days) changes.card_state_retention_days = +states
   const dirty = Object.keys(changes).length > 0
   const save = useMutation({
     mutationFn: () => settingsAPI.update(changes),
@@ -60,7 +64,7 @@ function EditableSettings({ s }: { s: EngineSettings }) {
           className="space-y-6"
           onSubmit={(e) => {
             e.preventDefault()
-            if (!retentionProblem && !winProblem && dirty) save.mutate()
+            if (!retentionProblem && !statesProblem && !winProblem && dirty) save.mutate()
           }}
           onChange={() => setSaved(false)}
         >
@@ -86,12 +90,19 @@ function EditableSettings({ s }: { s: EngineSettings }) {
           <div className="space-y-1.5">
             <Label htmlFor="retention">Message log kept for (days)</Label>
             <Input id="retention" inputMode="numeric" className="w-28" value={retention} onChange={(e) => setRetention(e.target.value)} />
-            <Help>0 keeps every SMS. Older SMS are removed by the database's retention policy.</Help>
+            <Help>0 keeps every SMS. SMS of a running campaign are always kept.</Help>
             <FieldError message={retentionProblem} />
           </div>
 
+          <div className="space-y-1.5">
+            <Label htmlFor="state-retention">Card results kept for (days)</Label>
+            <Input id="state-retention" inputMode="numeric" className="w-28" value={states} onChange={(e) => setStates(e.target.value)} />
+            <Help>0 keeps every result. An older campaign still shows its totals, but no longer its cards.</Help>
+            <FieldError message={statesProblem} />
+          </div>
+
           <div className="flex items-center gap-3">
-            <Button type="submit" disabled={!dirty || save.isPending || !!retentionProblem || !!winProblem}>
+            <Button type="submit" disabled={!dirty || save.isPending || !!retentionProblem || !!statesProblem || !!winProblem}>
               Save
             </Button>
             {saved && !dirty && <span className="text-sm text-muted-foreground">Saved.</span>}

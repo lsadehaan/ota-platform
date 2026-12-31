@@ -31,7 +31,7 @@ func newLeaseFixture(t *testing.T) *leaseFixture {
 	f.exec(`INSERT INTO profiles (id, name) VALUES (?, ?)`, f.profile, "lease-test-"+f.profile[:8])
 	t.Cleanup(func() {
 		for _, c := range f.camps {
-			f.db.Exec(`DELETE FROM card_execution_states WHERE campaign_id = ?`, c)
+			f.db.Exec(`DELETE FROM card_states WHERE campaign_id = ?`, c)
 			f.db.Exec(`DELETE FROM campaigns WHERE id = ?`, c)
 		}
 		for _, c := range f.cards {
@@ -72,8 +72,8 @@ func (f *leaseFixture) state(campaign, card, status string, age time.Duration) {
 	if status == "awaiting_dlr" || status == "awaiting_por" {
 		msg = uuid.NewString()
 	}
-	f.exec(`INSERT INTO card_execution_states (card_id, campaign_id, status, current_step, retry_count, last_msg_id, transition_seq, updated_at)
-		VALUES (?, ?, ?, 1, 0, ?, ?, ?)`, card, campaign, status, msg, f.seq[k], time.Now().Add(-age))
+	f.exec(`INSERT INTO card_states (card_group, card_id, campaign_id, status, current_step, retry_count, last_msg_id, transition_seq, updated_at)
+		VALUES (card_group(?), ?, ?, ?, 1, 0, ?, ?, ?)`, card, card, campaign, status, msg, f.seq[k], time.Now().Add(-age))
 }
 
 func (f *leaseFixture) setStatus(campaign, status string) {

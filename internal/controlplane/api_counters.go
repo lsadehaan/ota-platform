@@ -99,9 +99,10 @@ func (a *API) countersOf(c *gin.Context, card db.Card) (countersView, error) {
 		PoR       json.RawMessage `gorm:"column:por"`
 		CreatedAt time.Time       `gorm:"column:created_at"`
 	}
-	if err := tx.Raw(`SELECT DISTINCT ON (lower(por->>'tar')) por, created_at FROM message_history
-		WHERE card_id = ? AND por IS NOT NULL AND por->>'tar' IS NOT NULL
-		ORDER BY lower(por->>'tar'), created_at DESC`, card.ID).Scan(&pors).Error; err != nil {
+	if err := tx.Raw(`SELECT DISTINCT ON (lower(e.por->>'tar')) e.por, e.sent_at AS created_at
+		FROM message_events b JOIN message_events e ON e.message_id = b.message_id AND e.sent_at = b.sent_at
+		WHERE b.event = 0 AND b.card_id = ? AND b.sent_at >= ? AND e.por->>'tar' IS NOT NULL
+		ORDER BY lower(e.por->>'tar'), e.sent_at DESC`, card.ID, card.CreatedAt.Add(-time.Hour)).Scan(&pors).Error; err != nil {
 		return countersView{}, err
 	}
 	last := map[string]*lastPoRView{}

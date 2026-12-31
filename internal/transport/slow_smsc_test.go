@@ -305,7 +305,7 @@ func (memStates) WriteCardStateDurable(context.Context, pipeline.CardStateChange
 type discard struct{}
 
 func (discard) Publish(context.Context, interface{}) error { return nil }
-func (discard) PublishDurable(context.Context, pipeline.MessageLogAction) error {
+func (discard) PublishDurable(context.Context, pipeline.MessageEvent) error {
 	return nil
 }
 func (discard) Close() error { return nil }
@@ -313,7 +313,10 @@ func (discard) Close() error { return nil }
 type noMT struct{}
 
 func (noMT) FindMT(context.Context, string) (*execstate.SMPPMapping, error) { return nil, nil }
-func (noMT) ActiveCampaign(context.Context, string) (string, error)         { return "", nil }
+func (noMT) PartReceipts(context.Context, string) ([]execstate.PartReceipt, error) {
+	return nil, nil
+}
+func (noMT) ActiveCampaign(context.Context, string) (string, error) { return "", nil }
 
 type noMSISDN struct{}
 

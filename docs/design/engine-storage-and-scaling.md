@@ -35,7 +35,8 @@ PoR), `timeout`, `failed`, and `received` for a message from a card.
 - Message ids are UUIDv7. The first 48 bits are `sent_at` in milliseconds, so an id alone names its chunk and
   `GET /messages/{id}` reads one chunk.
   `sent_at` is always computed from the id, never taken from a clock a second time.
-- Unique key `(message_id, event, event_at, sent_at)`. An event gets its time when it happens, not when it is
+- `event` is a small number (0 made or received, 1 accepted, 2 receipt of one part, 3 receipt, 4 answer, 5 timeout,
+  6 not sent). Unique key `(message_id, event, part, event_at, sent_at)`. An event gets its time when it happens, not when it is
   written, so writing it again finds the row that is already there. An SMSC that repeats a receipt adds a second row
   with the same content, which changes nothing.
 - Reading combines the rows of a message: for each column the last value that was set, in the order of `event_at`.
@@ -56,7 +57,10 @@ A hypertable on `updated_at`, only ever added to, replacing `card_execution_stat
   time is the same. The time is set once, when the state changes, and travels with it.
 - **Two writers must not use one `transition_seq`.** With the time in the key the database would keep both rows. So a
   card of a campaign has one writer at a time, see "Changes by the API".
-- Every query names the campaign's start as lower bound for `updated_at`.
+- Every query names the campaign's start as lower bound for `updated_at`, as a value and not through a join: then
+  TimescaleDB leaves out the older chunks when it plans. A test runs every query on 40 days of history and counts the
+  chunks it reads.
+- A message list without a campaign, a card or a start time goes back 30 days.
 
 ### Retention and compression
 

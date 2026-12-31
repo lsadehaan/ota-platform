@@ -236,7 +236,7 @@ export const smscAPI = {
 
 export const settingsAPI = {
   get: () => one<EngineSettings>(`${V1}/settings`),
-  update: (body: Partial<Pick<EngineSettings, "start_approval" | "default_send_window" | "message_retention_days" | "campaign_globe">>) =>
+  update: (body: Partial<Pick<EngineSettings, "start_approval" | "default_send_window" | "message_retention_days" | "card_state_retention_days" | "campaign_globe">>) =>
     put<EngineSettings>(`${V1}/settings`, body),
 }
 

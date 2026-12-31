@@ -42,7 +42,7 @@ global title. The SMSC passes it to the engine in the delivery receipt:
 
 An SMSC that relays receipts from another SMSC passes the TLV on unchanged. The engine
 keeps the digits only and ignores a value of more than 15 digits; it stores them in
-`message_history.serving_node` (shown as `serving_node` on messages) and in
+`message_events.serving_node` (shown as `serving_node` on messages) and in
 `card_locations.switch_gt`.
 
 ### Radio cell: PROVIDE LOCAL INFORMATION in the card's reply
@@ -110,9 +110,9 @@ Radio cell table (OpenCelliD exports load as they are; extra columns are ignored
 | `campaign_geo_queue` | cards to look at again (no key: writers only append) |
 | `simulations`, `simulation_sims`, `simulation_geo_*` | the simulator's own copies of the above |
 
-Card state stays where it was (append-only `card_execution_states`). Two triggers append
-to `campaign_geo_queue`: one per statement on `card_execution_states` (the batched state
-writers) and one per row on `message_history` when `serving_node` is set. The projector in
+Card state stays where it was (append-only `card_states`). Two triggers append
+to `campaign_geo_queue`: one per statement on `card_states` (the batched state
+writers) and one per row on `message_events` when `serving_node` is set. The projector in
 the engine takes up to 20,000 queued cards at a time in one transaction (under an advisory
 lock, so only one engine instance projects), reads each card's newest state, PoR and
 serving node, classifies the outcome, places the card and applies the change to the

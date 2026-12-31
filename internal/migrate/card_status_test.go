@@ -15,7 +15,7 @@ import (
 // with its new status name, the campaign counts do not change, and an old name
 // is refused afterwards.
 func TestCardStatusNames(t *testing.T) {
-	db := testdb.DB(t)
+	db := testdb.Through(t, "014_card_keysets.up.sql")
 	run := func(tx *gorm.DB, file string) {
 		t.Helper()
 		b, err := migrations.Files.ReadFile(file)
@@ -32,8 +32,6 @@ func TestCardStatusNames(t *testing.T) {
 		Status string
 	}
 	err := db.Transaction(func(tx *gorm.DB) error {
-		run(tx, "015_card_status_names.down.sql") // the schema of 014
-
 		camp := uuid.NewString()
 		renamed := map[string]string{"in_progress": "awaiting_dlr", "activating": "pending", "awaiting_mo": "awaiting_por"}
 		// Each card's history: the older rows are renamed too.

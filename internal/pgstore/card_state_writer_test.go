@@ -18,14 +18,14 @@ import (
 // puts the table back.
 func hideStates(t *testing.T, database *gorm.DB) func() {
 	t.Helper()
-	if err := database.Exec(`ALTER TABLE card_execution_states RENAME TO card_execution_states_hidden`).Error; err != nil {
+	if err := database.Exec(`ALTER TABLE card_states RENAME TO card_states_hidden`).Error; err != nil {
 		t.Fatal(err)
 	}
 	restored := false
 	restore := func() {
 		if !restored {
 			restored = true
-			if err := database.Exec(`ALTER TABLE card_execution_states_hidden RENAME TO card_execution_states`).Error; err != nil {
+			if err := database.Exec(`ALTER TABLE card_states_hidden RENAME TO card_states`).Error; err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -42,7 +42,7 @@ func stateChange(campaignID, cardID string, seq int64) pipeline.CardStateChange 
 func storedRows(t *testing.T, database *gorm.DB, campaignID string) int64 {
 	t.Helper()
 	var n int64
-	if err := database.Raw(`SELECT count(*) FROM card_execution_states WHERE campaign_id = ?`, campaignID).Scan(&n).Error; err != nil {
+	if err := database.Raw(`SELECT count(*) FROM card_states WHERE campaign_id = ?`, campaignID).Scan(&n).Error; err != nil {
 		t.Fatal(err)
 	}
 	return n
@@ -53,7 +53,7 @@ func storedRows(t *testing.T, database *gorm.DB, campaignID string) int64 {
 func TestCardStateWriterRetriesInsteadOfDropping(t *testing.T) {
 	database := testdb.DB(t)
 	campaignID := uuid.NewString()
-	t.Cleanup(func() { database.Exec(`DELETE FROM card_execution_states WHERE campaign_id = ?`, campaignID) })
+	t.Cleanup(func() { database.Exec(`DELETE FROM card_states WHERE campaign_id = ?`, campaignID) })
 
 	ch := make(chan pipeline.CardStateChange, 10)
 	ctx, cancel := context.WithCancel(context.Background())

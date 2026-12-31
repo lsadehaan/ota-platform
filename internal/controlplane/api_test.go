@@ -11,6 +11,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
+
+	"ota-platform/internal/msgid"
 )
 
 func TestAuthAndRoles(t *testing.T) {
@@ -424,7 +426,7 @@ func TestCampaignLifecycle(t *testing.T) {
 	if started["status"] != "running" || started["started_at"] == nil || stats["total"].(float64) != 3 || stats["pending"].(float64) != 3 {
 		t.Fatalf("started: %v", started)
 	}
-	if n := e.count("SELECT count(*) FROM card_execution_states WHERE campaign_id = ? AND transition_seq = 0 AND status = 'pending' AND current_step = 1", id); n != 3 {
+	if n := e.count("SELECT count(*) FROM card_states WHERE campaign_id = ? AND transition_seq = 0 AND status = 'pending' AND current_step = 1", id); n != 3 {
 		t.Fatalf("initial states: %d", n)
 	}
 	if n := e.count("SELECT coalesce(sum(item_count), 0) FROM campaign_shards WHERE campaign_id = ?", id); n != 3 {
@@ -443,8 +445,8 @@ func TestCampaignLifecycle(t *testing.T) {
 		t.Fatalf("pause twice: %d", r.Status)
 	}
 	// One card is waiting for its PoR: resume reactivates only the other two.
-	e.exec(`INSERT INTO card_execution_states (card_id, campaign_id, status, current_step, retry_count, transition_seq, updated_at)
-		VALUES (?, ?, 'awaiting_por', 1, 0, 1, now())`, f.cardIDs[0], id)
+	e.exec(`INSERT INTO card_states (card_group, card_id, campaign_id, status, current_step, retry_count, transition_seq, updated_at)
+		VALUES (card_group(?), ?, ?, 'awaiting_por', 1, 0, 1, now())`, f.cardIDs[0], f.cardIDs[0], id)
 	if got := e.must(200, "POST", path+"/resume", nil).data()["status"]; got != "running" {
 		t.Fatalf("resume: %v", got)
 	}
@@ -511,24 +513,27 @@ func TestCampaignCardsAndMessages(t *testing.T) {
 	}).data()
 	id := camp["id"].(string)
 
-	mt, mo := uuid.New(), uuid.New()
+	mt, mo := uuid.MustParse(msgid.New()), uuid.MustParse(msgid.New())
 	por := `{"status_code": 0, "status_text": "PoR OK", "ok": true, "authenticated": true, "tar": "B00011",
 		"counter": "000000000A", "commands_executed": 2, "last_sw": "9000", "response_data_hex": "00F120FFFFFF", "transport": "deliver_report"}`
-	e.exec(`INSERT INTO message_history (id, campaign_id, card_id, direction, status, raw_payload, secured_payload,
-		counter_hex, smpp_message_id, dlr_status, msisdn, mo_id, transport, deliver_report, por, created_at, updated_at)
-		VALUES (?, ?, ?, 'MT', 'delivered', '\xAABB'::bytea, '\x0270'::bytea, '000000000A', 'smsc-1', 'DELIVRD', '88200000001',
-		        ?, 'deliver_report', '\x0001'::bytea, ?::jsonb, now() - interval '1 minute', now())`,
-		mt, id, f.cardIDs[0], mo, por)
-	e.exec(`INSERT INTO message_history (id, campaign_id, card_id, direction, status, raw_payload, secured_payload, mt_id, por, created_at, updated_at)
-		VALUES (?, ?, ?, 'MO', 'received', '\x027100'::bytea, '\x027100'::bytea, ?, ?::jsonb, now(), now())`,
-		mo, id, f.cardIDs[0], mt, por)
-	state := `INSERT INTO card_execution_states (card_id, campaign_id, status, current_step, retry_count, last_msg_id, last_error, transition_seq, updated_at)
-		VALUES (?, ?, ?, 1, ?, ?, ?, ?, now())`
-	e.exec(state, f.cardIDs[0], id, "awaiting_por", 1, mt, "", 1)
-	e.exec(state, f.cardIDs[0], id, "completed", 1, mt, "", 2)
-	e.exec(state, f.cardIDs[1], id, "failed", 2, uuid.New(), "DLR UNDELIV", 1)
-	e.exec(state, f.cardIDs[2], id, "queued", 0, nil, "", 1)
-	e.exec(state, f.cardIDs[3], id, "awaiting_dlr", 0, uuid.New(), "", 1)
+	event := func(columns, values string, msg uuid.UUID, args ...any) {
+		t.Helper()
+		e.exec(`INSERT INTO message_events (message_id, sent_at, campaign_id, card_id, event_at, `+columns+`)
+			VALUES (?, message_time(?), ?, ?, clock_timestamp(), `+values+`)`, append([]any{msg, msg, id, f.cardIDs[0]}, args...)...)
+	}
+	event("event, direction, status, raw_payload, secured_payload, counter_hex, msisdn",
+		`0, 'MT', 'sent', '\xAABB'::bytea, '\x0270'::bytea, '000000000A', '88200000001'`, mt)
+	event("event, part, parts, status, smpp_message_id", "1, 1, 1, 'submitted', 'smsc-1'", mt)
+	event("event, dlr_status, deliver_report", `3, 'DELIVRD', '\x0001'::bytea`, mt)
+	event("event, status, error_code, mo_id, por", "4, 'processed', '', ?, ?::jsonb", mt, mo, por)
+	event("event, direction, status, raw_payload, mt_id, transport, por", `0, 'MO', 'received', '\x027100'::bytea, ?, 'deliver_report', ?::jsonb`, mo, mt, por)
+	state := `INSERT INTO card_states (card_group, card_id, campaign_id, status, current_step, retry_count, last_msg_id, last_error, transition_seq, updated_at)
+		VALUES (card_group(?), ?, ?, ?, 1, ?, ?, ?, ?, now())`
+	e.exec(state, f.cardIDs[0], f.cardIDs[0], id, "awaiting_por", 1, mt, "", 1)
+	e.exec(state, f.cardIDs[0], f.cardIDs[0], id, "completed", 1, mt, "", 2)
+	e.exec(state, f.cardIDs[1], f.cardIDs[1], id, "failed", 2, uuid.New(), "DLR UNDELIV", 1)
+	e.exec(state, f.cardIDs[2], f.cardIDs[2], id, "queued", 0, nil, "", 1)
+	e.exec(state, f.cardIDs[3], f.cardIDs[3], id, "awaiting_dlr", 0, uuid.New(), "", 1)
 
 	got := e.must(200, "GET", "/api/v1/campaigns/"+id, nil).data()["stats"].(map[string]any)
 	want := map[string]float64{"total": 4, "pending": 0, "queued": 1, "in_progress": 1, "completed": 1, "failed": 1, "skipped": 0, "progress_percent": 50}
@@ -624,8 +629,8 @@ func TestCampaignCardsAndMessages(t *testing.T) {
 	// first command, with a new shard.
 	shards := e.count("SELECT count(*) FROM campaign_shards WHERE campaign_id = ?", id)
 	// A card whose command may have run is not sent again with the failed ones.
-	e.exec(`INSERT INTO card_execution_states (card_id, campaign_id, status, current_step, retry_count, transition_seq, updated_at)
-		VALUES (?, ?, 'unknown', 1, 0, 3, now())`, f.cardIDs[0], id)
+	e.exec(`INSERT INTO card_states (card_group, card_id, campaign_id, status, current_step, retry_count, transition_seq, updated_at)
+		VALUES (card_group(?), ?, ?, 'unknown', 1, 0, 3, now())`, f.cardIDs[0], f.cardIDs[0], id)
 	retried := e.must(200, "POST", "/api/v1/campaigns/"+id+"/retry-failed", nil).data()
 	rs := retried["stats"].(map[string]any)
 	if retried["status"] != "running" || rs["failed"].(float64) != 0 || rs["pending"].(float64) != 1 || rs["unknown"].(float64) != 1 {
@@ -634,7 +639,7 @@ func TestCampaignCardsAndMessages(t *testing.T) {
 	if n := e.count("SELECT count(*) FROM campaign_shards WHERE campaign_id = ?", id); n != shards+1 {
 		t.Fatalf("retry shards: %d -> %d", shards, n)
 	}
-	if n := e.count(`SELECT count(*) FROM campaign_card_latest WHERE campaign_id = ? AND card_id = ?
+	if n := e.count(`SELECT count(*) FROM campaign_cards(?, now() - INTERVAL '2 hours') WHERE card_id = ?
 		AND status = 'pending' AND retry_count = 0 AND last_error = '' AND transition_seq = 2`, id, f.cardIDs[1]); n != 1 {
 		t.Fatal("retried card state")
 	}

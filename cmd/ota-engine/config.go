@@ -22,11 +22,10 @@ type engineConfig struct {
 	smpp smpp.Config
 	pool smpp.PoolConfig
 
-	bus            pipeline.BusConfig
-	msgLogDisabled bool
-	stateWriter    pgstore.CardStateWriterConfig
-	msgWriter      pgstore.MessageWriterConfig
-	stateWriters   int
+	bus          pipeline.BusConfig
+	stateWriter  pgstore.CardStateWriterConfig
+	msgWriter    pgstore.MessageWriterConfig
+	stateWriters int
 
 	activateWorkers, dlrWorkers, moWorkers int
 
@@ -63,7 +62,6 @@ func loadConfig() (engineConfig, error) {
 			DeliverQueueSize: e.Int("SMPP_DELIVER_QUEUE_SIZE", 25000),
 			SubmitTimeout:    e.Duration("SMPP_SUBMIT_TIMEOUT_SEC", 60, time.Second),
 		},
-		msgLogDisabled: e.Bool("ENGINE_MSG_LOG_DISABLED"),
 		stateWriter: pgstore.CardStateWriterConfig{
 			MaxBatch:      e.Int("ENGINE_STATE_WRITER_BATCH", 10000),
 			FlushInterval: e.Duration("ENGINE_STATE_WRITER_FLUSH_MS", 2000, time.Millisecond),
@@ -93,6 +91,7 @@ func loadConfig() (engineConfig, error) {
 	cfg.bus = pipeline.BusConfig{
 		Events:         e.Int("ENGINE_CHANNEL_BUFFER", cfg.plannerBatch*5),
 		MessageLog:     e.Int("ENGINE_MSG_LOG_BUFFER", 100000),
+		MessageLogOff:  e.Bool("ENGINE_MSG_LOG_DISABLED"),
 		MessageWriters: e.Int("ENGINE_MSG_WRITER_WORKERS", 4),
 		CardStates:     e.Int("ENGINE_CARD_STATE_BUFFER", 50000),
 	}

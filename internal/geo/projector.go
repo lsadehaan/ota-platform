@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -20,8 +21,8 @@ const projectorLock = 74_209
 const ProjectBatch = 20000
 
 // Projector keeps campaign_card_geo and the running totals of real campaigns
-// up to date. Triggers put every card whose state (card_execution_states) or
-// serving switch (message_history.serving_node) changed into
+// up to date. Triggers put every card whose state (card_states) or
+// serving switch (message_events.serving_node) changed into
 // campaign_geo_queue, in the same transaction as the change; the projector
 // takes the queue in batches and, in one transaction per batch, reads each
 // card's newest state, works out its outcome and position, stores them and
@@ -190,6 +191,15 @@ func (p *Projector) project(ctx context.Context, tx *sql.Tx, campaign string, ca
 		}
 	}
 
+	// Nothing of the campaign is older than this (its start; clocks differ).
+	var since time.Time
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(started_at, created_at) - INTERVAL '1 hour' FROM campaigns WHERE id = $1`,
+		campaign).Scan(&since); errors.Is(err, sql.ErrNoRows) {
+		return nil // deleted
+	} else if err != nil {
+		return fmt.Errorf("start of the campaign: %w", err)
+	}
+
 	// Newest state of each card.
 	type state struct {
 		status, lastError string
@@ -201,9 +211,9 @@ func (p *Projector) project(ctx context.Context, tx *sql.Tx, campaign string, ca
 	rows, err = tx.QueryContext(ctx, `SELECT u.card_id::text, s.status, COALESCE(s.last_error, ''), s.por, s.transition_seq, s.updated_at
 		FROM unnest($2::uuid[]) AS u(card_id)
 		CROSS JOIN LATERAL (
-			SELECT status, last_error, por, transition_seq, updated_at FROM card_execution_states s
-			WHERE s.card_id = u.card_id AND s.campaign_id = $1
-			ORDER BY transition_seq DESC LIMIT 1) s`, campaign, cards)
+			SELECT status, last_error, por, transition_seq, updated_at FROM card_states s
+			WHERE s.campaign_id = $1 AND s.card_group = card_group(u.card_id) AND s.card_id = u.card_id AND s.updated_at >= $3
+			ORDER BY transition_seq DESC, updated_at DESC LIMIT 1) s`, campaign, cards, since)
 	if err != nil {
 		return fmt.Errorf("states: %w", err)
 	}
@@ -229,12 +239,14 @@ func (p *Projector) project(ctx context.Context, tx *sql.Tx, campaign string, ca
 	serving := map[string]sighting{}
 	// campaign_id is compared as text so that a cached generic plan cannot pick
 	// the campaign index and scan the whole campaign once per card.
-	rows, err = tx.QueryContext(ctx, `SELECT u.card_id::text, m.serving_node, m.updated_at
+	rows, err = tx.QueryContext(ctx, `SELECT u.card_id::text, m.serving_node, m.event_at
 		FROM unnest($2::uuid[]) AS u(card_id)
 		CROSS JOIN LATERAL (
-			SELECT serving_node, updated_at FROM message_history m
-			WHERE m.card_id = u.card_id AND m.campaign_id::text = $1 AND m.serving_node IS NOT NULL
-			ORDER BY created_at DESC LIMIT 1) m`, campaign, cards)
+			SELECT e.serving_node, e.event_at
+			FROM message_events b JOIN message_events e ON e.message_id = b.message_id AND e.sent_at = b.sent_at
+			WHERE b.event = 0 AND b.card_id = u.card_id AND b.campaign_id::text = $1 AND e.serving_node IS NOT NULL
+			  AND b.sent_at >= $3 AND e.sent_at >= $3
+			ORDER BY b.sent_at DESC, e.event_at DESC LIMIT 1) m`, campaign, cards, since)
 	if err != nil {
 		return fmt.Errorf("serving switches: %w", err)
 	}

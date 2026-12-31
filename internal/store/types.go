@@ -41,7 +41,7 @@ type CampaignCardView struct {
 	LastMsgID   *uuid.UUID
 	LastError   string
 	UpdatedAt   time.Time
-	PoR         json.RawMessage // message_history.por of LastMsgID, or nil
+	PoR         json.RawMessage // the PoR of LastMsgID, or nil
 }
 
 // CardStateView is the part of a card's latest state needed to reactivate it.
@@ -54,18 +54,17 @@ type CardStateView struct {
 
 // CardStateRecord represents the latest execution state of a card.
 type CardStateRecord struct {
-	CardID            uuid.UUID  `json:"card_id"`
-	CampaignID        *uuid.UUID `json:"campaign_id"`
-	Status            string     `json:"status"`
-	CurrentStep       int        `json:"current_step"`
-	RetryCount        int        `json:"retry_count"`
-	LastMsgID         *uuid.UUID `json:"last_msg_id"`
-	LastSMPPMessageID string     `json:"last_smpp_message_id"`
-	LastErrorText     string     `json:"last_error"`
-	UpdatedAt         time.Time  `json:"updated_at"`
+	CardID        uuid.UUID  `json:"card_id"`
+	CampaignID    *uuid.UUID `json:"campaign_id"`
+	Status        string     `json:"status"`
+	CurrentStep   int        `json:"current_step"`
+	RetryCount    int        `json:"retry_count"`
+	LastMsgID     *uuid.UUID `json:"last_msg_id"`
+	LastErrorText string     `json:"last_error"`
+	UpdatedAt     time.Time  `json:"updated_at"`
 }
 
-// MessageRecord is one row of message_history with the card's identity.
+// MessageRecord is one message with the card's identity.
 type MessageRecord struct {
 	ID             uuid.UUID
 	CampaignID     *uuid.UUID

@@ -35,7 +35,7 @@ const TagServingNode smpp.Tag = 0x1402
 
 // How long a receipt waits for its submit's correlation (the receipt can
 // overtake the submit_sm_resp handling on another goroutine, or arrive after
-// a restart, when only message_history knows the message).
+// a restart, when only the message log knows the message).
 const correlationWait = 3 * time.Second
 
 type correlationEntry struct {
@@ -47,7 +47,7 @@ type correlationEntry struct {
 // MO messages into card events.
 //
 // Receipts are matched to the MT by the SMSC message id: first in process
-// memory, then in message_history (the id is stored at submit). An MO is
+// memory, then in the message log (the id is stored at submit). An MO is
 // matched to the card by its source address and to the campaign that
 // currently holds the card's lease.
 type InProcessGateway struct {
@@ -85,10 +85,18 @@ func (g *InProcessGateway) ActiveConnections() int { return g.smppPool.ActiveCon
 type multipartState struct {
 	mu       sync.Mutex
 	total    int
-	resolved map[string]bool // SMSC ids of the parts with a receipt
-	status   string          // the worst so far: not delivered, then unknown, then DELIVRD
-	errCode  string          // of that part
-	reported bool            // the executor has the outcome
+	resolved map[int]bool // the parts with a receipt
+	status   string       // the worst so far: not delivered, then unknown, then DELIVRD
+	errCode  string       // of that part
+	reported bool         // the executor has the outcome
+}
+
+// add takes in the receipt of one part.
+func (s *multipartState) add(part int, status, errCode string) {
+	s.resolved[part] = true
+	if len(s.resolved) == 1 || rank(status) > rank(s.status) {
+		s.status, s.errCode = status, errCode
+	}
 }
 
 // NewInProcessGateway creates the gateway and its SMPP pool.
@@ -180,12 +188,11 @@ func (g *InProcessGateway) HandleSendSMS(ctx context.Context, msg pipeline.SendS
 	defer func() { g.telemetry.finishSpan(span, handleErr) }()
 
 	if len(msg.Parts) > 1 {
-		g.multipart.Store(msg.MsgID, &multipartState{total: len(msg.Parts), resolved: map[string]bool{}})
+		g.multipart.Store(msg.MsgID, &multipartState{total: len(msg.Parts), resolved: map[int]bool{}})
 	}
-	mapping := &execstate.SMPPMapping{MsgID: msg.MsgID, CampaignID: msg.CampaignID, CardID: msg.CardID, MSISDN: msg.MSISDN}
+	mapping := execstate.SMPPMapping{MsgID: msg.MsgID, CampaignID: msg.CampaignID, CardID: msg.CardID, Parts: len(msg.Parts)}
 
 	submitted := 0
-	var smscIDs []string
 	for _, part := range msg.Parts {
 		req := &smpp.SubmitRequest{
 			MSISDN:      msg.MSISDN,
@@ -213,9 +220,17 @@ func (g *InProcessGateway) HandleSendSMS(ctx context.Context, msg pipeline.SendS
 			return handleErr
 		}
 		g.telemetry.recordSubmit(ctx, "ok", time.Since(submitStart))
-		g.correlations.Store(resp.MessageID, &correlationEntry{mapping: mapping, expiresAt: time.Now().Add(correlationTTL)})
-		smscIDs = append(smscIDs, resp.MessageID)
+		m := mapping
+		m.Part = part.Sequence
+		g.correlations.Store(resp.MessageID, &correlationEntry{mapping: &m, expiresAt: time.Now().Add(correlationTTL)})
 		submitted++
+		// The SMSC's id is kept with the message, so that a receipt still finds
+		// it after a restart.
+		g.log(ctx, pipeline.MessageEvent{
+			MessageID: msg.MsgID, CardID: msg.CardID, CampaignID: msg.CampaignID,
+			Event: pipeline.EventAccepted, Part: int16(part.Sequence), Parts: int16(len(msg.Parts)), At: time.Now().UTC(),
+			SMPPMessageID: resp.MessageID, Status: "submitted",
+		})
 		g.logger.Info("SMPP submit ok",
 			zap.String("msg_id", msg.MsgID),
 			zap.String("smpp_id", resp.MessageID),
@@ -226,17 +241,6 @@ func (g *InProcessGateway) HandleSendSMS(ctx context.Context, msg pipeline.SendS
 
 	g.stage.Count(ctx, stagemetrics.Forwarded)
 
-	// Keep the SMSC id with the message, so that a receipt still finds the
-	// MT after a restart. (Multipart: the first part's id.)
-	if len(smscIDs) > 0 {
-		select {
-		case g.bus.MessageLog.For(msg.MsgID) <- pipeline.MessageLogAction{
-			Action: "update", ID: msg.MsgID,
-			Updates: map[string]interface{}{"smpp_message_id": smscIDs[0], "status": "submitted"},
-		}:
-		case <-ctx.Done():
-		}
-	}
 	return nil
 }
 
@@ -292,7 +296,7 @@ func (g *InProcessGateway) handleDLR(d *smpp.Deliver) {
 		}
 	}
 
-	status, errCode, done := g.recordPartDLR(mapping.MsgID, smscID, receipt.Status, receipt.ErrorCode, por != nil)
+	status, errCode, done := g.recordPartDLR(ctx, mapping, receipt.Status, receipt.ErrorCode, por != nil)
 	if !done {
 		return
 	}
@@ -324,7 +328,7 @@ func (g *InProcessGateway) handleDLR(d *smpp.Deliver) {
 }
 
 // lookupCorrelation finds the MT for an SMSC message id: in memory, then in
-// message_history, retrying briefly for a receipt that overtook its submit.
+// the message log, retrying briefly for a receipt that overtook its submit.
 func (g *InProcessGateway) lookupCorrelation(ctx context.Context, smscID string) *execstate.SMPPMapping {
 	deadline := time.Now().Add(correlationWait)
 	for {
@@ -458,20 +462,24 @@ func (g *InProcessGateway) handleSubmitFailure(ctx context.Context, msg *pipelin
 // means that the message was not, and the card's response packet means that it
 // was. Otherwise one unknown part makes the message unknown. A single-part
 // message has the outcome of its part.
-func (g *InProcessGateway) recordPartDLR(msgID, smscID, status, errCode string, hasPoR bool) (string, string, bool) {
-	val, ok := g.multipart.Load(msgID)
-	if !ok {
+func (g *InProcessGateway) recordPartDLR(ctx context.Context, m *execstate.SMPPMapping, status, errCode string, hasPoR bool) (string, string, bool) {
+	if m.Parts <= 1 {
 		return status, errCode, true
 	}
+	val, ok := g.multipart.Load(m.MsgID)
+	if !ok {
+		val, _ = g.multipart.LoadOrStore(m.MsgID, g.storedParts(ctx, m))
+	}
 	state := val.(*multipartState)
+	g.log(ctx, pipeline.MessageEvent{
+		MessageID: m.MsgID, CardID: m.CardID, CampaignID: m.CampaignID,
+		Event: pipeline.EventPartReceipt, Part: int16(m.Part), At: time.Now().UTC(), DLRStatus: status, Error: &errCode,
+	})
 	state.mu.Lock()
 	defer state.mu.Unlock()
-	state.resolved[smscID] = true
-	if len(state.resolved) == 1 || rank(status) > rank(state.status) {
-		state.status, state.errCode = status, errCode
-	}
+	state.add(m.Part, status, errCode)
 	if len(state.resolved) >= state.total {
-		g.multipart.Delete(msgID)
+		g.multipart.Delete(m.MsgID)
 	}
 	if hasPoR {
 		state.reported = true
@@ -482,6 +490,33 @@ func (g *InProcessGateway) recordPartDLR(msgID, smscID, status, errCode string, 
 	}
 	state.reported = true
 	return state.status, state.errCode, true
+}
+
+// storedParts is the state of a message sent before a restart, from the
+// receipts of its parts in the message log. Whether the outcome of a failed
+// part got as far as the card is not known, so the next receipt reports it
+// again: the executor leaves out what the card already has.
+func (g *InProcessGateway) storedParts(ctx context.Context, m *execstate.SMPPMapping) *multipartState {
+	state := &multipartState{total: m.Parts, resolved: map[int]bool{}}
+	receipts, err := g.coordination.PartReceipts(ctx, m.MsgID)
+	if err != nil {
+		g.logger.Warn("read the receipts of the message's parts", zap.String("msg_id", m.MsgID), zap.Error(err))
+	}
+	for _, r := range receipts {
+		state.add(r.Part, r.Status, r.ErrorCode)
+	}
+	return state
+}
+
+// log queues an event for the message log, waiting for room.
+func (g *InProcessGateway) log(ctx context.Context, ev pipeline.MessageEvent) {
+	if g.bus.MessageLogOff {
+		return
+	}
+	select {
+	case g.bus.MessageLog.For(ev.MessageID) <- ev:
+	case <-ctx.Done():
+	}
 }
 
 // rank orders receipt statuses by how much one part decides.

@@ -13,12 +13,12 @@ import (
 // chain the globe cost 5 to 8 per cent of the campaign throughput
 // (docs/campaign-globe.md).
 
-// Each trigger with its table, as migration 009 created them.
+// Each trigger with its table.
 var triggers = []struct{ name, table, create string }{
-	{"card_execution_states_geo", "card_execution_states", `CREATE TRIGGER card_execution_states_geo AFTER INSERT ON card_execution_states
+	{"card_states_geo", "card_states", `CREATE TRIGGER card_states_geo AFTER INSERT ON card_states
 		REFERENCING NEW TABLE AS new_states
 		FOR EACH STATEMENT EXECUTE FUNCTION campaign_geo_enqueue_states()`},
-	{"message_history_geo", "message_history", `CREATE TRIGGER message_history_geo AFTER INSERT OR UPDATE OF serving_node ON message_history
+	{"message_events_geo", "message_events", `CREATE TRIGGER message_events_geo AFTER INSERT ON message_events
 		FOR EACH ROW WHEN (NEW.serving_node IS NOT NULL)
 		EXECUTE FUNCTION campaign_geo_enqueue_message()`},
 }
@@ -58,7 +58,7 @@ func TurnOn(ctx context.Context, tx Execer) error {
 		return fmt.Errorf("clear the projection: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO campaign_geo_queue (campaign_id, card_id)
-		SELECT DISTINCT campaign_id, card_id FROM card_execution_states`); err != nil {
+		SELECT DISTINCT campaign_id, card_id FROM card_states`); err != nil {
 		return fmt.Errorf("queue the cards: %w", err)
 	}
 	return nil

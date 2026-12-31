@@ -115,8 +115,9 @@ func Up(ctx context.Context, db *gorm.DB, env Env) error {
 	return nil
 }
 
-// All applies every step to an empty schema without recording them (tests).
-func All(ctx context.Context, db *gorm.DB, env Env) error {
+// Through applies the steps up to and with last ("": all) to an empty schema,
+// without recording them (tests).
+func Through(ctx context.Context, db *gorm.DB, env Env, last string) error {
 	steps, err := Steps()
 	if err != nil {
 		return err
@@ -124,6 +125,9 @@ func All(ctx context.Context, db *gorm.DB, env Env) error {
 	for _, s := range steps {
 		if err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error { return s.apply(ctx, tx, env) }); err != nil {
 			return fmt.Errorf("%s: %w", s.Name, err)
+		}
+		if s.Name == last {
+			break
 		}
 	}
 	return nil

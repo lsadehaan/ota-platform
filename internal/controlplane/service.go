@@ -2,6 +2,7 @@ package controlplane
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
 	"github.com/google/uuid"
@@ -31,6 +32,8 @@ type QueryStore interface {
 	InitializeCampaign(ctx context.Context, tx *gorm.DB, campaignID uuid.UUID, cardIDs []uuid.UUID, initialStep int, updatedAt time.Time) error
 	AbortCampaign(ctx context.Context, tx *gorm.DB, campaignID uuid.UUID, updatedAt time.Time) (int, error)
 	ResetFailedCards(ctx context.Context, tx *gorm.DB, campaignID uuid.UUID, step int, updatedAt time.Time) ([]uuid.UUID, error)
+	CampaignSince(ctx context.Context, campaign uuid.UUID) (time.Time, error)
+	MessagePoRs(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]json.RawMessage, error)
 	GetCardState(ctx context.Context, cardID uuid.UUID) (*store.CardStateRecord, error)
 	GetMessage(ctx context.Context, msgID uuid.UUID) (*store.MessageRecord, error)
 	ListMessages(ctx context.Context, filter store.MessageFilter) ([]store.MessageRecord, int64, error)

@@ -147,7 +147,7 @@ func (a *API) campaignDetail(ctx context.Context, id uuid.UUID) (campaignView, e
 }
 
 // campaignCardStatuses are the statuses a card can have in a campaign
-// (card_execution_states.status).
+// (card_states.status).
 var campaignCardStatuses = []string{
 	"pending", "queued", "awaiting_dlr", "awaiting_por",
 	// SCP81: trigger delivered, waiting for the card's TLS connection; admin

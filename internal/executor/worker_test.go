@@ -124,8 +124,8 @@ func (fakeKeys) GetKeys(_ context.Context, cardID string) (*keystore.CardKeyMate
 type captured struct {
 	mu     sync.Mutex
 	msgs   []interface{}
-	due    []time.Time                 // Push: when each queued event is due
-	stored []pipeline.MessageLogAction // PublishDurable: the message log actions committed
+	due    []time.Time             // Push: when each queued event is due
+	stored []pipeline.MessageEvent // PublishDurable: the events committed
 }
 
 func (c *captured) Publish(_ context.Context, m interface{}) error {
@@ -137,7 +137,7 @@ func (c *captured) Publish(_ context.Context, m interface{}) error {
 func (c *captured) Close() error { return nil }
 
 // PublishDurable records the action as committed; Publish only queues it.
-func (c *captured) PublishDurable(_ context.Context, a pipeline.MessageLogAction) error {
+func (c *captured) PublishDurable(_ context.Context, a pipeline.MessageEvent) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.msgs = append(c.msgs, a)
@@ -150,7 +150,7 @@ func (c *captured) storedPoR(mt string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for _, a := range c.stored {
-		if a.Action == "update" && a.ID == mt && a.Updates["por"] != nil {
+		if a.Event == pipeline.EventAnswer && a.MessageID == mt && a.PoR != nil {
 			return true
 		}
 	}
@@ -411,26 +411,25 @@ func TestPoRDecodedAndLinked(t *testing.T) {
 	h.logs.take()
 	h.handle(pipeline.CardEvent{Type: "card.mo_received", CampaignID: "camp", CardID: "card1", MsgID: mt,
 		PayloadHex: porUD(0x00, "019000ffffffffffffffffffffffff"), Transport: "deliver_report"})
-	var mo *pipeline.MessageLogEntry
-	var mtUpdate map[string]interface{}
+	var mo, answer pipeline.MessageEvent
 	for _, m := range h.logs.take() {
-		a := m.(pipeline.MessageLogAction)
-		if a.Action == "create" && a.Log.Direction == "MO" {
-			mo = a.Log
+		ev := m.(pipeline.MessageEvent)
+		if ev.Event == pipeline.EventMade && ev.Direction == "MO" {
+			mo = ev
 		}
-		if a.Action == "update" && a.ID == mt {
-			mtUpdate = a.Updates
+		if ev.Event == pipeline.EventAnswer && ev.MessageID == mt {
+			answer = ev
 		}
 	}
-	if mo == nil || mo.MTID != mt || mo.Transport != "deliver_report" || mo.PoR == nil {
+	if mo.MessageID == "" || mo.MTID != mt || mo.Transport != "deliver_report" || mo.PoR == nil {
 		t.Fatalf("MO row: %+v", mo)
 	}
-	por, _ := mtUpdate["por"].(*pipeline.PoR)
+	por := answer.PoR
 	if por == nil || !por.OK || por.TAR != "b00012" || por.LastSW != "9000" ||
 		por.ResponseDataHex != "ffffffffffffffffffffffff" || por.CommandsExecuted == nil || *por.CommandsExecuted != 1 {
 		t.Fatalf("MT PoR: %+v", por)
 	}
-	if mtUpdate["mo_id"] != mo.ID {
+	if answer.MOID != mo.MessageID {
 		t.Fatal("MT not linked to MO")
 	}
 	if st := h.state("camp", "card1"); st.Status != "completed" {
