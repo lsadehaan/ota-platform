@@ -1,7 +1,7 @@
 # A campaign of 5 million cards (31 December 2026)
 
-One Hetzner CCX23 (4 dedicated x86 vCPU, 16 GB, 160 GB) with everything on it: engine, TimescaleDB 2.32.2 on Postgres 16 with its
-default settings for this memory, and [simcard](../../tools/bench/README.md), an SMSC with simulated cards. The receipt comes 50 to 100 ms
+One Hetzner CCX23 (4 dedicated x86 vCPU, 16 GB, 160 GB) with everything on it: engine, TimescaleDB 2.32.2 on Postgres 16 with the
+image's settings for this memory, `max_wal_size=4GB` and `wal_compression=on`, and [simcard](../../tools/bench/README.md), an SMSC with simulated cards. The receipt comes 50 to 100 ms
 after the SMS. The campaign page is read every 10 seconds. Measured with `tools/bench/big.py`, one campaign after the other
 in the same database.
 

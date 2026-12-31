@@ -143,8 +143,12 @@ def campaign(a, label, run, cards, target, por, kill_at=None):
     out |= bench.measure(c["id"])
     print(label, json.dumps({k: v for k, v in out.items() if k != "samples"}), flush=True)
     out["simcard"], ok = bench.check_cards(c["id"], tag, 1)
-    out["cards_agree"] = ok
     print(label, "cards", json.dumps(out["simcard"]), flush=True)
+    if not ok:
+        sys.exit(f"{label}: the cards did not do what the engine says")
+    logs = subprocess.run("docker logs bench-engine-0 2>&1; docker logs bench-engine-1 2>&1", shell=True, capture_output=True, text=True).stdout
+    out["errors"] = [ln[:500] for ln in logs.split("\n") if '"level":"error"' in ln][:50]
+    print(label, "errors", len(out["errors"]), out["errors"][:3], flush=True)
     return out
 
 
@@ -167,6 +171,7 @@ def main():
         (work / "data").mkdir(parents=True)
         (work / "results").mkdir(exist_ok=True)
     result = json.loads((work / "results" / "big.json").read_text()) if a.imported else {"cards": a.cards, "delay_ms": a.delay_ms}
+    a.cards = result["cards"]
 
     def note(k, v):
         result[k] = v
@@ -199,9 +204,7 @@ def main():
         bench.psql(f"INSERT INTO card_group_members (card_group_id, card_id) SELECT '{group}', id FROM cards ORDER BY iccid LIMIT {a.por_cards}")
         note("por", campaign(a, "por", first + 2, a.por_cards, {"card_group_id": group}, "submit"))
     note("sizes_mb", {k: round(v / 1e6) for k, v in bench.sizes().items()})
-    logs = subprocess.run("docker logs bench-engine-0 2>&1; docker logs bench-engine-1 2>&1", shell=True, capture_output=True, text=True).stdout
-    note("errors", [ln[:500] for ln in logs.split("\n") if '"level":"error"' in ln][:50])
-    print("sizes", result["sizes_mb"], "errors", len(result["errors"]), result["errors"][:3], flush=True)
+    print("sizes", result["sizes_mb"], flush=True)
     bench.remove("bench-engine-0", "bench-engine-1", "bench-smsc", "bench-postgres")
 
 
