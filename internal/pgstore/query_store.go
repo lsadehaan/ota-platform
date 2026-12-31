@@ -570,16 +570,29 @@ func (s *QueryStore) RecentActivity(ctx context.Context, limit int) ([]store.Mes
 	return records(rows), nil
 }
 
+// outcome gives one row per message that has a receipt, with its last one: an
+// SMSC can repeat a receipt or correct it. The condition on the messages and
+// GROUP BY message_id follow.
+const outcome = `SELECT min(sent_at) AS sent_at, NULL AS direction, last(dlr_status, event_at) AS dlr_status
+	FROM message_events WHERE event <> 2 AND dlr_status IS NOT NULL AND `
+
+// sentAndOutcome gives one row for each message and one for each outcome. The
+// arguments of where are needed twice.
+func sentAndOutcome(where string) string {
+	return `SELECT sent_at, direction, NULL AS dlr_status FROM message_events WHERE event = 0 AND ` + where +
+		` UNION ALL ` + outcome + where + ` GROUP BY message_id`
+}
+
 // MessageMetrics returns aggregate message counts since the given time.
 func (s *QueryStore) MessageMetrics(ctx context.Context, since time.Time) (store.MessageMetrics, error) {
 	var m store.MessageMetrics
 	row := s.db.WithContext(ctx).Raw(`
-		SELECT count(*) FILTER (WHERE event = 0),
+		SELECT count(direction),
 		       count(*) FILTER (WHERE direction = 'MT'),
 		       count(*) FILTER (WHERE direction = 'MO'),
-		       count(*) FILTER (WHERE event <> 2 AND dlr_status = 'DELIVRD'),
-		       count(*) FILTER (WHERE event <> 2 AND dlr_status <> 'DELIVRD')
-		FROM message_events WHERE sent_at >= ?`, since).Row()
+		       count(*) FILTER (WHERE dlr_status = 'DELIVRD'),
+		       count(*) FILTER (WHERE dlr_status <> 'DELIVRD')
+		FROM (`+sentAndOutcome("sent_at >= ?")+`) m`, since, since).Row()
 	if err := row.Scan(&m.Total, &m.MT, &m.MO, &m.Delivered, &m.Undelivered); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return store.MessageMetrics{}, nil
@@ -612,16 +625,16 @@ func (s *QueryStore) throughput(ctx context.Context, since time.Time, campaignID
 	q := `
 		SELECT time_bucket(?::interval, sent_at) AS bucket,
 		       count(*) FILTER (WHERE direction = 'MT'),
-		       count(*) FILTER (WHERE event <> 2 AND dlr_status = 'DELIVRD'),
-		       count(*) FILTER (WHERE event <> 2 AND dlr_status <> 'DELIVRD')
-		FROM message_events WHERE sent_at >= ?`
-	args := []any{bucket, since}
+		       count(*) FILTER (WHERE dlr_status = 'DELIVRD'),
+		       count(*) FILTER (WHERE dlr_status <> 'DELIVRD')
+		FROM (`
+	where, args := "sent_at >= ?", []any{since}
 	if campaignID != nil {
-		q += " AND campaign_id = ?"
+		where += " AND campaign_id = ?"
 		args = append(args, *campaignID)
 	}
-	q += " GROUP BY bucket ORDER BY bucket"
-	rows, err := s.db.WithContext(ctx).Raw(q, args...).Rows()
+	q += sentAndOutcome(where) + ") m GROUP BY bucket ORDER BY bucket"
+	rows, err := s.db.WithContext(ctx).Raw(q, append(append([]any{bucket}, args...), args...)...).Rows()
 	if err != nil {
 		return nil, fmt.Errorf("throughput query: %w", err)
 	}
@@ -661,7 +674,7 @@ func (s *QueryStore) ErrorSummary(ctx context.Context, since time.Time, campaign
 		return out, fmt.Errorf("status error summary: %w", err)
 	}
 	if out.DLRErrors, err = s.errorCounts(ctx,
-		"SELECT dlr_status AS key FROM message_events WHERE "+where+" AND event <> 2 AND dlr_status <> 'DELIVRD'", args); err != nil {
+		"SELECT dlr_status AS key FROM ("+outcome+where+" GROUP BY message_id) m WHERE dlr_status <> 'DELIVRD'", args); err != nil {
 		return out, fmt.Errorf("DLR error summary: %w", err)
 	}
 	if out.PoRErrors, err = s.errorCounts(ctx, `
