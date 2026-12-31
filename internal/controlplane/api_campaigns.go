@@ -637,7 +637,8 @@ func (a *API) campaignFromRequest(ctx context.Context, req createCampaignRequest
 
 // addTargets inserts the union of the card IDs, the group's members and the
 // profiles' active cards, and checks that every card's profile has the
-// campaign's applications.
+// campaign's applications. In the order of the indexes, millions of cards go in
+// faster.
 func addTargets(ctx context.Context, tx *gorm.DB, campaignID uuid.UUID, cardIDs []uuid.UUID, groupID *uuid.UUID, profileIDs []uuid.UUID, apps []db.Application) error {
 	tx = tx.WithContext(ctx)
 	if len(cardIDs) > 0 {
@@ -673,7 +674,7 @@ func addTargets(ctx context.Context, tx *gorm.DB, campaignID uuid.UUID, cardIDs 
 		// A rule group's cards are the ones that match now.
 		where, args := groupMembersWhere(*groupID, rule)
 		if err := tx.Exec(`INSERT INTO campaign_targets (campaign_id, card_id)
-			SELECT ?, c.id FROM cards c WHERE `+where+` ON CONFLICT DO NOTHING`, append([]any{campaignID}, args...)...).Error; err != nil {
+			SELECT ?, c.id FROM cards c WHERE `+where+` ORDER BY c.id ON CONFLICT DO NOTHING`, append([]any{campaignID}, args...)...).Error; err != nil {
 			return err
 		}
 	}
@@ -686,7 +687,7 @@ func addTargets(ctx context.Context, tx *gorm.DB, campaignID uuid.UUID, cardIDs 
 			return errInvalid("profile_ids contains an unknown profile.")
 		}
 		if err := tx.Exec(`INSERT INTO campaign_targets (campaign_id, card_id)
-			SELECT ?, id FROM cards WHERE profile_id IN ? AND status = 'active' ON CONFLICT DO NOTHING`, campaignID, profileIDs).Error; err != nil {
+			SELECT ?, id FROM cards WHERE profile_id IN ? AND status = 'active' ORDER BY id ON CONFLICT DO NOTHING`, campaignID, profileIDs).Error; err != nil {
 			return err
 		}
 	}

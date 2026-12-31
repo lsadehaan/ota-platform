@@ -200,7 +200,8 @@ function CampaignView({ id }: { id: string }) {
     queryKey: ["campaign", id, "cards", { statusFilter, page }],
     queryFn: () => campaignsAPI.cards(id, { status: statusFilter, page, page_size: 100 }),
     enabled: campaign.data?.card_results_deleted === false,
-    refetchInterval: running ? 2000 : 10000,
+    // The list by status reads the states of all cards.
+    refetchInterval: running && !statusFilter ? 2000 : 10000,
   })
 
   const simCards = useQuery({

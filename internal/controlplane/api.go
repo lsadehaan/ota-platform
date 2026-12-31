@@ -125,6 +125,18 @@ func (a *API) SetChannelStats(cs ChannelStats) {
 // SetWork lets the debug pages show the cards the engine has in memory.
 func (a *API) SetWork(w CardWork) { a.work = w }
 
+// slowChanges lets a request that changes something take longer than the
+// server's WriteTimeout: to create, start or abort a campaign of millions of
+// cards takes minutes, and the answer has to say whether it worked.
+func slowChanges(c *gin.Context) {
+	if c.Request.Method != http.MethodGet {
+		if err := http.NewResponseController(c.Writer).SetWriteDeadline(time.Now().Add(30 * time.Minute)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+			_ = c.Error(err)
+		}
+	}
+	c.Next()
+}
+
 // SetupRouter returns the engine's HTTP handler: /api/v1, /ws, /healthz,
 // /config.json, /.well-known/idnteq.json, /metrics, /debug/pprof and the
 // static console.
@@ -162,7 +174,7 @@ func (a *API) SetupRouter() *gin.Engine {
 		auth.POST("/setup", a.setupFirstAdmin)
 	}
 
-	v1 := r.Group("/api/v1", a.auditTrail, a.authenticate)
+	v1 := r.Group("/api/v1", a.auditTrail, a.authenticate, slowChanges)
 	{
 		v1.GET("/me", read, a.getMe)
 		v1.POST("/me/password", read, a.changeOwnPassword)

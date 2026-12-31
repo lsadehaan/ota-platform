@@ -48,7 +48,7 @@ var chunkScan = regexp.MustCompile(`on (_hyper_\d+_\d+_chunk)\b`)
 func Bounded(t *testing.T, database *gorm.DB, days int, sql string, args ...any) {
 	t.Helper()
 	switch verb, _, _ := strings.Cut(strings.ToUpper(strings.TrimSpace(sql)), " "); strings.TrimSpace(verb) {
-	case "SAVEPOINT", "ROLLBACK", "RELEASE", "SET":
+	case "SAVEPOINT", "ROLLBACK", "RELEASE", "SET", "FETCH": // FETCH: its DECLARE is checked
 		return
 	}
 	if len(args) == 0 {

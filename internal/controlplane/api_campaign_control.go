@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/csv"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -179,9 +180,12 @@ func (a *API) writeCampaignResults(c *gin.Context, tx *gorm.DB, id uuid.UUID) er
 	ctx := c.Request.Context()
 	query := a.query.With(tx)
 	var camp db.Campaign
-	// The transaction is idle while a slow client reads; the server ends the
-	// download after 5 minutes.
-	if err := tx.Exec("SET LOCAL idle_in_transaction_session_timeout = '6min'").Error; err != nil {
+	// The results of millions of cards take a slow client longer than the
+	// server's WriteTimeout. The transaction is idle while the client reads.
+	if err := http.NewResponseController(c.Writer).SetWriteDeadline(time.Now().Add(30 * time.Minute)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		return err
+	}
+	if err := tx.Exec("SET LOCAL idle_in_transaction_session_timeout = '31min'").Error; err != nil {
 		return err
 	}
 	if err := tx.Select("id", "name").First(&camp, "id = ?", id).Error; err != nil {
@@ -196,6 +200,20 @@ func (a *API) writeCampaignResults(c *gin.Context, tx *gorm.DB, id uuid.UUID) er
 		return err
 	}
 
+	// One query for all cards, read in parts. DECLARE takes no parameters.
+	if err := tx.Exec("SET LOCAL cursor_tuple_fraction = 1").Error; err != nil {
+		return err
+	}
+	if err := tx.Exec(fmt.Sprintf(`
+		DECLARE results NO SCROLL CURSOR FOR
+		SELECT c.iccid, c.imsi, c.msisdn, l.status, l.current_step, l.retry_count,
+		       l.last_error, l.updated_at, l.last_msg_id, l.por
+		FROM campaign_cards('%s', '%s') l
+		JOIN cards c ON c.id = l.card_id
+		ORDER BY c.iccid`, id, since.UTC().Format(time.RFC3339Nano))).Error; err != nil {
+		return err
+	}
+
 	c.Header("Content-Type", "text/csv; charset=utf-8")
 	c.Header("Content-Disposition", fmt.Sprintf("attachment; filename=%q", "campaign-"+fileSafe(camp.Name)+"-results.csv"))
 	w := csv.NewWriter(c.Writer)
@@ -204,17 +222,9 @@ func (a *API) writeCampaignResults(c *gin.Context, tx *gorm.DB, id uuid.UUID) er
 		"last_sw", "response_data_hex", "por_transport", "error", "updated_at"})
 
 	rows := 0
-	after := ""
 	for {
 		var batch []resultRow
-		if err := tx.Raw(`
-			SELECT c.iccid, c.imsi, c.msisdn, l.status, l.current_step, l.retry_count,
-			       l.last_error, l.updated_at, l.last_msg_id, l.por
-			FROM campaign_cards(?, ?) l
-			JOIN cards c ON c.id = l.card_id
-			WHERE c.iccid > ?
-			ORDER BY c.iccid
-			LIMIT 2000`, id, since, after).Scan(&batch).Error; err != nil {
+		if err := tx.Raw("FETCH 2000 FROM results").Scan(&batch).Error; err != nil {
 			return err
 		}
 		var msgs []uuid.UUID
@@ -247,7 +257,6 @@ func (a *API) writeCampaignResults(c *gin.Context, tx *gorm.DB, id uuid.UUID) er
 		if len(batch) < 2000 {
 			break
 		}
-		after = batch[len(batch)-1].ICCID
 	}
 	auditObject(c, "campaign", id.String(), fmt.Sprintf("Results of %s: %d cards", camp.Name, rows))
 	return nil

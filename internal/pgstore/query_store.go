@@ -85,6 +85,7 @@ func (s *QueryStore) CampaignStatsBatch(ctx context.Context, campaignIDs []uuid.
 }
 
 type campaignCardRow struct {
+	Total       int64      `gorm:"column:total"` // cards on all pages
 	CardID      uuid.UUID  `gorm:"column:card_id"`
 	ICCID       string     `gorm:"column:iccid"`
 	IMSI        string     `gorm:"column:imsi"`
@@ -111,32 +112,39 @@ func (s *QueryStore) ListCampaignCards(ctx context.Context, filter store.Campaig
 	if err != nil {
 		return nil, 0, err
 	}
-	where := "TRUE"
-	args := []any{filter.CampaignID, since}
+	// First the cards of the page, then the newest state of these only: a
+	// campaign can have millions of cards.
+	page := `SELECT c.id FROM campaign_targets t JOIN cards c ON c.id = t.card_id WHERE t.campaign_id = @campaign`
+	total := `SELECT COALESCE((SELECT total FROM campaign_stats WHERE campaign_id = @campaign), 0)`
+	with := ""
 	if filter.Status != "" {
-		where += " AND l.status = ?"
-		args = append(args, filter.Status)
+		with = `WITH m AS MATERIALIZED (
+			SELECT s.card_id FROM card_states s
+			WHERE s.campaign_id = @campaign AND s.updated_at >= @since AND s.status = @status AND NOT EXISTS (
+				SELECT 1 FROM card_states n WHERE n.campaign_id = @campaign AND n.updated_at >= @since
+				  AND n.card_group = s.card_group AND n.card_id = s.card_id AND n.transition_seq > s.transition_seq))`
+		page = `SELECT c.id FROM m JOIN cards c ON c.id = m.card_id`
+		total = `SELECT count(*) FROM m JOIN cards c ON c.id = m.card_id`
 	}
-
-	var total int64
-	if err := s.db.WithContext(ctx).Raw(
-		"SELECT count(*) FROM campaign_cards(?, ?) l JOIN cards c ON c.id = l.card_id WHERE "+where, args...,
-	).Scan(&total).Error; err != nil {
-		return nil, 0, fmt.Errorf("count campaign cards: %w", err)
-	}
-
 	var rows []campaignCardRow
-	q := `
-		SELECT l.card_id, c.iccid, c.imsi, c.msisdn, l.status, l.current_step, l.retry_count,
+	if err := s.db.WithContext(ctx).Raw(with+`
+		SELECT n.total, l.card_id, c.iccid, c.imsi, c.msisdn, l.status, l.current_step, l.retry_count,
 		       l.last_msg_id, COALESCE(l.last_error, '') AS last_error, l.updated_at, l.por
-		FROM campaign_cards(?, ?) l
-		JOIN cards c ON c.id = l.card_id
-		WHERE ` + where + `
-		ORDER BY c.iccid
-		LIMIT ? OFFSET ?`
-	args = append(args, filter.PageSize, (filter.Page-1)*filter.PageSize)
-	if err := s.db.WithContext(ctx).Raw(q, args...).Scan(&rows).Error; err != nil {
+		FROM (`+total+`) n(total)
+		LEFT JOIN (`+page+` ORDER BY c.iccid LIMIT @limit OFFSET @offset) p ON n.total > 0
+		LEFT JOIN cards c ON c.id = p.id
+		LEFT JOIN LATERAL (
+			SELECT s.* FROM card_states s
+			WHERE s.campaign_id = @campaign AND s.updated_at >= @since AND s.card_group = card_group(p.id) AND s.card_id = p.id
+			ORDER BY s.transition_seq DESC, s.updated_at DESC LIMIT 1) l ON true
+		ORDER BY c.iccid`,
+		sql.Named("campaign", filter.CampaignID), sql.Named("since", since), sql.Named("status", filter.Status),
+		sql.Named("limit", filter.PageSize), sql.Named("offset", (filter.Page-1)*filter.PageSize)).Scan(&rows).Error; err != nil {
 		return nil, 0, fmt.Errorf("list campaign cards: %w", err)
+	}
+	cards := rows[0].Total
+	if rows[0].CardID == uuid.Nil { // a page without cards
+		rows = nil
 	}
 	// A state without a PoR shows the one of the card's last message, if any.
 	var msgs []uuid.UUID
@@ -171,7 +179,7 @@ func (s *QueryStore) ListCampaignCards(ctx context.Context, filter store.Campaig
 		}
 		out = append(out, v)
 	}
-	return out, total, nil
+	return out, cards, nil
 }
 
 // InitializeCampaign writes the first state (pending, transition_seq 0, at
