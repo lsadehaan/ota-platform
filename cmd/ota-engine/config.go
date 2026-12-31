@@ -71,9 +71,9 @@ func loadConfig() (engineConfig, error) {
 			MaxBatch:      e.Int("ENGINE_MSG_WRITER_BATCH", 10000),
 			FlushInterval: e.Duration("ENGINE_MSG_WRITER_FLUSH_MS", 2000, time.Millisecond),
 		},
-		activateWorkers: e.Int("ENGINE_ACTIVATE_WORKERS", 64),
-		dlrWorkers:      e.Int("ENGINE_DLR_WORKERS", 128),
-		moWorkers:       e.Int("ENGINE_MO_WORKERS", 64),
+		activateWorkers: e.Int("ENGINE_ACTIVATE_WORKERS", 192),
+		dlrWorkers:      e.Int("ENGINE_DLR_WORKERS", 1024),
+		moWorkers:       e.Int("ENGINE_MO_WORKERS", 1024),
 		responseTimeout: e.Duration("ENGINE_RESPONSE_TIMEOUT_SEC", 120, time.Second),
 		sweepInterval:   e.Duration("ENGINE_SWEEP_INTERVAL_SEC", 3, time.Second),
 		plannerPoll:     e.Duration("PLANNER_POLL_INTERVAL_MS", 500, time.Millisecond),
@@ -85,6 +85,8 @@ func loadConfig() (engineConfig, error) {
 	}
 	// The writer channels get larger buffers to absorb bursts: each card
 	// generates ~4 message log events and ~2 state changes.
+	// Receipts and answers have none: one that no worker has in hand is not
+	// acknowledged, so the SMSC keeps it and sends it again after a crash.
 	cfg.bus = pipeline.BusConfig{
 		Events:         e.Int("ENGINE_CHANNEL_BUFFER", 25000),
 		MessageLog:     e.Int("ENGINE_MSG_LOG_BUFFER", 100000),

@@ -232,17 +232,20 @@ func run(ctx context.Context, logger *zap.Logger) error {
 	startWorkerPool(workersCtx, &workers, nil, bus.DLRCh, cardWorker, cfg.dlrWorkers, logger.Named("dlr-pool"))
 	startWorkerPool(workersCtx, &workers, nil, bus.MOCh, cardWorker, cfg.moWorkers, logger.Named("mo-pool"))
 	// A sender per place in the SMPP window: fewer would keep it from filling.
+	sendersCtx, stopSenders := context.WithCancel(context.Background())
+	defer stopSenders()
+	var senders sync.WaitGroup
 	for range cfg.pool.Connections * cfg.pool.WindowSize {
-		workers.Add(1)
+		senders.Add(1)
 		go func() {
-			defer workers.Done()
+			defer senders.Done()
 			for {
 				select {
 				case msg := <-bus.SendSMSCh:
-					if err := gateway.HandleSendSMS(context.WithoutCancel(workersCtx), msg); err != nil {
+					if err := gateway.HandleSendSMS(context.WithoutCancel(sendersCtx), msg); err != nil {
 						logger.Warn("gateway send error", zap.Error(err))
 					}
-				case <-workersCtx.Done():
+				case <-sendersCtx.Done():
 					return
 				}
 			}
@@ -329,6 +332,8 @@ func run(ctx context.Context, logger *zap.Logger) error {
 	<-plannerDone
 	_ = gateway.Close() // no more receipts
 	time.Sleep(500 * time.Millisecond)
+	stopSenders() // before the workers, which take the event of an SMS that cannot be sent
+	senders.Wait()
 	stopWorkers() // each worker finishes the event in hand
 	workers.Wait()
 	stopWriters() // drain the channels into Postgres

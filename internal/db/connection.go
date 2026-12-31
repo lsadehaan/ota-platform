@@ -21,7 +21,8 @@ import (
 // the ready-to-use *gorm.DB handle.
 func Connect(databaseURL string) (*gorm.DB, error) {
 	e := &config.Env{}
-	maxOpen, maxIdle := e.Int("DB_MAX_OPEN_CONNS", 25), e.Int("DB_MAX_IDLE_CONNS", 10)
+	maxConns := e.Int("DB_MAX_OPEN_CONNS", 25)
+	e.Removed("DB_MAX_IDLE_CONNS", "DB_MAX_OPEN_CONNS: idle connections stay open")
 	connMaxLifetime := e.Duration("DB_CONN_MAX_LIFETIME_MIN", 30, time.Minute)
 	connMaxIdleTime := e.Duration("DB_CONN_MAX_IDLE_TIME_MIN", 5, time.Minute)
 	if err := e.Err(); err != nil {
@@ -51,8 +52,10 @@ func Connect(databaseURL string) (*gorm.DB, error) {
 		return nil, fmt.Errorf("failed to get underlying sql.DB: %w", err)
 	}
 
-	sqlDB.SetMaxOpenConns(maxOpen)
-	sqlDB.SetMaxIdleConns(maxIdle)
+	sqlDB.SetMaxOpenConns(maxConns)
+	// With fewer idle ones allowed, a busy engine closes and opens connections
+	// all the time, and each new one is a new process of Postgres.
+	sqlDB.SetMaxIdleConns(maxConns)
 	sqlDB.SetConnMaxLifetime(connMaxLifetime)
 	sqlDB.SetConnMaxIdleTime(connMaxIdleTime)
 
