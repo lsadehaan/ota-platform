@@ -144,7 +144,7 @@ def campaign(a, label, run, cards, target, por, kill_at=None):
     print(label, json.dumps({k: v for k, v in out.items() if k != "samples"}), flush=True)
     out["simcard"], ok = bench.check_cards(c["id"], tag, 1)
     print(label, "cards", json.dumps(out["simcard"]), flush=True)
-    if not ok:
+    if not ok or out["done"] != cards or out["stats"]["total"] != cards or out["exported_rows"] != cards:
         sys.exit(f"{label}: the cards did not do what the engine says")
     logs = subprocess.run("docker logs bench-engine-0 2>&1; docker logs bench-engine-1 2>&1", shell=True, capture_output=True, text=True).stdout
     out["errors"] = [ln[:500] for ln in logs.split("\n") if '"level":"error"' in ln][:50]
