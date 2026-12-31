@@ -335,6 +335,7 @@ func TestSwitch(t *testing.T) {
 		card := uuid.NewString()
 		mustExec(t, db, "INSERT INTO cards (id, iccid, imsi, msisdn, profile_id) VALUES ($1, $2, $3, $4, $5)",
 			card, fmt.Sprintf("89000000000000009%02d", i), fmt.Sprintf("0010100000009%02d", i), fmt.Sprintf("99900009%02d", i), profile)
+		mustExec(t, db, "INSERT INTO campaign_targets (campaign_id, card_id) VALUES ($1, $2)", camp, card)
 		for seq := 1; seq <= 2; seq++ {
 			mustExec(t, db, `INSERT INTO card_states (card_group, card_id, campaign_id, status, transition_seq, updated_at)
 				VALUES (card_group($1), $1, $2, $3, $4, now())`, card, camp, []string{"pending", "completed"}[seq-1], seq)
@@ -384,4 +385,29 @@ func TestSwitch(t *testing.T) {
 	if n := queued(); n != 0 {
 		t.Fatalf("globe off again: %d cards queued", n)
 	}
+}
+
+// The projector and the switch-on read only the days of the campaign.
+func TestProjectionIsBounded(t *testing.T) {
+	db := sqlDB(t)
+	old, camp, card := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	mustExec(t, db, `INSERT INTO campaigns (id, name, status, started_at) VALUES ($1, 'old', 'completed', now() - INTERVAL '41 days'), ($2, 'new', 'running', now())`, old, camp)
+	testdb.History(t, testdb.DB(t), old, card, 40)
+	mustExec(t, db, `INSERT INTO card_states (card_group, card_id, campaign_id, status, transition_seq, updated_at) VALUES (card_group($1), $1, $2, 'pending', 0, now())`, card, camp)
+	since := time.Now().Add(-time.Hour)
+	cards := "{" + card + "}"
+	for _, q := range []string{newestStates, newestSwitches} {
+		q = strings.NewReplacer("$1", "'"+camp+"'", "$2", "'"+cards+"'", "$3", "'"+since.Format(time.RFC3339)+"'::timestamptz").Replace(q)
+		testdb.Bounded(t, testdb.DB(t), 2, q)
+	}
+	testdb.Bounded(t, testdb.DB(t), 0, queueAll)
+
+	// A card that was deleted since is no target any more, but still counts.
+	mustExec(t, db, "INSERT INTO campaign_totals (campaign_id, card_group, completed) VALUES ($1, card_group($2), 1)", old, card)
+	mustExec(t, db, queueAll)
+	var queued int
+	if err := db.QueryRow("SELECT count(*) FROM campaign_geo_queue WHERE campaign_id = $1 AND card_id = $2", old, card).Scan(&queued); err != nil || queued != 1 {
+		t.Errorf("a deleted card is queued %d times (%v), want once", queued, err)
+	}
+	mustExec(t, db, "TRUNCATE campaign_geo_queue")
 }

@@ -58,8 +58,8 @@ A hypertable on `updated_at`, only ever added to, replacing `card_execution_stat
 - **Two writers must not use one `transition_seq`.** With the time in the key the database would keep both rows. So a
   card of a campaign has one writer at a time, see "Changes by the API".
 - Every query names the campaign's start as lower bound for `updated_at`, as a value and not through a join: then
-  TimescaleDB leaves out the older chunks when it plans. A test runs every query on 40 days of history and counts the
-  chunks it reads.
+  TimescaleDB leaves out the older chunks when it plans. Tests run every query of the engine, the API's reads and the
+  globe projector on 40 days of history and count the chunks they read.
 - A message list without a campaign, a card or a start time goes back 30 days.
 
 ### Retention and compression
@@ -224,6 +224,8 @@ Open, for the owner:
 
 - **Retention of card states.** After it, a campaign still shows its totals but no longer its cards. Proposal: a second
   setting next to the one for messages, 0 (keep) by default.
+- **Which commit to deploy.** Do not deploy a commit between the merges of #68 (step b) and #70 (step d). Steps b and c
+  alone are slower than the engine before them, on a full database by more than half; step d turns that around.
 - **Upgrade.** The migration converts the data of a lab in one go with the engine stopped. There is no way back to an
   engine from before it other than a backup.
 

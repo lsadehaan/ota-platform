@@ -132,6 +132,30 @@ func (r *geoRow) same(o *geoRow) bool {
 		r.cell == o.cell && r.region == o.region && r.cardType == o.cardType
 }
 
+// $1 campaign, $2 cards, $3 a time before which the campaign has no rows.
+const (
+	// newestStates is the newest state of each card.
+	newestStates = `SELECT u.card_id::text, s.status, COALESCE(s.last_error, ''), s.por, s.transition_seq, s.updated_at
+		FROM unnest($2::uuid[]) AS u(card_id)
+		CROSS JOIN LATERAL (
+			SELECT status, last_error, por, transition_seq, updated_at FROM card_states s
+			WHERE s.campaign_id = $1 AND s.card_group = card_group(u.card_id) AND s.card_id = u.card_id AND s.updated_at >= $3
+			ORDER BY transition_seq DESC, updated_at DESC LIMIT 1) s`
+
+	// newestSwitches is the newest serving switch that the SMSC reported for an
+	// MT of the campaign. campaign_id is compared as text so that a cached
+	// generic plan cannot pick the campaign index and scan the whole campaign
+	// once per card.
+	newestSwitches = `SELECT u.card_id::text, m.serving_node, m.event_at
+		FROM unnest($2::uuid[]) AS u(card_id)
+		CROSS JOIN LATERAL (
+			SELECT e.serving_node, e.event_at
+			FROM message_events b JOIN message_events e ON e.message_id = b.message_id AND e.sent_at = b.sent_at
+			WHERE b.event = 0 AND b.card_id = u.card_id AND b.campaign_id::text = $1 AND e.serving_node IS NOT NULL
+			  AND b.sent_at >= $3 AND e.sent_at >= $3
+			ORDER BY b.sent_at DESC, e.event_at DESC LIMIT 1) m`
+)
+
 func (p *Projector) project(ctx context.Context, tx *sql.Tx, campaign string, cards []string, switches *SwitchTable) error {
 	cur := make(map[string]*geoRow, len(cards))
 
@@ -208,12 +232,7 @@ func (p *Projector) project(ctx context.Context, tx *sql.Tx, campaign string, ca
 		at                time.Time
 	}
 	states := make(map[string]state, len(cards))
-	rows, err = tx.QueryContext(ctx, `SELECT u.card_id::text, s.status, COALESCE(s.last_error, ''), s.por, s.transition_seq, s.updated_at
-		FROM unnest($2::uuid[]) AS u(card_id)
-		CROSS JOIN LATERAL (
-			SELECT status, last_error, por, transition_seq, updated_at FROM card_states s
-			WHERE s.campaign_id = $1 AND s.card_group = card_group(u.card_id) AND s.card_id = u.card_id AND s.updated_at >= $3
-			ORDER BY transition_seq DESC, updated_at DESC LIMIT 1) s`, campaign, cards, since)
+	rows, err = tx.QueryContext(ctx, newestStates, campaign, cards, since)
 	if err != nil {
 		return fmt.Errorf("states: %w", err)
 	}
@@ -237,16 +256,7 @@ func (p *Projector) project(ctx context.Context, tx *sql.Tx, campaign string, ca
 		at time.Time
 	}
 	serving := map[string]sighting{}
-	// campaign_id is compared as text so that a cached generic plan cannot pick
-	// the campaign index and scan the whole campaign once per card.
-	rows, err = tx.QueryContext(ctx, `SELECT u.card_id::text, m.serving_node, m.event_at
-		FROM unnest($2::uuid[]) AS u(card_id)
-		CROSS JOIN LATERAL (
-			SELECT e.serving_node, e.event_at
-			FROM message_events b JOIN message_events e ON e.message_id = b.message_id AND e.sent_at = b.sent_at
-			WHERE b.event = 0 AND b.card_id = u.card_id AND b.campaign_id::text = $1 AND e.serving_node IS NOT NULL
-			  AND b.sent_at >= $3 AND e.sent_at >= $3
-			ORDER BY b.sent_at DESC, e.event_at DESC LIMIT 1) m`, campaign, cards, since)
+	rows, err = tx.QueryContext(ctx, newestSwitches, campaign, cards, since)
 	if err != nil {
 		return fmt.Errorf("serving switches: %w", err)
 	}

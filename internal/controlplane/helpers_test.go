@@ -74,7 +74,11 @@ func (noEngine) CacheCampaignCommands(context.Context, string, []execstate.Campa
 // newEnv gives a test a clean database and the engine's router.
 func newEnv(t *testing.T) *env {
 	t.Helper()
-	db := testdb.DB(t)
+	return newEnvOn(t, testdb.DB(t))
+}
+
+func newEnvOn(t *testing.T, db *gorm.DB) *env {
+	t.Helper()
 	truncateAll(t, db)
 	t.Setenv("API_KEY", bootstrapKey)
 	t.Setenv("OTA_WEB_DIR", "")
