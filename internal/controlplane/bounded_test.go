@@ -48,7 +48,7 @@ func TestAPIReadsAreBounded(t *testing.T) {
 	}{
 		{"cards", day}, {"cards?q=8988&page_size=1", day}, {"cards/" + other, day}, {"cards/export", day},
 		{"cards/" + other + "/counters", day}, {"cards/" + other + "/messages?page_size=1", 42 /* counts all messages of the card */}, {"cards/" + card + "/messages", day},
-		{"campaigns", day}, {"campaigns/" + camp, day}, {"campaigns/" + camp + "/cards?status=awaiting_dlr", day},
+		{"campaigns", day}, {"campaigns/" + camp, day}, {"campaigns/" + camp + "/cards", day}, {"campaigns/" + camp + "/cards?status=awaiting_dlr", day},
 		{"campaigns/" + camp + "/results.csv", day},
 		{"dashboard/kpis", day}, {"dashboard/activity", all}, {"dashboard/sms-throughput", day},
 		{"monitoring/messages", all}, {"monitoring/messages?campaign_id=" + camp, day}, {"monitoring/messages/" + msg, 1},

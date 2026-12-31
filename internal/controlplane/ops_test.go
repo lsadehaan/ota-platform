@@ -45,6 +45,7 @@ func TestRetention(t *testing.T) {
 			e.exec(`UPDATE campaigns SET completed_at = ? WHERE id = ?`, at(ended), id)
 		}
 		e.exec(`INSERT INTO campaign_commands (campaign_id, application_id, sequence, script) VALUES (?, ?, 1, '\x00')`, id, f.appID)
+		e.exec(`INSERT INTO campaign_targets (campaign_id, card_id) VALUES (?, ?)`, id, f.cardIDs[0])
 		e.exec(`INSERT INTO campaign_totals (campaign_id, card_group, failed) VALUES (?, card_group(?), 1)`, id, f.cardIDs[0])
 		return id
 	}
@@ -133,6 +134,19 @@ func TestRetention(t *testing.T) {
 	e.must(410, "POST", "/api/v1/campaigns/"+old+"/retry-failed", nil)
 	if n := e.must(200, "GET", "/api/v1/campaigns/"+long+"/cards", nil).Body["total"]; n != float64(1) {
 		t.Fatalf("%v cards of the long campaign", n)
+	}
+	for path, want := range map[string]int{"": 1, "?page=2": 0, "?status=failed": 1, "?status=failed&page=2": 0, "?status=unknown": 0} {
+		r := e.must(200, "GET", "/api/v1/campaigns/"+long+"/cards"+path, nil)
+		total := float64(1)
+		if strings.Contains(path, "unknown") {
+			total = 0
+		}
+		if len(r.list()) != want || r.Body["total"] != total {
+			t.Errorf("cards%s: %d of %v, want %d of %v", path, len(r.list()), r.Body["total"], want, total)
+		}
+	}
+	if csv := e.must(200, "GET", "/api/v1/campaigns/"+long+"/results.csv", nil).Raw; strings.Count(string(csv), "\n") != 2 {
+		t.Errorf("export: %s", csv)
 	}
 
 	// A campaign that runs or is paused keeps its states whatever its age, and
