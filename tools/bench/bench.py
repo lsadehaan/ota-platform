@@ -6,7 +6,7 @@
     bench.py run --bin bin --snapshot full --label baseline --runs 2
     bench.py migrate --bin bin-new --snapshot full --to full-new
 
---bin is a directory with ota-engine, db-migrate and mock-smsc (tools/bench/build.sh). A snapshot is a copy of
+--bin is a directory with ota-engine, db-migrate and simcard (tools/bench/build.sh). A snapshot is a copy of
 Postgres' data directory with the cards and the old campaigns in it; every run starts from a fresh copy. Results go to
 <work>/results/<label>.json, a summary to stdout. See README.md. Python standard library only.
 """
@@ -30,8 +30,9 @@ DSN = "postgres://ota:ota@127.0.0.1:5432/ota?sslmode=disable"
 KEY = "bench-only-admin-key-000000000000"
 MASTER = "00112233445566778899aabbccddeeff" * 2  # a benchmark's throwaway key
 HERE = pathlib.Path(__file__).resolve().parent
-# SELECT EF 6F7B, UPDATE BINARY of 12 bytes.
-SCRIPT = "00a4000c026f7b00d600000cffffffffffffffffffffffff"
+POR = {"none": "por_mode = 'NO_REPLY', por_ciphered = false, por_cert_mode = 'NO_SECURITY'",
+       "report": "por_mode = 'REPLY_ALWAYS', por_protocol = 'SMS_DELIVER_REPORT', por_ciphered = true, por_cert_mode = 'CC'",
+       "submit": "por_mode = 'REPLY_ALWAYS', por_protocol = 'SMS_SUBMIT', por_ciphered = true, por_cert_mode = 'CC'"}
 FINAL = "('completed', 'failed', 'unknown')"
 
 
@@ -90,8 +91,56 @@ def migrate(bindir):
 
 def start_smsc(bindir, delay_ms, extra):
     remove("bench-smsc")
-    sh("docker", "run", "-d", "--name", "bench-smsc", "--network", "host", "-v", f"{bindir}:/b:ro", RUN_IMAGE, "/b/mock-smsc",
-       "-response-after-delivery=false", f"-delay={delay_ms}ms", *extra)
+    sh("docker", "run", "-d", "--name", "bench-smsc", "--network", "host", "-v", f"{bindir}:/b:ro", RUN_IMAGE, "/b/simcard",
+       f"-delay={delay_ms}ms", *extra)
+
+
+def smsc(method, path):
+    with urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:8090" + path, method=method), timeout=60) as r:
+        return r.read().decode()
+
+
+def commands(app, tag, n, por):
+    """n commands: SELECT EF 6F7B, UPDATE BINARY of 12 bytes. The last 4 bytes, tag (6 digits) and step, are what the card
+    notes when it runs one."""
+    return [{"application_id": app, "script_hex": f"00a4000c026f7b00d600000cffffffffffffffff{tag}{i:02x}", "expect_response": por != "none"}
+            for i in range(1, n + 1)]
+
+
+def check_cards(campaign, tag, n):
+    """Compares what the cards ran with what the engine says, once no SMS is on its way to a card any more. Every number
+    except ran_all has to be 0."""
+    while json.loads(smsc("GET", "/"))["on_the_way"]:
+        time.sleep(0.2)
+    want = [f"{tag}{i:02x}" for i in range(1, n + 1)]
+    since = psql(f"SELECT created_at FROM campaigns WHERE id = '{campaign}'")
+    engine = {}
+    for ln in psql(f"""SELECT DISTINCT ON (s.card_id) c.msisdn, s.status, s.current_step FROM card_states s JOIN cards c ON c.id = s.card_id
+            WHERE s.campaign_id = '{campaign}' AND s.updated_at >= '{since}' ORDER BY s.card_id, s.transition_seq DESC""").split("\n"):
+        number, status, step = ln.split("|")
+        engine[number.lstrip("+")] = (status, int(step))
+    out = dict.fromkeys(("ran_all", "ran_twice", "out_of_order", "mixed_with_another_campaign", "completed_but_not_run", "failed_but_run",
+                         "went_on_without_a_step", "not_one_command"), 0)
+    ran = {}
+    for ln in smsc("GET", "/ran").split("\n"):
+        number, _, ids = ln.partition(" ")
+        ids = ids.split()
+        out["not_one_command"] += any(x[0] == "?" for x in ids)
+        mine = [i for i, x in enumerate(ids) if x.startswith(tag)]
+        if mine:
+            ran[number.lstrip("+")] = [ids[i] for i in mine]
+            out["mixed_with_another_campaign"] += mine[-1] - mine[0] + 1 != len(mine)
+    for number, (status, step) in engine.items():
+        got = ran.pop(number, [])
+        out["ran_all"] += got == want
+        out["ran_twice"] += len(set(got)) != len(got)
+        out["out_of_order"] += got != want[:len(got)] and len(set(got)) == len(got)
+        out["completed_but_not_run"] += status == "completed" and set(got) != set(want)
+        out["failed_but_run"] += status == "failed" and f"{tag}{step:02x}" in got
+        out["went_on_without_a_step"] += not set(want[:step - 1]) <= set(got)
+    out["not_in_the_campaign"] = len(ran)
+    out["unreadable"] = json.loads(smsc("GET", "/"))["unreadable"]
+    return out, not any(v for k, v in out.items() if k != "ran_all")
 
 
 def start_engine(bindir, i, env):
@@ -216,7 +265,8 @@ def measure(campaign):
             'p99_s', round((percentile_cont(0.99) WITHIN GROUP (ORDER BY s))::numeric, 3)) FROM l""")
 
 
-def campaign(profile, run, engines, timeout):
+def campaign(profile, run, a):
+    engines = a.engines
     names = ["bench-postgres", "bench-smsc"] + [f"bench-engine-{i}" for i in range(engines)]
     app = psql(f"SELECT id FROM applications WHERE profile_id = '{profile}'")
     psql("CHECKPOINT")
@@ -225,11 +275,11 @@ def campaign(profile, run, engines, timeout):
     cpu, host, start = {n: cpu_seconds(n) for n in names}, host_cpu(), time.time()
     c = call(0, "POST", "/api/v1/campaigns", {
         "name": f"bench-{int(start)}-{run}", "profile_ids": [profile], "max_attempts": 1, "start": True,
-        "commands": [{"application_id": app, "script_hex": SCRIPT, "expect_response": False}]})["data"]
+        "commands": commands(app, f"{run:06x}", a.commands, a.por)})["data"]
     started, poll, status = time.time(), [], "running"
     while status == "running":
-        if time.time() - start > timeout:
-            sys.exit(f"campaign not finished after {timeout} s: {d['stats']}")
+        if time.time() - start > a.timeout:
+            sys.exit(f"campaign not finished after {a.timeout} s: {d['stats']}")
         time.sleep(1)
         t = time.time()
         d = call(run % engines, "GET", f"/api/v1/campaigns/{c['id']}")["data"]
@@ -245,6 +295,9 @@ def campaign(profile, run, engines, timeout):
     out["wal_mb"] = float(psql(f"SELECT round(pg_wal_lsn_diff(pg_current_wal_lsn(), '{wal}') / 1e6)"))
     time.sleep(5)  # the writers' last flush
     out.update(measure(c["id"]))
+    out["simcard"], ok = check_cards(c["id"], f"{run:06x}", a.commands)
+    if not ok:
+        sys.exit(f"the cards did not do what the engine says: {out}")
     out["cores"] = {n: round(v / (end - start), 2) for n, v in used.items()}
     out["host_cores"] = round(host / (end - start), 2)
     out["ms_per_card"] = {n: round(v * 1000 / out["cards"], 3) for n, v in used.items()}
@@ -306,13 +359,15 @@ def do_run(a):
     start_postgres(restore(a, a.snapshot), a.pg)
     took = migrate(a.bin)
     start_smsc(a.bin, a.delay_ms, a.smsc)
+    psql(f"UPDATE applications SET {POR[a.por]}")
     for i in range(a.engines):
         start_engine(a.bin, i, a.env)
     profile = psql("SELECT id FROM profiles WHERE name = 'bench'")
-    result = {"label": a.label, "snapshot": a.snapshot, "engines": a.engines, "delay_ms": a.delay_ms, "pg": a.pg, "env": a.env,
+    result = {"label": a.label, "snapshot": a.snapshot, "engines": a.engines, "delay_ms": a.delay_ms, "por": a.por,
+              "commands": a.commands, "smsc": a.smsc, "pg": a.pg, "env": a.env,
               "host": {"cpus": os.cpu_count(), "arch": os.uname().machine}, "migrate_s": took, "sizes_before": sizes(), "runs": []}
     for run in range(1, a.runs + 1):
-        r = campaign(profile, run, a.engines, a.timeout)
+        r = campaign(profile, run, a)
         result["runs"].append(r)
         print(a.label, json.dumps({k: v for k, v in r.items() if k != "top_statements"}), flush=True)
     result["sizes_after"] = sizes()
@@ -324,6 +379,7 @@ def do_run(a):
     bad = [ln for ln in logs.split("\n") if '"level":"error"' in ln or '"level":"fatal"' in ln]
     if bad:
         print(f"{len(bad)} errors in the engine's log, first: {bad[0][:500]}")
+    print("simcard", smsc("GET", "/").strip())
     if not a.keep:
         remove("bench-smsc", "bench-postgres", *[f"bench-engine-{i}" for i in range(a.engines)])
 
@@ -342,10 +398,12 @@ def main():
     ap.add_argument("--runs", type=int, default=2)
     ap.add_argument("--engines", type=int, default=1)
     ap.add_argument("--delay-ms", type=int, default=50, help="time from submit to receipt")
+    ap.add_argument("--por", choices=list(POR), default="none", help="answer of the card: in the delivery report or in an SMS")
+    ap.add_argument("--commands", type=int, default=1, help="commands per card, one after the other")
     ap.add_argument("--timeout", type=int, default=3600)
     ap.add_argument("--pg", action="append", default=[], help="Postgres setting, name=value")
     ap.add_argument("--env", action="append", default=[], help="engine setting, NAME=value")
-    ap.add_argument("--smsc", action="append", default=[], help="option for mock-smsc")
+    ap.add_argument("--smsc", action="append", default=[], help="option for simcard, e.g. --smsc=-lose=0.01")
     ap.add_argument("--keep", action="store_true", help="leave the containers running")
     a = ap.parse_args()
     if a.action == "migrate" and not a.to:
