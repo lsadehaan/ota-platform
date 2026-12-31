@@ -81,9 +81,13 @@ func NewService(database *gorm.DB, store CoordinationStore, leases LeaseStore, r
 	return NewCardWorker(database, store, leases, responseTimeout, ks, cp, smsProducer, logProducer, events, throttle, cardState, counterStore, wsHub, logger)
 }
 
-// LeaseStore serialises campaigns per card: a card exchanges with one
-// campaign at a time; the others wait with the card "queued".
+// LeaseStore says which cards are this engine's, and serialises campaigns per
+// card: a card exchanges with one campaign at a time; the others wait with the
+// card "queued".
 type LeaseStore interface {
+	// Enter starts work on a card. It returns false if another engine owns the
+	// card; else this one keeps it until leave is called.
+	Enter(cardID string) (leave func(), ok bool)
 	// Acquire takes the card for campaignID if it is free; otherwise it
 	// returns false and the campaign to wait for.
 	Acquire(ctx context.Context, cardID, campaignID string) (bool, string, error)

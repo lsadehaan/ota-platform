@@ -102,6 +102,8 @@ func (l *fakeLeases) NextQueued(ctx context.Context, card string) (*QueuedCard, 
 	}
 	return nil, nil
 }
+func (l *fakeLeases) Enter(string) (func(), bool) { return func() {}, true }
+
 func (l *fakeLeases) ReadyQueued(context.Context) ([]QueuedCard, error) { return nil, nil }
 func (l *fakeLeases) Overdue(context.Context, time.Duration) ([]OverdueCard, error) {
 	return nil, nil

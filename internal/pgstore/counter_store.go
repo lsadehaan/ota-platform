@@ -138,6 +138,25 @@ func (s *CounterStore) EvictCard(cardID string) {
 	delete(s.cardApps, cardID)
 }
 
+// EvictCards removes the entries of the cards that gone names: another engine
+// allocates their counters now, and what was reserved here would be too low if
+// the cards came back.
+func (s *CounterStore) EvictCards(gone func(cardID string) bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for cardID, apps := range s.cardApps {
+		if !gone(cardID) {
+			continue
+		}
+		for _, appID := range apps {
+			key := counterKey(cardID, appID)
+			delete(s.counters, key)
+			delete(s.limits, key)
+		}
+		delete(s.cardApps, cardID)
+	}
+}
+
 // PreloadCounters records ranges reserved by the planner: for each
 // "cardID:appID" key, values start+1 .. start+reserved are reserved in
 // card_counters.

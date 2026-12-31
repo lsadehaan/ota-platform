@@ -69,7 +69,6 @@ func (s MessageLogShards) Len() int {
 // BusConfig sizes the channels.
 type BusConfig struct {
 	Events         int // buffer of the activations and of the sends
-	Inbound        int // buffer of the receipts and of the answers: what is in it is lost in a crash
 	MessageLog     int // buffer of the message log, over all writers
 	MessageWriters int // message log channels, one per writer
 	CardStates     int // buffer of the card states, over all writers
@@ -90,12 +89,43 @@ func NewBus(cfg BusConfig) *Bus {
 		ActivateCh:    make(chan CardEvent, cfg.Events),
 		FollowUps:     NewEventQueue(),
 		SendSMSCh:     make(chan SendSMSMessage, cfg.Events),
-		DLRCh:         make(chan CardEvent, cfg.Inbound),
-		MOCh:          make(chan CardEvent, cfg.Inbound),
+		DLRCh:         make(chan CardEvent),
+		MOCh:          make(chan CardEvent),
 		MessageLog:    msgLog,
 		CardStates:    states,
 		MessageLogOff: cfg.MessageLogOff,
 	}
+}
+
+// Drain returns once all card states and message events that were queued before
+// are committed.
+func (b *Bus) Drain(ctx context.Context) error {
+	done := make(chan error, len(b.CardStates)+len(b.MessageLog))
+	for _, ch := range b.CardStates {
+		select {
+		case ch <- CardStateChange{Done: done}:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	for _, ch := range b.MessageLog {
+		select {
+		case ch <- MessageEvent{Done: done}:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	for range cap(done) {
+		select {
+		case err := <-done:
+			if err != nil {
+				return err
+			}
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
 }
 
 func (b *Bus) Close() {

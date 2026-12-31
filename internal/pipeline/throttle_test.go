@@ -2,6 +2,8 @@ package pipeline
 
 import (
 	"context"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -90,5 +92,48 @@ func TestLinkGate(t *testing.T) {
 	var nilGate *LinkGate
 	if nilGate.Off() || nilGate.Wait(context.Background()) != nil {
 		t.Fatal("a nil gate is open")
+	}
+}
+
+// Engines that share a rate send at it together, also while their parts change.
+func TestThrottleParts(t *testing.T) {
+	for _, link := range []bool{false, true} {
+		const perSec = 200
+		parts := []float64{0.5, 0.25, 0.25}
+		var engines []*Throttle
+		for _, part := range parts {
+			th := NewThrottle()
+			if link {
+				th.SetCap(perSec)
+			} else {
+				th.Set("c", perSec)
+			}
+			th.SetPart(part)
+			engines = append(engines, th)
+		}
+		ctx, stop := context.WithTimeout(context.Background(), time.Second)
+		var sent atomic.Int64
+		var wg sync.WaitGroup
+		for _, th := range engines {
+			for range 50 {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					for th.Wait(ctx, "c", 0) == nil {
+						sent.Add(1)
+					}
+				}()
+			}
+		}
+		time.Sleep(500 * time.Millisecond)
+		// The first one stops, the others take over its part.
+		engines[0].SetPart(0)
+		engines[1].SetPart(0.5)
+		engines[2].SetPart(0.5)
+		wg.Wait()
+		stop()
+		if n := sent.Load(); n < perSec*7/10 || n > perSec*13/10 {
+			t.Errorf("link=%v: %d SMS in a second, want about %d", link, n, perSec)
+		}
 	}
 }

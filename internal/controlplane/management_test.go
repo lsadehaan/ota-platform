@@ -418,7 +418,7 @@ func TestKeyRotation(t *testing.T) {
 
 	// The PUT KEY of a card and the card's answer.
 	ctx := context.Background()
-	rot := keyrotation.New(e.ks, e.db, func(*gorm.DB) error { return nil })
+	rot := keyrotation.New(e.ks, e.db, func(*gorm.DB, string) error { return nil })
 	card := f.cardIDs[0]
 	apdu, err := rot.PutKey(ctx, card, 3, 4)
 	if err != nil {

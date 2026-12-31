@@ -18,6 +18,9 @@ type Env struct{ errs []error }
 
 func (e *Env) fail(format string, args ...any) { e.errs = append(e.errs, fmt.Errorf(format, args...)) }
 
+// Fail notes a problem that the caller found in the variables.
+func (e *Env) Fail(format string, args ...any) { e.fail(format, args...) }
+
 // Err is nil when every variable read so far was good.
 func (e *Env) Err() error { return errors.Join(e.errs...) }
 

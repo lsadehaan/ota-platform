@@ -23,6 +23,8 @@ type Work interface {
 	// TakeCards returns activations for the campaign's next n cards: none if
 	// it has no more or does not run.
 	TakeCards(campaignID string, n int) []pipeline.CardEvent
+	// Mine is false once another engine has the card.
+	Mine(cardID string) bool
 }
 
 // Preloader reads the keys and counters of many cards at once into the
@@ -166,6 +168,9 @@ func (s *Service) publish(ctx context.Context, campaignID string, cards []pipeli
 		}
 	}
 	for _, event := range cards {
+		if !s.work.Mine(event.CardID) {
+			continue // it must not use up the throttle
+		}
 		err := s.link.Wait(ctx)
 		if err == nil {
 			err = s.windows.Wait(ctx, campaignID)

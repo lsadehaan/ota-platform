@@ -29,6 +29,10 @@ type SMSPart struct {
 
 // CardEvent is the unified event type for card state machine transitions.
 type CardEvent struct {
+	// Taken, when set, is told whether this engine owns the card and has the
+	// event in hand. It needs room for one answer.
+	Taken chan<- bool `json:"-"`
+
 	Type       string `json:"type"`     // card.activate, card.dlr_received, card.mo_received
 	EventID    string `json:"event_id"` // UUID for idempotency
 	CardID     string `json:"card_id"`

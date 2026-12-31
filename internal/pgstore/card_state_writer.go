@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -29,7 +30,8 @@ type CardStateWriterConfig struct {
 	FailStop time.Duration
 	OnFatal  func(error)
 	// Engine is the claim under which the states are stored (Owner.ID). When
-	// it is gone, nothing is stored and OnFatal is called at once.
+	// it is gone or does not cover the cards, nothing is stored and OnFatal is
+	// called at once.
 	Engine uuid.UUID
 }
 
@@ -200,8 +202,9 @@ var errNoTotals = errors.New("the campaign has no totals")
 // storeStates adds card states and moves the totals of their campaigns along,
 // in one statement:
 //
-//   - claim: the engine's row in engines. Taking the engine's cards away removes
-//     it and waits for this statement; after that nothing is stored here. The
+//   - claim: the engine's row in engines, with the groups of these cards. Taking
+//     cards away from the engine removes the row or changes its groups, and
+//     waits for this statement; after that nothing is stored here for them. The
 //     lock does not hold up the renewal of the claim.
 //   - locked: the rows of the totals, always locked in the same order. After
 //     waiting for another transaction Postgres reads them again, so closed is
@@ -216,7 +219,7 @@ WITH s AS (
 	AS s(campaign_id, card_group, card_id, transition_seq, updated_at, status, current_step, retry_count, counter,
 		last_msg_id, last_error, may_have_run, por, was)
 ), claim AS MATERIALIZED (
-	SELECT id FROM engines WHERE id = $15 FOR KEY SHARE
+	SELECT id FROM engines WHERE id = $15 AND groups @> $16::smallint[] FOR KEY SHARE
 ), locked AS MATERIALIZED (
 	SELECT t.campaign_id, t.card_group, t.closed FROM campaign_totals t
 	JOIN (SELECT DISTINCT campaign_id, card_group FROM s) k USING (campaign_id, card_group)
@@ -268,6 +271,9 @@ func writeCardStateBatch(ctx context.Context, database *gorm.DB, engine uuid.UUI
 	first := make(map[key]*pipeline.CardStateChange, len(events))
 	for i := range events {
 		ev := &events[i]
+		if ev.CardID == "" {
+			continue // a Bus.Drain
+		}
 		k := key{ev.CardID, ev.CampaignID}
 		if old, ok := first[k]; !ok || ev.TransitionSeq < old.TransitionSeq {
 			first[k] = ev
@@ -316,13 +322,16 @@ func writeCardStateBatch(ctx context.Context, database *gorm.DB, engine uuid.UUI
 	if len(cards) == 0 {
 		return nil, nil
 	}
+	distinct := slices.Clone(groups)
+	slices.Sort(distinct)
+	distinct = slices.Compact(distinct)
 	refused := make(refusals)
 	for i := range cards {
 		refused[totalsKey{campaigns[i], groups[i]}] = errNoTotals
 	}
 	err := withPgx(ctx, database, func(conn *pgx.Conn) error {
 		rows, err := conn.Query(ctx, storeStates,
-			campaigns, groups, cards, seqs, times, status, steps, retries, counters, msgs, errs, mayRun, pors, was, engine)
+			campaigns, groups, cards, seqs, times, status, steps, retries, counters, msgs, errs, mayRun, pors, was, engine, distinct)
 		if err != nil {
 			return err
 		}
