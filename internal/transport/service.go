@@ -18,6 +18,21 @@ type CoordinationStore interface {
 	ActiveCampaign(ctx context.Context, cardID string) (string, error)
 }
 
+// Owners says which engine has a card.
+type Owners interface {
+	// Alone says that this engine has all cards.
+	Alone() bool
+	Mine(cardID string) bool
+	// Enter keeps the card here until leave is called; false: another engine
+	// has it.
+	Enter(cardID string) (leave func(), ok bool)
+	// PassOn gives a message of the SMSC to the engine that has the card, and
+	// returns nil once that one has it in hand.
+	PassOn(ctx context.Context, cardID string, d *smpp.Deliver) error
+	// Offer gives a receipt to the engine that sent its message, if one has.
+	Offer(ctx context.Context, d *smpp.Deliver) (taken bool)
+}
+
 // MSISDNResolver resolves an MSISDN to a card ID for MO correlation.
 type MSISDNResolver interface {
 	LookupCardByMSISDN(ctx context.Context, msisdn string) (string, error)

@@ -9,12 +9,14 @@ import (
 	"net"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
 	"go.uber.org/zap"
 	"gorm.io/gorm"
 
+	"ota-platform/internal/cluster"
 	"ota-platform/internal/keystore"
 	"ota-platform/internal/pipeline"
 	"ota-platform/pkg/scp81"
@@ -40,13 +42,18 @@ type Manager struct {
 	logger *zap.Logger
 
 	tickets ticketTable
+	peers   *cluster.Peers                // nil: no other engines
+	admin   atomic.Pointer[adminListener] // set while Run runs
 
 	// mu guards the maps. Lock order: session.mu, then mu; mu is never held
 	// while waiting for a session's lock.
 	mu       sync.Mutex
-	pending  map[string]*pending   // trigger sent, by card ID
-	sessions map[string]*session   // connected or interrupted, by card ID
-	plans    map[string]*planEntry // by campaign ID
+	pending  map[string]*pending // trigger sent, by card ID
+	sessions map[string]*session // connected or interrupted, by card ID
+	// ending counts, by card ID, the sessions whose end the executor has not
+	// taken yet.
+	ending map[string]int
+	plans  map[string]*planEntry // by campaign ID
 }
 
 type planEntry struct {
@@ -65,7 +72,7 @@ type pending struct {
 // NewManager creates the manager.
 func NewManager(cfg *Config, db *gorm.DB, keys *keystore.Store, psk keystore.PSKProvider, events Publisher, logger *zap.Logger) *Manager {
 	return &Manager{cfg: cfg, store: NewStore(db, keys), psk: psk, events: events, logger: logger,
-		pending: map[string]*pending{}, sessions: map[string]*session{}, plans: map[string]*planEntry{}}
+		pending: map[string]*pending{}, sessions: map[string]*session{}, ending: map[string]int{}, plans: map[string]*planEntry{}}
 }
 
 // Store returns the manager's store (for the API).
@@ -87,7 +94,8 @@ func (m *Manager) Run(ctx context.Context) error {
 	}
 	ks := &KeyService{psk: m.psk, tickets: &m.tickets, uid: m.cfg.SidecarUID, logger: m.logger,
 		onHandshakeFailure: m.handshakeFailed, onConnFailure: m.connTLSFailed}
-	al := newAdminListener(adminLn, &m.tickets, m.cfg.SidecarUID, m.logger)
+	al := newAdminListener(adminLn, &m.tickets, m.cfg.SidecarUID, m.passOn, m.logger)
+	m.admin.Store(al)
 	srv := &http.Server{
 		Handler:           m,
 		ReadHeaderTimeout: 30 * time.Second,
@@ -264,6 +272,10 @@ func (m *Manager) handshakeFailed(ref keystore.KeyRef, reason string) {
 // trigger runs a new session). The report comes from the terminator's uid
 // over key.sock, for a ticket of an established connection.
 func (m *Manager) connTLSFailed(ci *ConnInfo, reason string) {
+	if ci.owner != "" {
+		m.passOnEnd(ci, reason)
+		return
+	}
 	// Sticky first: a session this connection would attach to later
 	// (buffered plaintext) or its close are checked against it.
 	ci.setTLSFailure(reason)
@@ -339,15 +351,17 @@ func (s *session) resumeExpired(gen uint64) {
 	}
 }
 
-func (m *Manager) publish(p *pending, sessionID, typ string, ok, retryable bool, detail string) {
+func (m *Manager) publish(p *pending, sessionID, typ string, ok, retryable bool, detail string, taken chan<- bool) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := m.events.Publish(ctx, pipeline.CardEvent{
 		Type: typ, EventID: uuid.New().String(), CardID: p.cardID, CampaignID: p.campaignID, MsgID: p.msgID,
-		SessionID: sessionID, SessionOK: ok, Retryable: retryable, Detail: detail, Timestamp: time.Now(),
+		SessionID: sessionID, SessionOK: ok, Retryable: retryable, Detail: detail, Timestamp: time.Now(), Taken: taken,
 	}); err != nil {
 		m.logger.Warn("scp81: publish card event", zap.String("type", typ), zap.Error(err))
+		return false
 	}
+	return true
 }
 
 // session is one admin session: one or more TLS connections (resume) that
@@ -468,15 +482,32 @@ func (s *session) afterFinish(status, errText string, retryable bool) {
 	if m.sessions[s.p.cardID] == s {
 		delete(m.sessions, s.p.cardID)
 	}
+	m.ending[s.p.cardID]++
 	m.mu.Unlock()
 	s.persist()
-	m.publish(s.p, s.id, EventSessionFinished, status == "completed", retryable && status != "completed", errText)
+	taken := make(chan bool, 1)
+	if m.publish(s.p, s.id, EventSessionFinished, status == "completed", retryable && status != "completed", errText, taken) {
+		go func() {
+			<-taken // from here on the executor keeps the card
+			m.ended(s.p.cardID)
+		}()
+	} else {
+		m.ended(s.p.cardID)
+	}
 	lvl := m.logger.Info
 	if status != "completed" {
 		lvl = m.logger.Warn
 	}
 	lvl("scp81: session "+status, zap.String("session_id", s.id), zap.String("card_id", s.p.cardID),
 		zap.String("campaign_id", s.p.campaignID), zap.Int("scripts", len(s.results)), zap.String("reason", errText))
+}
+
+func (m *Manager) ended(cardID string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.ending[cardID]--; m.ending[cardID] == 0 {
+		delete(m.ending, cardID)
+	}
 }
 
 // abandon ends the session without an executor event (the executor already

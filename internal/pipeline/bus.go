@@ -69,7 +69,6 @@ func (s MessageLogShards) Len() int {
 // BusConfig sizes the channels.
 type BusConfig struct {
 	Events         int // buffer of the activations and of the sends
-	Inbound        int // buffer of the receipts and of the answers: what is in it is lost in a crash
 	MessageLog     int // buffer of the message log, over all writers
 	MessageWriters int // message log channels, one per writer
 	CardStates     int // buffer of the card states, over all writers
@@ -90,8 +89,8 @@ func NewBus(cfg BusConfig) *Bus {
 		ActivateCh:    make(chan CardEvent, cfg.Events),
 		FollowUps:     NewEventQueue(),
 		SendSMSCh:     make(chan SendSMSMessage, cfg.Events),
-		DLRCh:         make(chan CardEvent, cfg.Inbound),
-		MOCh:          make(chan CardEvent, cfg.Inbound),
+		DLRCh:         make(chan CardEvent),
+		MOCh:          make(chan CardEvent),
 		MessageLog:    msgLog,
 		CardStates:    states,
 		MessageLogOff: cfg.MessageLogOff,

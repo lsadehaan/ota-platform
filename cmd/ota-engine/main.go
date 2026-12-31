@@ -7,6 +7,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -19,7 +20,10 @@ import (
 	"go.uber.org/zap"
 	"gorm.io/gorm"
 
+	"github.com/idnteq/go-smsc/smpp"
+
 	"ota-platform/internal/bootstrap"
+	"ota-platform/internal/cluster"
 	"ota-platform/internal/controlplane"
 	"ota-platform/internal/db"
 	"ota-platform/internal/executor"
@@ -81,6 +85,10 @@ func run(ctx context.Context, logger *zap.Logger) error {
 
 	// 2. Postgres (GORM): the only authoritative store.
 	database := bootstrap.MustGormDB(logger)
+	sqlDB, err := database.DB()
+	if err != nil {
+		return fmt.Errorf("database handle: %w", err)
+	}
 	// The card states have connections of their own, on which a commit is on
 	// disk when it is reported, whatever the server's default is: a send that
 	// is lost in a crash would be sent again with a new counter.
@@ -89,20 +97,44 @@ func run(ctx context.Context, logger *zap.Logger) error {
 		return err
 	}
 
-	// The engine's cards: claim them and load the campaigns that have not
-	// ended, before anything else works on the database or the SMSC link.
+	// 3. Pipeline bus (Go channels).
+	bus := pipeline.NewBus(cfg.bus)
+	bus.RegisterMetrics()
+	throttle := pipeline.NewThrottle()
+
+	// The engine's cards: take its share of them and load the campaigns that
+	// have not ended, before anything else works on the database or the SMSC
+	// link. It counts as able to send once the link is up; until then other
+	// engines keep the cards.
+	var forget []func(gone func(cardID string) bool) // added below, before owner.Run
+	var scpMgr *scp81.Manager
 	owner := pgstore.NewOwner(database, integration.InstanceFromEnv(), logger.Named("owner"))
+	peers := cluster.NewPeers(cfg.cluster, owner, logger.Named("cluster"))
+	owner.SetReady(false)
+	owner.Share(pgstore.Sharing{
+		URL:         peers.URL(),
+		Check:       peers.Check,
+		Connections: sqlDB.Stats().MaxOpenConnections + cfg.bus.StateWriters,
+		Drain:       bus.Drain,
+		Busy: func() map[int16]bool {
+			if scpMgr == nil {
+				return nil
+			}
+			return scpMgr.Busy()
+		},
+		Forget: func(gone func(cardID string) bool) {
+			for _, f := range forget {
+				f(gone)
+			}
+		},
+		Part: throttle.SetPart,
+	})
 	err = owner.Start(ctx, func(err error) {
 		logger.Fatal("another engine took over, stopping", zap.Error(err))
 	})
 	if err != nil {
 		return fmt.Errorf("take over the cards: %w", err)
 	}
-	go owner.Run(runCtx)
-
-	// 3. Pipeline bus (Go channels).
-	bus := pipeline.NewBus(cfg.bus)
-	bus.RegisterMetrics()
 
 	// 4. Stores.
 	queryStore := pgstore.NewQueryStore(database)
@@ -127,7 +159,6 @@ func run(ctx context.Context, logger *zap.Logger) error {
 	// 5. Channel producers.
 	smsProducer := pipeline.NewSMSProducer(bus.SendSMSCh)
 	logProducer := pipeline.NewLogProducer(bus.MessageLog, cfg.bus.MessageLogOff)
-	throttle := pipeline.NewThrottle()
 	windows := pipeline.NewSendWindows()
 	stateWriter := pipeline.NewChannelCardStateWriter(bus.CardStates)
 	logProducer.RegisterDropMetric()
@@ -155,13 +186,13 @@ func run(ctx context.Context, logger *zap.Logger) error {
 	if err != nil {
 		logger.Fatal("SCP81 configuration", zap.Error(err))
 	}
-	var scpMgr *scp81.Manager
 	if scpCfg != nil {
 		psk, err := keystore.BuildPSK(ksCfg, keyStore, logger.Named("psk"))
 		if err != nil {
 			logger.Fatal("SCP81 PSK provider", zap.Error(err))
 		}
 		scpMgr = scp81.NewManager(scpCfg, database, keyStore, psk, bus.FollowUps, logger.Named("scp81"))
+		scpMgr.SetPeers(peers)
 		cardWorker.SetSCP81(scpMgr)
 		go func() {
 			if err := scpMgr.Run(runCtx); err != nil {
@@ -169,6 +200,7 @@ func run(ctx context.Context, logger *zap.Logger) error {
 			}
 		}()
 	}
+	forget = append(forget, counterStore.EvictCards, cardWorker.ForgetCards)
 	cardWorker.SetSendWindows(windows)
 	cardWorker.SetKeyRotator(keyrotation.New(keyStore, database, owner.Fence))
 	cardWorker.StartCacheSweeper(runCtx)
@@ -180,7 +212,25 @@ func run(ctx context.Context, logger *zap.Logger) error {
 	plannerSvc.SetSendWindows(windows)
 
 	// 9. In-process SMPP gateway.
-	gateway := transport.NewInProcessGateway(cfg.smpp, cfg.pool, bus, gwCoordination, msisdnResolver, logger.Named("gateway"))
+	gateway := transport.NewInProcessGateway(cfg.smpp, cfg.pool, bus, gwCoordination, cardOwners{owner, peers}, msisdnResolver, logger.Named("gateway"))
+	forget = append(forget, gateway.ForgetCards)
+
+	deliver := func(to func(context.Context, *smpp.Deliver) error) func(context.Context, []byte) (any, error) {
+		return func(ctx context.Context, in []byte) (any, error) {
+			var d smpp.Deliver
+			if err := json.Unmarshal(in, &d); err != nil {
+				return nil, err
+			}
+			err := to(ctx, &d)
+			if errors.Is(err, transport.ErrNotMine) {
+				err = fmt.Errorf("%w: %w", cluster.ErrRefused, err)
+			}
+			return nil, err
+		}
+	}
+	peers.Handle("deliver", deliver(gateway.Deliver))
+	peers.Handle("deliver-own", deliver(gateway.DeliverOwn))
+	go watchReady(runCtx, gateway.ActiveConnections, owner.SetReady, logger)
 
 	// The engine as a stage of the SMS chain: how full it is (pipeline_stage_*).
 	var rateLimit atomic.Int64
@@ -216,19 +266,21 @@ func run(ctx context.Context, logger *zap.Logger) error {
 	if scpMgr != nil {
 		api.SetSCP81(scpMgr)
 	}
+	api.SetPeers(peers)
+	go wsHub.RunSharing(runCtx)
 	// Campaign globe: the projector of real campaigns and the simulator.
-	sqlDB, err := database.DB()
-	if err != nil {
-		return fmt.Errorf("database handle: %w", err)
-	}
 	globe := geo.NewService(sqlDB, logger.Named("globe"))
 	api.SetGeo(globe)
 	go globe.Run(runCtx)
 
 	// 11. Workers.
 	var workers sync.WaitGroup
-	go bus.FollowUps.Run(workersCtx)
-	startWorkerPool(workersCtx, &workers, bus.FollowUps.C(), bus.ActivateCh, cardWorker, cfg.activateWorkers, logger.Named("activate-pool"))
+	// The activations stop first, while the SMS they stored can still go out.
+	var activating sync.WaitGroup
+	activateCtx, stopActivating := context.WithCancel(context.Background())
+	defer stopActivating()
+	go bus.FollowUps.Run(activateCtx)
+	startWorkerPool(activateCtx, &activating, bus.FollowUps.C(), bus.ActivateCh, cardWorker, cfg.activateWorkers, logger.Named("activate-pool"))
 	startWorkerPool(workersCtx, &workers, nil, bus.DLRCh, cardWorker, cfg.dlrWorkers, logger.Named("dlr-pool"))
 	startWorkerPool(workersCtx, &workers, nil, bus.MOCh, cardWorker, cfg.moWorkers, logger.Named("mo-pool"))
 	// A sender per place in the SMPP window: fewer would keep it from filling.
@@ -239,14 +291,25 @@ func run(ctx context.Context, logger *zap.Logger) error {
 		senders.Add(1)
 		go func() {
 			defer senders.Done()
+			send := func(msg pipeline.SendSMSMessage) {
+				if err := gateway.HandleSendSMS(context.WithoutCancel(sendersCtx), msg); err != nil {
+					logger.Warn("gateway send error", zap.Error(err))
+				}
+			}
 			for {
 				select {
 				case msg := <-bus.SendSMSCh:
-					if err := gateway.HandleSendSMS(context.WithoutCancel(sendersCtx), msg); err != nil {
-						logger.Warn("gateway send error", zap.Error(err))
-					}
+					send(msg)
+					continue
 				case <-sendersCtx.Done():
-					return
+				}
+				for { // the rest: nothing puts in more now
+					select {
+					case msg := <-bus.SendSMSCh:
+						send(msg)
+					default:
+						return
+					}
 				}
 			}
 		}()
@@ -278,8 +341,19 @@ func run(ctx context.Context, logger *zap.Logger) error {
 		}()
 	}
 
+	// Everything the other engines call is there now.
+	clusterSrv := &http.Server{Handler: peers.Handler(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
+	errCh := make(chan error, len(cfg.apiAddrs)+1)
+	if cfg.cluster != nil {
+		if err := serve(clusterSrv, cfg.cluster.Addr, errCh); err != nil {
+			return err
+		}
+		logger.Info("other engines reach this one", zap.String("addr", cfg.cluster.Addr), zap.String("url", cfg.cluster.URL))
+	}
+	go owner.Run(runCtx)
+
 	// 13. Campaign completion and scheduled starts.
-	go controlplane.RunCompletionChecker(runCtx, queryStore, wsHub, throttle, logger.Named("completion-checker"))
+	go controlplane.RunCompletionChecker(runCtx, peers.First, queryStore, wsHub, logger.Named("completion-checker"))
 	go campaignSvc.RunScheduler(runCtx)
 	go controlplane.RunRetention(runCtx, database, logger.Named("retention"))
 
@@ -302,18 +376,11 @@ func run(ctx context.Context, logger *zap.Logger) error {
 		WriteTimeout: 5 * time.Minute,
 		IdleTimeout:  120 * time.Second,
 	}
-	errCh := make(chan error, len(cfg.apiAddrs))
 	for _, addr := range cfg.apiAddrs {
-		ln, err := listen(addr)
-		if err != nil {
-			return fmt.Errorf("listen %s: %w", addr, err)
+		if err := serve(srv, addr, errCh); err != nil {
+			return err
 		}
 		logger.Info("OTA Engine listening", zap.String("addr", addr))
-		go func() {
-			if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
-				errCh <- err
-			}
-		}()
 	}
 
 	var runErr error
@@ -330,10 +397,19 @@ func run(ctx context.Context, logger *zap.Logger) error {
 	}
 	stopRun() // planner, sweepers, scheduler, completion checker
 	<-plannerDone
-	_ = gateway.Close() // no more receipts
-	time.Sleep(500 * time.Millisecond)
-	stopSenders() // before the workers, which take the event of an SMS that cannot be sent
+	// What the workers have in hand goes out. An SMS that the SMSC does not take
+	// within a few seconds fails, which the receipt workers store.
+	closeGateway := sync.OnceFunc(func() { _ = gateway.Close() })
+	stopPatience := time.AfterFunc(sendPatience, closeGateway)
+	stopActivating()
+	activating.Wait()
+	stopSenders()
 	senders.Wait()
+	stopPatience.Stop()
+	closeGateway() // no more receipts
+	if err := clusterSrv.Shutdown(shutdownCtx); err != nil {
+		logger.Error("cluster server shutdown error", zap.Error(err))
+	}
 	stopWorkers() // each worker finishes the event in hand
 	workers.Wait()
 	stopWriters() // drain the channels into Postgres
@@ -345,6 +421,68 @@ func run(ctx context.Context, logger *zap.Logger) error {
 	}
 	logger.Info("OTA Engine shutdown complete")
 	return runErr
+}
+
+// serve answers requests on addr. An error after the start goes to errs.
+func serve(srv *http.Server, addr string, errs chan<- error) error {
+	ln, err := listen(addr)
+	if err != nil {
+		return fmt.Errorf("listen %s: %w", addr, err)
+	}
+	go func() {
+		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errs <- err
+		}
+	}()
+	return nil
+}
+
+// sendPatience is how long a stopping engine tries to send what is stored as
+// sent.
+const sendPatience = 5 * time.Second
+
+// linkPatience is how long the SMSC link may be down before the engine leaves
+// its cards to engines that can send.
+const linkPatience = 30 * time.Second
+
+// watchReady tells the other engines whether this one can send.
+func watchReady(ctx context.Context, connections func() int, setReady func(bool), logger *zap.Logger) {
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	ready, lastUp := false, time.Now()
+	for {
+		switch up := connections() > 0; {
+		case up:
+			lastUp = time.Now()
+			if !ready {
+				ready = true
+				setReady(true)
+			}
+		case ready && time.Since(lastUp) > linkPatience:
+			ready = false
+			setReady(false)
+			logger.Warn("no link to the SMSC: other engines that have one take over the cards")
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+// cardOwners is where the gateway's messages belong.
+type cardOwners struct {
+	*pgstore.Owner
+	peers *cluster.Peers
+}
+
+func (c cardOwners) PassOn(ctx context.Context, cardID string, d *smpp.Deliver) error {
+	return c.peers.PassOn(ctx, cardID, "deliver", d)
+}
+
+func (c cardOwners) Offer(ctx context.Context, d *smpp.Deliver) bool {
+	return c.peers.Offer(ctx, "deliver-own", d)
 }
 
 // listen opens a TCP listener; on Linux with IP_FREEBIND, so that an address
@@ -399,35 +537,38 @@ func (a *wsHubAdapter) BroadcastToCampaign(campaignID string, event *executor.WS
 	a.hub.BroadcastToCampaign(campaignID, &controlplane.WSEvent{Type: event.Type, CampaignID: event.CampaignID, CardID: event.CardID, Data: event.Data})
 }
 
-// watchRunningCampaigns reads the throttles and send windows of the running
-// campaigns every 2 s: it hands them to the throttle and the windows (so a
+// watchRunningCampaigns reads the throttles and send windows of the running and
+// paused campaigns every 2 s: it hands them to the throttle and the windows (so a
 // change applies while the campaign runs, also when another engine made it)
-// and keeps rate up to date with their combined ceiling under the link's cap
+// and keeps rate up to date with the running ones' combined ceiling under the link's cap
 // (stagemetrics.CombinedRate).
 func watchRunningCampaigns(ctx context.Context, database *gorm.DB, throttle *pipeline.Throttle, windows *pipeline.SendWindows, rate *atomic.Int64, logger *zap.Logger) {
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 	type row struct {
 		ID         string
+		Status     string
 		Throttle   sql.NullInt64   `gorm:"column:throttle_sms_per_sec"`
 		SendWindow json.RawMessage `gorm:"column:send_window"`
 	}
-	running := map[string]bool{}
+	known := map[string]bool{}
 	for {
 		var rows []row
-		if err := database.WithContext(ctx).Model(&db.Campaign{}).Where("status = ?", "running").
-			Select("id", "throttle_sms_per_sec", "send_window").Scan(&rows).Error; err != nil {
+		if err := database.WithContext(ctx).Model(&db.Campaign{}).Where("status IN ('running', 'paused')").
+			Select("id", "status", "throttle_sms_per_sec", "send_window").Scan(&rows).Error; err != nil {
 			if ctx.Err() == nil {
 				logger.Warn("read the throttles of the running campaigns", zap.Error(err))
 			}
 		} else {
-			throttles := make([]*int, len(rows))
+			var throttles []*int
 			now := make(map[string]bool, len(rows))
-			for i, r := range rows {
+			for _, r := range rows {
 				perSec := 0
 				if r.Throttle.Valid {
 					perSec = int(r.Throttle.Int64)
-					throttles[i] = &perSec
+				}
+				if r.Status == "running" {
+					throttles = append(throttles, &perSec)
 				}
 				throttle.Set(r.ID, perSec)
 				w, err := pipeline.ParseSendWindow(r.SendWindow)
@@ -437,12 +578,13 @@ func watchRunningCampaigns(ctx context.Context, database *gorm.DB, throttle *pip
 				windows.Set(r.ID, w)
 				now[r.ID] = true
 			}
-			for id := range running {
+			for id := range known {
 				if !now[id] {
+					throttle.Forget(id)
 					windows.Forget(id)
 				}
 			}
-			running = now
+			known = now
 			rate.Store(stagemetrics.CappedRate(stagemetrics.CombinedRate(throttles), throttle.Cap()))
 		}
 		select {

@@ -222,16 +222,22 @@ func (o *Owner) Alone() bool { return o.owned.Load() == cardgroup.Count }
 // unfinished campaigns. The claim is renewed until GiveUp; onLost is called
 // when it is gone.
 func (o *Owner) Start(ctx context.Context, onLost func(error)) error {
+	started := time.Now()
 	for {
 		alone, err := o.register(ctx)
-		if err != nil {
+		var silent errSilent
+		switch {
+		case errors.As(err, &silent) && time.Since(started) < claimLife+5*time.Second:
+			o.logger.Warn("an engine with a claim cannot be called: trying again until the claim of an engine that has just died has ended", zap.Error(err))
+		case err != nil:
 			return fmt.Errorf("register the engine: %w", err)
+		case alone != "":
+			o.logger.Warn("another engine works on this database and one of the two has no OTA_CLUSTER_URL: waiting until it stops or its claim ends",
+				zap.String("engine", alone))
 		}
-		if alone == "" {
+		if err == nil && alone == "" {
 			break
 		}
-		o.logger.Warn("another engine works on this database and one of the two has no OTA_CLUSTER_URL: waiting until it stops or its claim ends",
-			zap.String("engine", alone))
 		select {
 		case <-time.After(time.Second):
 		case <-ctx.Done():
@@ -276,6 +282,9 @@ func (o *Owner) renew(ctx context.Context) {
 	}
 }
 
+// errSilent: an engine with a claim could not be called.
+type errSilent struct{ error }
+
 // register adds the engine's row, still without groups. If the engine cannot
 // run beside another one it returns that one's name.
 func (o *Owner) register(ctx context.Context) (string, error) {
@@ -286,7 +295,7 @@ func (o *Owner) register(ctx context.Context) (string, error) {
 	others = slices.DeleteFunc(others, func(e cluster.Engine) bool { return e.Expired })
 	if o.sharing.Check != nil && len(others) > 0 && blockedByLoner(o.sharing.URL, others) == "" {
 		if err := o.sharing.Check(ctx, others); err != nil {
-			return "", err
+			return "", errSilent{err}
 		}
 	}
 	if err := o.checkConnections(ctx, len(others)+1); err != nil {

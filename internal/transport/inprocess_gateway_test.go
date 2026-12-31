@@ -5,7 +5,10 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"go.uber.org/zap/zaptest"
 
@@ -61,9 +64,10 @@ func send(t *testing.T, n int, smsc *fakeSMSC, receipts ...receipt) []pipeline.C
 // sendWith is send with the stage outcomes counted by rec (nil: not counted).
 func sendWith(t *testing.T, rec *stagemetrics.Recorder, n int, smsc *fakeSMSC, receipts ...receipt) []pipeline.CardEvent {
 	t.Helper()
-	g := NewInProcessGateway(smpp.Config{}, smpp.PoolConfig{}, pipeline.NewBus(testBus), fakeCoordination{n}, nil, zaptest.NewLogger(t))
+	g := NewInProcessGateway(smpp.Config{}, smpp.PoolConfig{}, pipeline.NewBus(testBus), fakeCoordination{n}, &engines{}, nil, zaptest.NewLogger(t))
 	g.SetStageMetrics(rec)
 	g.smppPool = smsc
+	got := workers(g)
 	msg := pipeline.SendSMSMessage{MsgID: "mt", CardID: "card", CampaignID: "camp"}
 	for i := range n {
 		msg.Parts = append(msg.Parts, pipeline.SMSPart{Sequence: i + 1, Total: n})
@@ -78,13 +82,73 @@ func sendWith(t *testing.T, rec *stagemetrics.Recorder, n int, smsc *fakeSMSC, r
 			// SMS-DELIVER-REPORT for RP-ACK: PID, DCS and a response packet.
 			d.TLVs[TagDeliverReport], _ = hex.DecodeString("40077ff6" + "13" + "027100000e0ab0001200000000010000019000")
 		}
-		g.handleDLR(d)
+		if err := g.deliverHandler(d); err != nil {
+			t.Fatal(err)
+		}
 	}
-	var out []pipeline.CardEvent
-	for len(g.bus.DLRCh) > 0 {
-		out = append(out, <-g.bus.DLRCh)
+	return got()
+}
+
+// engines is a number of engines of which this one owns the cards in mine (nil:
+// all).
+type engines struct {
+	mine    map[string]bool
+	mu      sync.Mutex
+	passed  []string // cards whose messages were passed on
+	refuses int      // so many times the other engine does not take them
+	sent    string   // the message that the other engine remembers
+}
+
+func (e *engines) Offer(_ context.Context, d *smpp.Deliver) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if receiptID(d) != e.sent {
+		return false
 	}
-	return out
+	e.passed = append(e.passed, "offered")
+	return true
+}
+
+func (e *engines) Alone() bool                      { return e.mine == nil }
+func (e *engines) Mine(card string) bool            { return e.mine == nil || e.mine[card] }
+func (e *engines) Enter(card string) (func(), bool) { return func() {}, e.Mine(card) }
+func (e *engines) PassOn(_ context.Context, card string, _ *smpp.Deliver) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.refuses > 0 {
+		e.refuses--
+		return errors.New("not mine either")
+	}
+	e.passed = append(e.passed, card)
+	return nil
+}
+
+// workers takes the gateway's events as the executor does; the function returns
+// those taken so far.
+func workers(g *InProcessGateway) func() []pipeline.CardEvent {
+	var evs []pipeline.CardEvent
+	stop, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		for {
+			var ev pipeline.CardEvent
+			select {
+			case ev = <-g.bus.DLRCh:
+			case ev = <-g.bus.MOCh:
+			case <-stop:
+				return
+			}
+			if ev.Taken != nil {
+				ev.Taken <- true
+			}
+			evs = append(evs, ev)
+		}
+	}()
+	return func() []pipeline.CardEvent {
+		close(stop)
+		<-stopped
+		return evs
+	}
 }
 
 func TestReceiptOutcome(t *testing.T) {
@@ -159,7 +223,7 @@ func TestSubmitFailureOutcome(t *testing.T) {
 
 // The serving MSC/VLR of vendor TLV 0x1402 goes out with the receipt's event.
 func TestReceiptServingNode(t *testing.T) {
-	g := NewInProcessGateway(smpp.Config{}, smpp.PoolConfig{}, pipeline.NewBus(testBus), fakeCoordination{}, nil, zaptest.NewLogger(t))
+	g := NewInProcessGateway(smpp.Config{}, smpp.PoolConfig{}, pipeline.NewBus(testBus), fakeCoordination{}, &engines{}, nil, zaptest.NewLogger(t))
 	g.smppPool = &fakeSMSC{}
 	msg := pipeline.SendSMSMessage{MsgID: "mt", CardID: "card", CampaignID: "camp", Parts: []pipeline.SMSPart{{Sequence: 1, Total: 1}}}
 	if err := g.HandleSendSMS(context.Background(), msg); err != nil {
@@ -167,8 +231,11 @@ func TestReceiptServingNode(t *testing.T) {
 	}
 	d := &smpp.Deliver{ESMClass: 0x04, TLVs: smpp.TLVSet{TagServingNode: []byte("491720000001")},
 		Payload: []byte("id:id1 sub:001 dlvrd:001 submit date:2612101200 done date:2612101200 stat:DELIVRD err:000 text:")}
-	g.handleDLR(d)
-	if ev := <-g.bus.DLRCh; ev.ServingNode != "491720000001" {
+	got := workers(g)
+	if err := g.deliverHandler(d); err != nil {
+		t.Fatal(err)
+	}
+	if ev := got()[0]; ev.ServingNode != "491720000001" {
 		t.Fatalf("serving node %q", ev.ServingNode)
 	}
 	for in, want := range map[string]string{"491720000001": "491720000001", "+49 172 0000001": "491720000001", "1234567890123456": "", "": ""} {
@@ -237,14 +304,17 @@ func TestReceiptCarriesMAPError(t *testing.T) {
 		{"none", nil, 0},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			g := NewInProcessGateway(smpp.Config{}, smpp.PoolConfig{}, pipeline.NewBus(testBus), fakeCoordination{}, nil, zaptest.NewLogger(t))
+			g := NewInProcessGateway(smpp.Config{}, smpp.PoolConfig{}, pipeline.NewBus(testBus), fakeCoordination{}, &engines{}, nil, zaptest.NewLogger(t))
 			d := &smpp.Deliver{ESMClass: 0x04, TLVs: smpp.TLVSet{},
 				Payload: []byte("id:id1 sub:001 dlvrd:000 submit date:2612101200 done date:2612101200 stat:UNDELIV err:001 text:")}
 			if c.nec != nil {
 				d.TLVs[smpp.TagNetworkErrorCode] = c.nec
 			}
-			g.handleDLR(d)
-			if ev := <-g.bus.DLRCh; ev.MAPError != c.want {
+			got := workers(g)
+			if err := g.deliverHandler(d); err != nil {
+				t.Fatal(err)
+			}
+			if ev := got()[0]; ev.MAPError != c.want {
 				t.Fatalf("event: %+v, want MAP error %d", ev, c.want)
 			}
 		})
@@ -252,7 +322,7 @@ func TestReceiptCarriesMAPError(t *testing.T) {
 }
 
 // testBus: small channels, enough for these tests.
-var testBus = pipeline.BusConfig{Events: 100, Inbound: 100, MessageLog: 100, MessageWriters: 1, CardStates: 100}
+var testBus = pipeline.BusConfig{Events: 100, MessageLog: 100, MessageWriters: 1, CardStates: 100}
 
 // restarted is the log of an engine that sent a message of three parts, had
 // the receipts of some, and was restarted.
@@ -280,18 +350,163 @@ func TestPartReceiptsAfterRestart(t *testing.T) {
 		{"one had failed", []execstate.PartReceipt{{Part: 1, Status: "UNDELIV"}}, []receipt{{2, "DELIVRD", false}, {3, "DELIVRD", false}}, "UNDELIV"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			g := NewInProcessGateway(smpp.Config{}, smpp.PoolConfig{}, pipeline.NewBus(testBus), restarted{c.stored}, nil, zaptest.NewLogger(t))
+			g := NewInProcessGateway(smpp.Config{}, smpp.PoolConfig{}, pipeline.NewBus(testBus), restarted{c.stored}, &engines{}, nil, zaptest.NewLogger(t))
+			evs := workers(g)
 			for _, r := range c.now {
-				g.handleDLR(&smpp.Deliver{ESMClass: 0x04, TLVs: smpp.TLVSet{},
+				_ = g.deliverHandler(&smpp.Deliver{ESMClass: 0x04, TLVs: smpp.TLVSet{},
 					Payload: []byte(fmt.Sprintf("id:id%d sub:001 dlvrd:000 submit date:2612101200 done date:2612101200 stat:%s err:000 text:", r.part, r.status))})
 			}
 			got := ""
-			for len(g.bus.DLRCh) > 0 {
-				got += (<-g.bus.DLRCh).DLRStatus
+			for _, ev := range evs() {
+				got += ev.DLRStatus
 			}
 			if got != c.status {
 				t.Fatalf("outcome %q, want %q", got, c.status)
 			}
 		})
 	}
+}
+
+// A failed part whose receipt no worker took in time is reported when the SMSC
+// sends that receipt again.
+func TestPartReceiptThatNobodyTook(t *testing.T) {
+	g := NewInProcessGateway(smpp.Config{}, smpp.PoolConfig{}, pipeline.NewBus(testBus), restarted{}, &engines{}, nil, zaptest.NewLogger(t))
+	failed := &smpp.Deliver{ESMClass: 0x04, TLVs: smpp.TLVSet{},
+		Payload: []byte("id:id1 sub:001 dlvrd:000 submit date:2612101200 done date:2612101200 stat:UNDELIV err:000 text:")}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if err := g.Deliver(ctx, failed); err == nil {
+		t.Fatal("acknowledged")
+	}
+	evs := workers(g)
+	if err := g.Deliver(context.Background(), failed); err != nil {
+		t.Fatal(err)
+	}
+	if got := evs(); len(got) != 1 || got[0].DLRStatus != "UNDELIV" {
+		t.Fatalf("events %+v", got)
+	}
+}
+
+// A card that was at another engine meanwhile: the receipts that came there
+// count too.
+func TestPartReceiptsOfACardThatCameBack(t *testing.T) {
+	log := &restarted{}
+	g := NewInProcessGateway(smpp.Config{}, smpp.PoolConfig{}, pipeline.NewBus(testBus), log, &engines{}, nil, zaptest.NewLogger(t))
+	evs := workers(g)
+	deliver := func(part int) {
+		if err := g.Deliver(context.Background(), &smpp.Deliver{ESMClass: 0x04, TLVs: smpp.TLVSet{},
+			Payload: []byte(fmt.Sprintf("id:id%d sub:001 dlvrd:001 submit date:2612101200 done date:2612101200 stat:DELIVRD err:000 text:", part))}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deliver(1)
+	g.ForgetCards(func(card string) bool { return card == "card" })
+	log.receipts = []execstate.PartReceipt{{Part: 1, Status: "DELIVRD"}, {Part: 2, Status: "DELIVRD"}}
+	deliver(3)
+	if got := evs(); len(got) != 1 || got[0].DLRStatus != "DELIVRD" {
+		t.Fatalf("events %+v", got)
+	}
+}
+
+// stuck is a pool that keeps every submit waiting.
+type stuck struct{ SMPPClient }
+
+func (stuck) Submit(*smpp.SubmitRequest) (*smpp.SubmitResponse, error) { select {} }
+func (stuck) Close() error                                             { return nil }
+
+// Once the links are closed nothing waits for them.
+func TestSendsEndWithTheGateway(t *testing.T) {
+	g := NewInProcessGateway(smpp.Config{}, smpp.PoolConfig{}, pipeline.NewBus(testBus), fakeCoordination{1}, &engines{}, nil, zaptest.NewLogger(t))
+	g.smppPool = stuck{}
+	evs := workers(g)
+	sent := make(chan error, 2)
+	send := func(id string) {
+		sent <- g.HandleSendSMS(context.Background(), pipeline.SendSMSMessage{MsgID: id, CardID: "card", CampaignID: "camp", Parts: []pipeline.SMSPart{{Sequence: 1, Total: 1}}})
+	}
+	go send("waiting")
+	time.Sleep(20 * time.Millisecond)
+	if err := g.Close(); err != nil {
+		t.Fatal(err)
+	}
+	go send("queued")
+	for range 2 {
+		select {
+		case <-sent:
+		case <-time.After(5 * time.Second):
+			t.Fatal("a send still waits")
+		}
+	}
+	got := map[string]string{}
+	for _, ev := range evs() {
+		got[ev.MsgID] = ev.DLRStatus
+	}
+	if got["queued"] != pipeline.DLRFailedSubmit || got["waiting"] != pipeline.DLRUnansweredSubmit {
+		t.Fatalf("events %v", got)
+	}
+}
+
+type numbers map[string]string
+
+func (n numbers) LookupCardByMSISDN(_ context.Context, msisdn string) (string, error) {
+	return n[msisdn], nil
+}
+
+// A receipt or answer for another engine's card goes to that engine. The SMSC
+// gets its acknowledgement only when that one took it.
+func TestPassOnToTheOwner(t *testing.T) {
+	receipt := func(id, from string) *smpp.Deliver {
+		return &smpp.Deliver{ESMClass: 0x04, SourceAddr: from, TLVs: smpp.TLVSet{},
+			Payload: []byte("id:" + id + " sub:001 dlvrd:001 submit date:2612101200 done date:2612101200 stat:DELIVRD err:000 text:")}
+	}
+	answer := func(from string) *smpp.Deliver { return &smpp.Deliver{SourceAddr: from, Payload: []byte{1}} }
+	for _, c := range []struct {
+		name    string
+		d       *smpp.Deliver
+		refuses int
+		passed  string // to the other engine
+		here    string // handled by this one
+		fails   bool
+	}{
+		{"own receipt", receipt("id1", "100"), 0, "", "card", false},
+		{"other receipt", receipt("other", "200"), 0, "other", "", false},
+		{"other receipt, only the log knows the card", receipt("id2", "nobody"), 0, "logged", "", false},
+		{"other receipt, its number is unknown", receipt("fresh", "nobody"), 0, "offered", "", false},
+		{"own answer", answer("100"), 0, "", "card", false},
+		{"other answer", answer("200"), 0, "other", "", false},
+		{"the card changes its engine", answer("200"), 3, "other", "", false},
+		{"nobody takes it", answer("200"), 1 << 20, "", "", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			others := &engines{mine: map[string]bool{"card": true}, refuses: c.refuses, sent: "fresh"}
+			g := NewInProcessGateway(smpp.Config{}, smpp.PoolConfig{}, pipeline.NewBus(testBus), logged{}, others,
+				numbers{"100": "card", "200": "other"}, zaptest.NewLogger(t))
+			g.smppPool = &fakeSMSC{}
+			got := workers(g)
+			if err := g.HandleSendSMS(context.Background(), pipeline.SendSMSMessage{MsgID: "mt", CardID: "card", CampaignID: "camp",
+				Parts: []pipeline.SMSPart{{Sequence: 1, Total: 1}}}); err != nil {
+				t.Fatal(err)
+			}
+			if err := g.deliverHandler(c.d); (err != nil) != c.fails {
+				t.Fatalf("error %v", err)
+			}
+			here := ""
+			for _, ev := range got() {
+				here += ev.CardID
+			}
+			if passed := strings.Join(others.passed, " "); passed != c.passed || here != c.here {
+				t.Fatalf("passed on %q, here %q; want %q and %q", passed, here, c.passed, c.here)
+			}
+		})
+	}
+}
+
+// logged is a message log that knows message id2, of a card "logged".
+type logged struct{ fakeCoordination }
+
+func (logged) FindMT(_ context.Context, id string) (*execstate.SMPPMapping, error) {
+	if id == "id2" {
+		return &execstate.SMPPMapping{MsgID: "mt2", CardID: "logged", CampaignID: "camp", Part: 1, Parts: 1}, nil
+	}
+	return nil, nil
 }

@@ -11,6 +11,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
+	"ota-platform/internal/cluster"
 	"ota-platform/internal/db"
 	"ota-platform/internal/execstate"
 	"ota-platform/internal/store"
@@ -35,6 +36,7 @@ type CampaignService struct {
 	coord  CoordinationStore
 	query  QueryStore
 	wsHub  *WSHub
+	peers  *cluster.Peers // the other engines; nil in tests
 	logger *zap.Logger
 }
 
@@ -93,6 +95,16 @@ func (cs *CampaignService) cacheCommands(ctx context.Context, id uuid.UUID, cmds
 func (cs *CampaignService) announce(id uuid.UUID, status string) {
 	if cs.coord != nil {
 		cs.coord.Poke()
+	}
+	if cs.peers != nil {
+		// Without it they see the change within half a second.
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), askTimeout)
+			defer cancel()
+			if err := cs.peers.All(ctx, "poke", nil, nil); err != nil {
+				cs.logger.Debug("tell the other engines", zap.Error(err))
+			}
+		}()
 	}
 	if cs.wsHub != nil {
 		cs.wsHub.Broadcast(&WSEvent{Type: "campaign_status", CampaignID: id.String(), Data: map[string]any{"status": status}})
@@ -275,7 +287,9 @@ func (cs *CampaignService) RunScheduler(ctx context.Context) {
 	ticker := time.NewTicker(schedulerInterval)
 	defer ticker.Stop()
 	for {
-		cs.startDue(ctx)
+		if cs.peers == nil || cs.peers.First() {
+			cs.startDue(ctx)
+		}
 		select {
 		case <-ctx.Done():
 			return

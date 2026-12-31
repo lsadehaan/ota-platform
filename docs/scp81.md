@@ -40,6 +40,11 @@ engine executor --SMPP (go-smsc)--> trigger SMS (SCP80, TAR B20100) --> card
   `SCP81/1 <ticket> <cipher> <version> <peer> <mfl>\r\n`. The ticket is one-time
   (2 minutes, at most 4096 outstanding) and ties the connection to the identity that
   was resolved; the admin server never trusts an identity from the plaintext side.
+- With several engines each has a terminator of its own, and a card can connect to any of
+  them. The engine it reaches passes the plain connection on to the engine that has the
+  card, over a signed call ([tuning](tuning.md#several-engines)). An engine keeps a card as
+  long as it has a trigger or session under way; if the engine dies, the session is lost,
+  the card times out and gets a new trigger.
 - Both sockets live in `SCP81_SOCKET_DIR` (0700), mode 0600; the engine checks the
   peer uid with `SO_PEERCRED` (`SCP81_SIDECAR_UID`). A terminator under its own uid
   needs `SCP81_SOCKET_GID`, a group only the engine and the terminator share: the

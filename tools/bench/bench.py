@@ -64,7 +64,7 @@ def start_postgres(data, settings):
            "-e", "POSTGRES_USER=ota", "-e", "POSTGRES_PASSWORD=ota", "-e", "POSTGRES_DB=ota",
            "-v", f"{data}:/var/lib/postgresql/data", PG_IMAGE, "postgres",
            "-c", "shared_preload_libraries=timescaledb,pg_stat_statements", "-c", "listen_addresses=127.0.0.1",
-           "-c", "pg_stat_statements.track=all", "-c", "max_wal_size=4GB", "-c", "wal_compression=on"]
+           "-c", "pg_stat_statements.track=all", "-c", "max_wal_size=4GB", "-c", "max_connections=300", "-c", "wal_compression=on"]
     for s in settings:
         cmd += ["-c", s]
     sh(*cmd)
@@ -143,13 +143,15 @@ def check_cards(campaign, tag, n):
     return out, not any(v for k, v in out.items() if k != "ran_all")
 
 
-def start_engine(bindir, i, env):
+def start_engine(bindir, i, env, several=False):
     name = f"bench-engine-{i}"
     remove(name)
     cmd = ["docker", "run", "-d", "--name", name, "--network", "host", "-v", f"{bindir}:/b:ro"]
     base = {"DATABASE_URL": DSN, "OTA_API_ADDR": f"127.0.0.1:{8080 + i}", "OTA_KEYSTORE_MASTER_KEY": MASTER, "API_KEY": KEY,
-            "SMPP_HOST": "127.0.0.1", "SMPP_PORT": "2775", "SMPP_SYSTEM_ID": "ota", "SMPP_PASSWORD": "ota",
-            "SMPP_SOURCE_ADDR": "357", "GOMEMLIMIT": "4GiB"}
+            "SMPP_HOST": "127.0.0.1", "SMPP_PORT": "2775", "SMPP_SYSTEM_ID": f"ota-{i}", "SMPP_PASSWORD": "ota",
+            "SMPP_SOURCE_ADDR": "357", "GOMEMLIMIT": "4GiB", "OTA_INSTANCE": f"engine-{i}"}
+    if several:
+        base |= {"OTA_CLUSTER_URL": f"http://127.0.0.1:{9080 + i}", "OTA_CLUSTER_ADDR": f"127.0.0.1:{9080 + i}", "OTA_CLUSTER_KEY": MASTER}
     base.update(e.split("=", 1) for e in env)
     for k, v in base.items():
         cmd += ["-e", f"{k}={v}"]
@@ -160,7 +162,18 @@ def start_engine(bindir, i, env):
             return
         except OSError:
             time.sleep(0.5)
-    sys.exit(f"engine {i} did not start:\n" + sh("docker", "logs", "--tail", "40", name))
+    sys.exit(f"engine {i} did not start:\n" + subprocess.run(["docker", "logs", "--tail", "40", name], capture_output=True, text=True).stderr)
+
+
+def shared(engines):
+    """waits until these engines have all card groups, in equal parts"""
+    want = sorted(f"engine-{i}" for i in engines)
+    for _ in range(240):
+        rows = pjson("SELECT json_agg(json_build_array(name, cardinality(groups)) ORDER BY name) FROM engines WHERE expires_at > now()") or []
+        if [r[0] for r in rows] == want and sum(r[1] for r in rows) == 256 and max(r[1] for r in rows) - min(r[1] for r in rows) < len(want):
+            return
+        time.sleep(0.25)
+    sys.exit(f"the engines do not share the cards: {rows}")
 
 
 def call(i, method, path, body=None, ctype="application/json", timeout=600):
@@ -361,7 +374,9 @@ def do_run(a):
     start_smsc(a.bin, a.delay_ms, a.smsc)
     psql(f"UPDATE applications SET {POR[a.por]}")
     for i in range(a.engines):
-        start_engine(a.bin, i, a.env)
+        start_engine(a.bin, i, a.env, a.engines > 1)
+    if a.engines > 1:
+        shared(range(a.engines))
     profile = psql("SELECT id FROM profiles WHERE name = 'bench'")
     result = {"label": a.label, "snapshot": a.snapshot, "engines": a.engines, "delay_ms": a.delay_ms, "por": a.por,
               "commands": a.commands, "smsc": a.smsc, "pg": a.pg, "env": a.env,

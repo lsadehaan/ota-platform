@@ -16,6 +16,18 @@ import (
 	"ota-platform/internal/config"
 )
 
+// connConfig is the configuration of every connection of the engine. Postgres
+// ends a transaction whose engine does nothing for 30 s: a frozen engine would
+// keep its row locks, and the other engines would wait for them.
+func connConfig(databaseURL string) (*pgx.ConnConfig, error) {
+	cfg, err := pgx.ParseConfig(databaseURL)
+	if err != nil {
+		return nil, fmt.Errorf("DATABASE_URL: %w", err)
+	}
+	cfg.RuntimeParams["idle_in_transaction_session_timeout"] = "30s"
+	return cfg, nil
+}
+
 // Connect opens a GORM connection to a PostgreSQL database using the provided
 // connection string (DSN). It configures connection pooling defaults and returns
 // the ready-to-use *gorm.DB handle.
@@ -39,7 +51,11 @@ func Connect(databaseURL string) (*gorm.DB, error) {
 		},
 	)
 
-	db, err := gorm.Open(postgres.Open(databaseURL), &gorm.Config{
+	cfg, err := connConfig(databaseURL)
+	if err != nil {
+		return nil, err
+	}
+	db, err := gorm.Open(postgres.New(postgres.Config{Conn: stdlib.OpenDB(*cfg)}), &gorm.Config{
 		Logger:                                   gormLogger,
 		DisableForeignKeyConstraintWhenMigrating: true,
 	})
@@ -70,9 +86,9 @@ func Connect(databaseURL string) (*gorm.DB, error) {
 // it is reported (synchronous_commit=on). It fails on a server that does not
 // write to disk at all (fsync=off).
 func ConnectDurable(databaseURL string, conns int) (*gorm.DB, error) {
-	cfg, err := pgx.ParseConfig(databaseURL)
+	cfg, err := connConfig(databaseURL)
 	if err != nil {
-		return nil, fmt.Errorf("DATABASE_URL: %w", err)
+		return nil, err
 	}
 	cfg.RuntimeParams["synchronous_commit"] = "on"
 	sqlDB := stdlib.OpenDB(*cfg)

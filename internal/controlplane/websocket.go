@@ -11,6 +11,8 @@ import (
 
 	"github.com/gorilla/websocket"
 	"go.uber.org/zap"
+
+	"ota-platform/internal/cluster"
 )
 
 const (
@@ -38,6 +40,12 @@ type WSHub struct {
 	unregister chan *WSClient
 	mu         sync.RWMutex
 	logger     *zap.Logger
+
+	// The other engines (see share).
+	peers     *cluster.Peers
+	out       chan *WSEvent
+	listeners map[string]time.Time // URLs of engines with consoles, until when
+	joined    chan struct{}
 }
 
 // WSClient represents a single WebSocket connection.
@@ -108,6 +116,7 @@ func NewWSHub(logger *zap.Logger) *WSHub {
 		broadcast:  make(chan *WSEvent, 256),
 		register:   make(chan *WSClient),
 		unregister: make(chan *WSClient),
+		joined:     make(chan struct{}, 1),
 		logger:     logger,
 	}
 }
@@ -120,6 +129,10 @@ func (h *WSHub) Run(ctx context.Context) {
 			h.mu.Lock()
 			h.clients[client] = true
 			h.mu.Unlock()
+			select {
+			case h.joined <- struct{}{}:
+			default:
+			}
 			h.logger.Debug("websocket client connected",
 				zap.Int("total_clients", len(h.clients)),
 			)
@@ -160,8 +173,22 @@ func (h *WSHub) Run(ctx context.Context) {
 	}
 }
 
-// Broadcast sends an event to all connected clients.
+// Broadcast sends an event to all connected clients, also of other engines.
 func (h *WSHub) Broadcast(event *WSEvent) {
+	h.passOn(event)
+	h.toAll(event)
+}
+
+// show sends an event of another engine to this one's clients.
+func (h *WSHub) show(event *WSEvent) {
+	if event.CardID != "" {
+		h.toCampaign(event.CampaignID, event)
+	} else {
+		h.toAll(event)
+	}
+}
+
+func (h *WSHub) toAll(event *WSEvent) {
 	select {
 	case h.broadcast <- event:
 	default:
@@ -171,8 +198,14 @@ func (h *WSHub) Broadcast(event *WSEvent) {
 	}
 }
 
-// BroadcastToCampaign sends an event only to clients watching a specific campaign.
+// BroadcastToCampaign sends an event about a card to the clients watching its
+// campaign, also of other engines.
 func (h *WSHub) BroadcastToCampaign(campaignID string, event *WSEvent) {
+	h.passOn(event)
+	h.toCampaign(campaignID, event)
+}
+
+func (h *WSHub) toCampaign(campaignID string, event *WSEvent) {
 	data, err := json.Marshal(event)
 	if err != nil {
 		h.logger.Error("failed to marshal websocket event", zap.Error(err))

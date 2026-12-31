@@ -26,6 +26,7 @@ import (
 	"go.uber.org/zap/zaptest"
 	"gorm.io/gorm"
 
+	"ota-platform/internal/cluster"
 	"ota-platform/internal/keystore"
 	"ota-platform/internal/pipeline"
 	"ota-platform/internal/testdb"
@@ -105,6 +106,12 @@ func newEnv(t *testing.T, plan *Plan) *env {
 // campaign with plan, and the manager serving its sockets.
 func newEnvEID(t *testing.T, plan *Plan, eid string) *env {
 	t.Helper()
+	return newEnvPeers(t, plan, eid, nil)
+}
+
+// newEnvPeers is newEnvEID for an engine beside others.
+func newEnvPeers(t *testing.T, plan *Plan, eid string, peers func(cardID string) *cluster.Peers) *env {
+	t.Helper()
 	db := testdb.DB(t)
 	dir, err := os.MkdirTemp("", "scp81")
 	if err != nil {
@@ -129,6 +136,15 @@ func newEnvEID(t *testing.T, plan *Plan, eid string) *env {
 	ctx := context.Background()
 	must(t, st.PutCardSettings(ctx, cardID, CardSettings{SDAID: labISD, EID: eid, IdentityFormat: "sgp02", KVN: 0x40, PSKKID: 1}))
 	must(t, st.PutKeyset(ctx, cardID, 0x40, "active", labKeyset(labPSK40, labDEK40)))
+	if peers != nil {
+		m.SetPeers(peers(cardID))
+	}
+	serve(t, m, dir)
+	return &env{t: t, db: db, m: m, ev: ev, dir: dir, cardID: cardID, campID: campID, eid: eid}
+}
+
+// serve runs the manager until the test ends.
+func serve(t *testing.T, m *Manager, dir string) {
 	runCtx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { _ = m.Run(runCtx); close(done) }()
@@ -139,7 +155,6 @@ func newEnvEID(t *testing.T, plan *Plan, eid string) *env {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	return &env{t: t, db: db, m: m, ev: ev, dir: dir, cardID: cardID, campID: campID, eid: eid}
 }
 
 func must(t *testing.T, err error) {

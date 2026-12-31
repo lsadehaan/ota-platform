@@ -491,9 +491,11 @@ A file with any bad row stores nothing and answers 422 with `{error, error_count
 
 `GET /dashboard/kpis`, `GET /dashboard/activity`, `GET /dashboard/sms-throughput`, `GET /scripts`
 etc., `GET /caps` etc. (CAP upload and inspection), `GET /debug/...` (admin): enveloped as above.
+`GET /debug/queues` adds up all engines and lists them: `engines: [{id, name, started_at, can_send, card_groups}]`.
 
 - `GET /monitoring/health` (read) always answers 200: `{data: {status: "healthy"|"degraded",
-  timestamp, components: [{name, status, details?, latency_ms}]}}`.
+  timestamp, components: [{name, status, details?, latency_ms}]}}`. Each engine of the database
+  is a component; one without a link to the SMSC is `down` and has no cards.
 - `GET /monitoring/errors?campaign_id=` (read), last 24 h: `{data: {status_errors, dlr_errors,
   por_errors: [{key, count}], campaign_errors: [{campaign_id, campaign_name, failed_count}]}}`.
 - Engine settings, see [Settings](#settings).
@@ -509,9 +511,9 @@ etc., `GET /caps` etc. (CAP upload and inspection), `GET /debug/...` (admin): en
 
 | Method and path | Permission | Body / result |
 |---|---|---|
-| `GET /smsc/link` | read | `{host, port, system_id, source_addr, connections, window_size, tls, state (bound \| partly_bound \| not_bound), active_connections, window_in_use, window_capacity, queue_depth, limited_by, sending, reason, changed_by, changed_at}`; no password. `limited_by` is what makes SMS wait at the engine now: `window` (the SMPP window is full), `rate` (a campaign throttle or the link's rate cap) or empty ([tuning](tuning.md)) |
+| `GET /smsc/link` | read | `{host, port, system_id, source_addr, connections, window_size, tls, state (bound \| partly_bound \| not_bound), active_connections, window_in_use, window_capacity, queue_depth, limited_by, sending, reason, changed_by, changed_at}`; no password. `limited_by` is what makes SMS wait at the engine now: `window` (the SMPP window is full), `rate` (a campaign throttle or the link's rate cap) or empty ([tuning](tuning.md)). With several engines the numbers of connections, window and queue are the sums of all; one that does not answer counts as not connected |
 | `PUT /smsc/link` | operate | `{sending: bool, reason?}` (reason at most 200 characters). Off holds the new SMS of every campaign: the planner hands out no card and activations wait; no card fails for it. The SMPP bind stays up for receipts and PoRs of SMS already sent. The switch is stored and survives a restart |
-| `PUT /smsc/rate-cap` | admin | `{rate_cap_sms_per_sec: 1–100000 \| null}`: the most SMS per second all campaigns together send on the link (`rate_cap_sms_per_sec` in the GET). A campaign's own throttle still applies under it; cards over the rate wait. Each engine applies it to its own sending, within 2 seconds |
+| `PUT /smsc/rate-cap` | admin | `{rate_cap_sms_per_sec: 1–100000 \| null}`: the most SMS per second all campaigns together send on the link (`rate_cap_sms_per_sec` in the GET). A campaign's own throttle still applies under it; cards over the rate wait. Several engines keep to it together. A change reaches all of them within 2 seconds |
 
 ### Settings
 

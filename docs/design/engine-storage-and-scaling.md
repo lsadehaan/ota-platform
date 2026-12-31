@@ -98,8 +98,8 @@ Why 256:
 It is fixed for the life of a database. The group is stored on the rows, so that groups can later live in different
 databases.
 
-`card_groups` in this schema already means groups that users make. The new tables are called `engine_groups` (group,
-engine) and `engines` (engine, name, expiry).
+`card_groups` in this schema already means groups that users make. The table `engines` has a row per running
+engine: name, where the others reach it, when its claim ends, whether it can send, and its groups.
 
 ## One writer for a card
 
@@ -109,15 +109,16 @@ An engine registers in `engines` with a **new id at every start** and extends it
 of the database. The groups name their engine. An engine whose claim has expired can be removed by another one: its row
 is deleted, and its groups are free.
 
-With one engine (step d) it takes all groups when it starts. If another engine has a live claim it waits and says so in
-its log. After a normal stop the claim is given back; after a `kill -9` the next start waits up to 15 s.
+An engine without `OTA_CLUSTER_URL` works alone. If another engine has a live claim it waits and says so in its log.
+After a normal stop the claim is given back; after a `kill -9` the next start waits up to 15 s.
 
 ### Fencing
 
 The id of a start is the epoch: it is never used again, and it is worth something as long as its row exists. Every
 batch of card states is **one statement** that
 
-1. locks the engine's own row in `engines` (`FOR KEY SHARE`); if it is gone, nothing is stored,
+1. locks the engine's own row in `engines` (`FOR KEY SHARE`), which must have all groups of the batch; if it is gone or a
+   group is no longer in it, nothing is stored and the engine stops,
 2. locks the rows of its campaigns and groups in `campaign_totals`, and passes only those that are not `closed`,
 3. adds the states that pass both, and leaves out rows that are already there,
 4. adds the differences to the totals,
@@ -130,9 +131,7 @@ The same rule decides where the abort is stored: Postgres only reads the **locke
 of `campaign_totals` and not a look at `campaigns.status`.
 
 The first plan had an epoch on each group and locked the groups of the batch. A batch has cards of nearly all 256
-groups, so that was up to 256 row locks per batch for the same protection. Handing over single groups between living
-engines (step e) does not need it: the engine that gives a group away has stopped its work and stored everything before
-it does.
+groups, so that was up to 256 row locks per batch for the same protection.
 
 Taking over has a fixed order: remove the old engine and commit; then load, in a new statement; then start working. A
 load from before the commit could miss a send that was just being stored, and the card would get a second counter.
@@ -194,20 +193,66 @@ The engine refuses to start on a server with `fsync=off`. The cost is in the res
 
 ## Several engines (step e)
 
+### Sharing the groups
+
+Every engine that can send takes an equal part of the 256 groups. Each looks at `engines` every 0.5 s and takes one
+step towards its part, from what the table says at that moment. A step that failed is simply done again. There is no
+leader and no message that must arrive.
+
+An engine that has too many gives groups up:
+
+1. It closes them: a worker enters a group for each event and leaves it when it is done, so closing waits for those that
+   are inside, and later events are refused.
+2. It waits until everything stored so far is committed.
+3. It locks its row `FOR UPDATE`, takes the groups out of it and commits.
+4. It forgets the cards, their counters and their keys.
+
+An engine that has too few takes free groups, one engine at a time under an advisory lock, commits, loads their cards in
+a new statement and starts to work.
+
+**The fence holds between two living engines.** Ownership and fence are the same row. Storing locks it `FOR KEY SHARE`
+and checks that the groups are in it; giving up locks it `FOR UPDATE`, which waits for every statement that is storing,
+and those that come later see the row without the group and store nothing. Another engine can only take the group after
+that commit, and reads its cards after its own. So everything the former owner has stored is in what the new one reads,
+and the former owner stores nothing more. Steps 1 and 2 are there so that no work is lost, not for safety: an engine
+that skipped them, because of a bug or because it was frozen in between, would run into the fence and stop.
+A plain `UPDATE` of the groups would not be enough: it changes no key, so it does not wait for `FOR KEY SHARE`.
+
+An engine whose link to the SMSC has been down for 30 s says that it cannot send, and its part becomes zero. If no
+engine can send, they all keep their parts.
+
+### What an engine asks the others
+
+The engines call each other over HTTP on an address of their own (`OTA_CLUSTER_URL`, `OTA_CLUSTER_ADDR`). Every call is
+signed with `OTA_CLUSTER_KEY` over its path, time and body; the clocks may differ by 30 s. The signature does not hide
+the content, which includes answers of cards and, with SCP81, decrypted sessions: use a private network or `https`
+behind a proxy.
+
 | Part | How |
 |---|---|
-| Groups | each engine takes free groups up to its share; an engine with more than its share gives groups back after it has written everything for them |
-| Receipts and answers at the wrong engine | passed to the owner over HTTP, signed with a key from `OTA_CLUSTER_KEY`; answered to the SMSC after the owner has them |
-| Campaign throttle, rate cap | slots are reserved in the database in blocks of up to a quarter of a second, so the sum is exact and one engine can use what another leaves |
+| Receipts and answers at the wrong engine | passed to the owner. The SMSC gets its acknowledgement when a worker of the owner has the message in hand. If no engine takes it within 2 s, because the card is changing its engine or its engine died, the SMSC gets an error and sends it again |
+| Campaign throttle, rate cap | each engine paces its cards at its part of the rate, 64 of 256 groups are a quarter. The parts never add up to more than the rate. During a takeover they add up to less |
 | Pause | campaign status, read by each engine every 0.5 s, and a direct call to the others |
 | Abort | in the database: after its commit no engine can store a send of the campaign |
+| Throttle, rate cap, send window, link switch | read from the database by each engine every 2 s |
 | Planner | goes over the engine's own groups; no shards |
 | Overdue answers | each owner, from memory |
-| API | any engine; reads from the database, changes in the database |
-| Live updates | each engine passes its events to engines that have listeners |
-| SCP81 session | the engine that gets the connection passes the requests to the owner of the card. An engine does not give a group back while one of its cards has an open session. If the owner dies the session is lost, as in a restart today: the card times out and gets a new trigger |
+| API | any engine; reads from the database, changes in the database. What engines have only in memory (link, queues) is asked from all and added up |
+| Counter set by hand | every engine confirms that it forgot the old one, or the request fails |
+| Live updates | an engine with a console asks the others for their events every 2 s and gets them in batches every 0.1 s |
+| SCP81 session | the card can connect to any engine. TLS ends there, and the connection behind it goes through a tunnel to the engine that has the card. That one keeps the group until its triggers and sessions have ended. If the owner dies the session is lost, as in a restart: the card times out and gets a new trigger |
 | Key rotation | key changes run on the owner and lock its row in `engines` |
-| Completion check, scheduler, retention, globe projector, simulator | one engine at a time, with a lock in the database |
+| Scheduler, completion check | the engine that has run the longest does it for all. Both change a campaign's status only from the one they expect, so two at once do no harm |
+| Retention, globe projector, simulator | one engine at a time, with a lock in the database |
+
+Postgres ends every transaction whose engine does nothing for 30 s, so a frozen engine does not keep its row locks.
+
+An engine that is stopped ends its work in this order: planner, activations, the SMS that are stored as sent (up to 5 s),
+the link, receipts in hand, writers. Then it gives its groups away. An engine that starts while a dead one still has
+its claim waits until the claim ends.
+
+Two limits follow from this. While an SCP81 campaign has sessions in most groups, a new engine gets its part only as they
+end. And all engines need a link to the SMSC: each has its own bind, so the SMSC must allow one per engine.
 
 ## Decisions
 
@@ -217,8 +262,10 @@ The engine refuses to start on a server with `fsync=off`. The cost is in the res
 | D2 | `sent_at` partitions message events | all rows of a message in one chunk | event time: a message spread over chunks |
 | D3 | UUIDv7 for message ids; the migration gives old messages new ids | an id is enough to find the chunk | the time as a second parameter in the API |
 | D4 | the engine drops old chunks, not TimescaleDB's policy | never drops an unfinished campaign | policy |
-| D5 | the fence is the engine's row, its id is new at every start | one row lock per batch | an epoch per group: up to 256 locks per batch |
+| D5 | the fence is the engine's row with its groups, its id is new at every start | one row lock per batch | an epoch per group: up to 256 locks per batch |
 | D6 | no `campaign_shards` | the groups are the shards | shards per group: 256 rows for each small campaign |
+| D7 | an engine's part of a rate follows from its part of the groups | no traffic per SMS; the sum never exceeds the rate | slots reserved in the database: one engine can use what another leaves, for a write per block of slots |
+| D8 | equal parts for all engines | no settings; engines are the same in practice | weights per engine |
 
 Open, for the owner:
 

@@ -42,6 +42,7 @@ type ConnInfo struct {
 
 	ticket  string                 // the key service ticket of its handshake
 	failure atomic.Pointer[string] // set when the terminator reported a fatal TLS error
+	owner   string                 // the engine that has the card and gets the connection; "": this one
 }
 
 func (ci *ConnInfo) setTLSFailure(reason string) { ci.failure.CompareAndSwap(nil, &reason) }
@@ -100,10 +101,13 @@ type adminListener struct {
 	done    chan struct{}
 	once    sync.Once
 	nextID  atomic.Uint64
+	// passOn hands the connection to the engine that has its card. False: it
+	// is this one.
+	passOn func(*infoConn) bool
 }
 
-func newAdminListener(ln net.Listener, tickets *ticketTable, uid int, logger *zap.Logger) *adminListener {
-	l := &adminListener{ln: ln, tickets: tickets, uid: uid, logger: logger, ready: make(chan net.Conn), done: make(chan struct{})}
+func newAdminListener(ln net.Listener, tickets *ticketTable, uid int, passOn func(*infoConn) bool, logger *zap.Logger) *adminListener {
+	l := &adminListener{passOn: passOn, ln: ln, tickets: tickets, uid: uid, logger: logger, ready: make(chan net.Conn), done: make(chan struct{})}
 	go l.acceptLoop()
 	return l
 }
@@ -154,13 +158,20 @@ func (l *adminListener) prepare(c net.Conn) {
 		return
 	}
 	_ = c.SetReadDeadline(time.Time{})
-	ci.ID = l.nextID.Add(1)
 	ci.Ref, ci.Identity, ci.ticket = tk.ref, tk.identity, tid
-	l.tickets.bind(tid, ci)
+	if ic := (&infoConn{Conn: c, r: br, info: ci}); !l.passOn(ic) {
+		l.take(ic)
+	}
+}
+
+// take gives the connection to the HTTP server.
+func (l *adminListener) take(c *infoConn) {
+	c.info.ID = l.nextID.Add(1)
+	l.tickets.bind(c.info.ticket, c.info)
 	select {
-	case l.ready <- &infoConn{Conn: c, r: br, info: ci}:
+	case l.ready <- c:
 	case <-l.done:
-		l.tickets.unbind(ci)
+		l.tickets.unbind(c.info)
 		_ = c.Close()
 	}
 }

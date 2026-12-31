@@ -62,6 +62,15 @@ func NewPeers(cfg *Config, d Directory, logger *zap.Logger) *Peers {
 	return &Peers{Node: New(*cfg, logger), Directory: d}
 }
 
+// First says whether this engine does what one engine has to do for all: it is
+// the one that has run the longest. When that one dies or freezes, the next is
+// first once its claim has ended. Two can be first for a moment, so what they do
+// must bear being done twice.
+func (p *Peers) First() bool {
+	all := p.Engines()
+	return len(all) == 0 || all[0].ID == p.ID()
+}
+
 // Others returns the other engines.
 func (p *Peers) Others() []Engine {
 	var out []Engine
