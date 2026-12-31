@@ -236,8 +236,9 @@ func (o *Owner) load(ctx context.Context, c *ownedCampaign, rev int64) error {
 	c.mu.Lock()
 	first := c.cards == nil
 	c.mu.Unlock()
+	var stored []pipeline.CardEvent
 	if err == nil && first {
-		err = o.readStored(ctx, c, rows)
+		stored, err = o.readStored(ctx, c, rows)
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -254,6 +255,7 @@ func (o *Owner) load(ctx context.Context, c *ownedCampaign, rev int64) error {
 	added := 0
 	if c.cards == nil {
 		added = c.merge(rows)
+		o.stored.add(stored)
 	} else {
 		for i := range rows {
 			if have := c.look(rows[i].id); have == nil || have.state.TransitionSeq < rows[i].state.TransitionSeq { // else the memory is ahead

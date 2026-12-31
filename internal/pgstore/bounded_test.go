@@ -61,7 +61,8 @@ func TestQueriesAreBounded(t *testing.T) {
 		{"stored answers", 1, func() error {
 			r := loadedCard{id: cardID}
 			r.state.Counter, r.state.LastMsgID = 1, m.MessageID
-			return c.readStored(ctx, &ownedCampaign{id: campID, key: camp}, []loadedCard{r})
+			_, err := c.readStored(ctx, &ownedCampaign{id: campID, key: camp}, []loadedCard{r})
+			return err
 		}},
 		{"card state", 2, func() error { _, err := q.GetCardState(ctx, cardID); return err }},
 		{"state of a card in a campaign", 2, func() error { _, err := c.GetCardState(ctx, camp, card); return err }},

@@ -2,6 +2,7 @@ package pgstore
 
 import (
 	"context"
+	"encoding/hex"
 	"fmt"
 	"testing"
 	"time"
@@ -162,15 +163,33 @@ func TestStoredAnswersOfACard(t *testing.T) {
 		o := NewOwner(database, "test", zap.NewNop())
 		r := loadedCard{id: uuid.MustParse(card)}
 		r.state.Status, r.state.Counter, r.state.LastMsgID = status, 1, mt.MessageID
-		if err := o.readStored(ctx, &ownedCampaign{key: camp}, []loadedCard{r}); err != nil {
+		got, err := o.readStored(ctx, &ownedCampaign{key: camp}, []loadedCard{r})
+		if err != nil {
 			t.Fatal(err)
 		}
-		got := o.TakeStored(card)
 		if len(got) != want || want == 1 && (got[0].Type != "card.stored_answer" || got[0].KVN != 4 || got[0].PoR == nil || !got[0].PoR.OK) {
 			t.Errorf("%s: %+v, want %d", status, got, want)
 		}
-		if len(o.CardsWithStored()) != 0 {
-			t.Error("taken twice")
-		}
+	}
+
+	// No answer yet, but the second receipt brought the PoR.
+	second := made(card)
+	second.CampaignID = camp
+	at := time.Now().UTC()
+	plain := pipeline.MessageEvent{MessageID: second.MessageID, CardID: card, CampaignID: camp, Event: pipeline.EventReceipt, At: at, DLRStatus: "DELIVRD"}
+	withPoR := plain
+	withPoR.At = at.Add(time.Second)
+	withPoR.DeliverReport, _ = hex.DecodeString("4006f610" + "027100000b0ab0001200000000010000")
+	if err := insertMessageEvents(ctx, f.db, []pipeline.MessageEvent{second, plain, withPoR}, zap.NewNop()); err != nil {
+		t.Fatal(err)
+	}
+	r := loadedCard{id: uuid.MustParse(card)}
+	r.state.Status, r.state.Counter, r.state.LastMsgID = "awaiting_dlr", 1, second.MessageID
+	got, err := NewOwner(database, "test", zap.NewNop()).readStored(ctx, &ownedCampaign{key: camp}, []loadedCard{r})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].HasPoR || !got[1].HasPoR {
+		t.Errorf("receipts %+v", got)
 	}
 }
