@@ -172,6 +172,10 @@ func (a *API) exportCampaignResults(c *gin.Context) {
 		a.fail(c, err)
 		return
 	}
+	if err := cardResultsKept(ctx, a.db, id); err != nil {
+		a.fail(c, err)
+		return
+	}
 	var steps int64
 	a.db.WithContext(ctx).Model(&db.CampaignCommand{}).Where("campaign_id = ?", id).Count(&steps)
 

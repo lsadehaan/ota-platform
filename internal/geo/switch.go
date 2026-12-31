@@ -39,13 +39,16 @@ func Stored(ctx context.Context, db *sql.DB) (bool, error) {
 // queueAll queues every card of every started campaign. The campaigns' targets
 // name them without reading card_states. Only a campaign with fewer targets
 // than its totals count has lost some, with cards that were deleted since: its
-// states name them all.
+// states name them all. A campaign whose card results have been deleted has
+// nothing left to show.
 const queueAll = `
 	WITH started AS (
 		SELECT c.id, COALESCE(c.started_at, c.created_at) - INTERVAL '1 hour' AS since,
 			(SELECT count(*) FROM campaign_targets t WHERE t.campaign_id = c.id) AS targets,
 			(SELECT total FROM campaign_stats s WHERE s.campaign_id = c.id) AS total
 		FROM campaigns c WHERE c.status NOT IN ('draft', 'scheduled')
+			AND COALESCE(c.started_at, c.created_at) - INTERVAL '1 hour' >=
+				COALESCE((SELECT card_states_deleted_before FROM engine_settings), '-infinity')
 	)
 	INSERT INTO campaign_geo_queue (campaign_id, card_id)
 	SELECT t.campaign_id, t.card_id FROM started c JOIN campaign_targets t ON t.campaign_id = c.id

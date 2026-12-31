@@ -82,7 +82,7 @@ function Actions({ campaign }: { campaign: Campaign }) {
             <Play className="mr-2 h-4 w-4" /> Resume
           </Button>
         )}
-        {failed > 0 && s !== "running" && s !== "draft" && s !== "aborted" && (
+        {failed > 0 && !campaign.card_results_deleted && s !== "running" && s !== "draft" && s !== "aborted" && (
           <Button variant="outline" onClick={() => act.mutate(() => campaignsAPI.retryFailed(id))} disabled={act.isPending}>
             <RotateCcw className="mr-2 h-4 w-4" /> Retry failed cards
           </Button>
@@ -125,11 +125,13 @@ function PorCell({ row }: { row: CampaignCard }) {
 
 function CardDetail({
   campaignId,
+  messagesDeletedBefore,
   row,
   simLink,
   onClose,
 }: {
   campaignId: string
+  messagesDeletedBefore: string | null
   row: CampaignCard | null
   simLink?: string
   onClose: () => void
@@ -165,6 +167,12 @@ function CardDetail({
                 <PorDetails por={row.por} />
               </section>
             )}
+            {messagesDeletedBefore && (
+              <Notice>
+                SMS from before {formatDateTime(messagesDeletedBefore)} have been deleted from the message log. A missing SMS below does not
+                mean that none was sent. The status above is the card&apos;s last one.
+              </Notice>
+            )}
             <MessagePairs campaignId={campaignId} cardId={row.card_id} />
           </>
         )}
@@ -191,6 +199,7 @@ function CampaignView({ id }: { id: string }) {
   const cards = useQuery({
     queryKey: ["campaign", id, "cards", { statusFilter, page }],
     queryFn: () => campaignsAPI.cards(id, { status: statusFilter, page, page_size: 100 }),
+    enabled: campaign.data?.card_results_deleted === false,
     refetchInterval: running ? 2000 : 10000,
   })
 
@@ -288,122 +297,137 @@ function CampaignView({ id }: { id: string }) {
               ["Created", `${formatDateTime(c.created_at)}${c.created_by ? ` by ${c.created_by}` : ""}`],
               ["Started", formatDateTime(c.started_at)],
               ["Finished", formatDateTime(c.completed_at)],
+              ...(c.card_results_until ? [["Card results kept until", formatDateTime(c.card_results_until)] as [string, string]] : []),
             ]}
           />
         </CardContent>
       </Card>
 
-      <Card>
-        <CardHeader className="flex flex-row items-center justify-between space-y-0">
-          <CardTitle>Cards</CardTitle>
-          <div className="flex items-center gap-2">
-          <ExportResults campaign={c} />
-          <NativeSelect
-            aria-label="Filter cards by status"
-            className="h-9 w-64"
-            value={statusFilter}
-            onChange={(e) => {
-              setStatusFilter(e.target.value)
-              setPage(1)
-            }}
-          >
-            <option value="">All cards</option>
-            {Object.entries(CARD_STATUS_LABEL).map(([k, v]) => (
-              <option key={k} value={k}>
-                {v}
-              </option>
-            ))}
-          </NativeSelect>
-          </div>
-        </CardHeader>
-        <CardContent className="space-y-3">
-          <p className="text-xs text-muted-foreground">Select a card to see the messages sent and received.</p>
-          <ErrorBox error={cards.error} />
-          <div className="overflow-x-auto rounded-md border">
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Card</TableHead>
-                  <TableHead>Status</TableHead>
-                  <TableHead>Attempts</TableHead>
-                  <TableHead>PoR</TableHead>
-                  <TableHead>Response data</TableHead>
-                  <TableHead>Last error</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {cards.isLoading ? (
+      {c.card_results_deleted ? (
+        <Card>
+          <CardHeader>
+            <CardTitle>Cards</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <Notice>
+              The result of each card was deleted after the retention period, so failed cards cannot be retried. The totals above are kept. An
+              admin sets the period on the settings page.
+            </Notice>
+          </CardContent>
+        </Card>
+      ) : (
+        <Card>
+          <CardHeader className="flex flex-row items-center justify-between space-y-0">
+            <CardTitle>Cards</CardTitle>
+            <div className="flex items-center gap-2">
+            <ExportResults campaign={c} />
+            <NativeSelect
+              aria-label="Filter cards by status"
+              className="h-9 w-64"
+              value={statusFilter}
+              onChange={(e) => {
+                setStatusFilter(e.target.value)
+                setPage(1)
+              }}
+            >
+              <option value="">All cards</option>
+              {Object.entries(CARD_STATUS_LABEL).map(([k, v]) => (
+                <option key={k} value={k}>
+                  {v}
+                </option>
+              ))}
+            </NativeSelect>
+            </div>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <p className="text-xs text-muted-foreground">Select a card to see the messages sent and received.</p>
+            <ErrorBox error={cards.error} />
+            <div className="overflow-x-auto rounded-md border">
+              <Table>
+                <TableHeader>
                   <TableRow>
-                    <TableCell colSpan={6} className="text-muted-foreground">
-                      Loading
-                    </TableCell>
+                    <TableHead>Card</TableHead>
+                    <TableHead>Status</TableHead>
+                    <TableHead>Attempts</TableHead>
+                    <TableHead>PoR</TableHead>
+                    <TableHead>Response data</TableHead>
+                    <TableHead>Last error</TableHead>
                   </TableRow>
-                ) : (cards.data?.data.length ?? 0) === 0 ? (
-                  <TableRow>
-                    <TableCell colSpan={6} className="text-muted-foreground">
-                      No cards{statusFilter ? " with this status" : ""}.
-                    </TableCell>
-                  </TableRow>
-                ) : (
-                  cards.data!.data.map((r) => {
-                    const sim = simLinkFor(r.iccid)
-                    return (
-                      <TableRow
-                        key={r.card_id}
-                        tabIndex={0}
-                        className="cursor-pointer align-top"
-                        onClick={() => setOpenRow(r)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter" || e.key === " ") {
-                            e.preventDefault()
-                            setOpenRow(r)
-                          }
-                        }}
-                        aria-label={`Card ${r.iccid}, ${CARD_STATUS_LABEL[r.status] ?? r.status}`}
-                      >
-                        <TableCell>
-                          <p className="font-mono text-xs">{r.iccid}</p>
-                          <p className="font-mono text-xs text-muted-foreground">{r.msisdn}</p>
-                          {sim && (
-                            <Link
-                              href={sim}
-                              onClick={(e) => e.stopPropagation()}
-                              className="text-xs text-primary hover:underline"
-                            >
-                              Watch the SIM
-                            </Link>
-                          )}
-                        </TableCell>
-                        <TableCell>
-                          <StatusPill tone={cardTone(r.status)}>{CARD_STATUS_LABEL[r.status as CampaignCardStatus] ?? r.status}</StatusPill>
-                          {r.total_steps > 1 && (
-                            <p className="mt-1 text-xs text-muted-foreground">
-                              Step {r.step} of {r.total_steps}
-                            </p>
-                          )}
-                        </TableCell>
-                        <TableCell className="tabular-nums">{r.attempts}</TableCell>
-                        <TableCell>
-                          <PorCell row={r} />
-                        </TableCell>
-                        <TableCell className="max-w-[16rem]">
-                          {r.response_data_hex ? (
-                            <code className="break-all font-mono text-xs">{spacedHex(r.response_data_hex)}</code>
-                          ) : (
-                            <span className="text-muted-foreground">—</span>
-                          )}
-                        </TableCell>
-                        <TableCell className="max-w-[16rem] text-xs text-destructive">{r.last_error || ""}</TableCell>
-                      </TableRow>
-                    )
-                  })
-                )}
-              </TableBody>
-            </Table>
-          </div>
-          {cards.data && <Pager page={cards.data.page} totalPages={cards.data.total_pages} total={cards.data.total} onChange={setPage} />}
-        </CardContent>
-      </Card>
+                </TableHeader>
+                <TableBody>
+                  {cards.isLoading ? (
+                    <TableRow>
+                      <TableCell colSpan={6} className="text-muted-foreground">
+                        Loading
+                      </TableCell>
+                    </TableRow>
+                  ) : (cards.data?.data.length ?? 0) === 0 ? (
+                    <TableRow>
+                      <TableCell colSpan={6} className="text-muted-foreground">
+                        No cards{statusFilter ? " with this status" : ""}.
+                      </TableCell>
+                    </TableRow>
+                  ) : (
+                    cards.data!.data.map((r) => {
+                      const sim = simLinkFor(r.iccid)
+                      return (
+                        <TableRow
+                          key={r.card_id}
+                          tabIndex={0}
+                          className="cursor-pointer align-top"
+                          onClick={() => setOpenRow(r)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault()
+                              setOpenRow(r)
+                            }
+                          }}
+                          aria-label={`Card ${r.iccid}, ${CARD_STATUS_LABEL[r.status] ?? r.status}`}
+                        >
+                          <TableCell>
+                            <p className="font-mono text-xs">{r.iccid}</p>
+                            <p className="font-mono text-xs text-muted-foreground">{r.msisdn}</p>
+                            {sim && (
+                              <Link
+                                href={sim}
+                                onClick={(e) => e.stopPropagation()}
+                                className="text-xs text-primary hover:underline"
+                              >
+                                Watch the SIM
+                              </Link>
+                            )}
+                          </TableCell>
+                          <TableCell>
+                            <StatusPill tone={cardTone(r.status)}>{CARD_STATUS_LABEL[r.status as CampaignCardStatus] ?? r.status}</StatusPill>
+                            {r.total_steps > 1 && (
+                              <p className="mt-1 text-xs text-muted-foreground">
+                                Step {r.step} of {r.total_steps}
+                              </p>
+                            )}
+                          </TableCell>
+                          <TableCell className="tabular-nums">{r.attempts}</TableCell>
+                          <TableCell>
+                            <PorCell row={r} />
+                          </TableCell>
+                          <TableCell className="max-w-[16rem]">
+                            {r.response_data_hex ? (
+                              <code className="break-all font-mono text-xs">{spacedHex(r.response_data_hex)}</code>
+                            ) : (
+                              <span className="text-muted-foreground">—</span>
+                            )}
+                          </TableCell>
+                          <TableCell className="max-w-[16rem] text-xs text-destructive">{r.last_error || ""}</TableCell>
+                        </TableRow>
+                      )
+                    })
+                  )}
+                </TableBody>
+              </Table>
+            </div>
+            {cards.data && <Pager page={cards.data.page} totalPages={cards.data.total_pages} total={cards.data.total} onChange={setPage} />}
+          </CardContent>
+        </Card>
+      )}
 
       {c.commands && c.commands.length > 0 && (
         <Card>
@@ -432,6 +456,7 @@ function CampaignView({ id }: { id: string }) {
 
       <CardDetail
         campaignId={id}
+        messagesDeletedBefore={c.messages_deleted_before}
         row={liveRow}
         simLink={liveRow ? simLinkFor(liveRow.iccid) : undefined}
         onClose={() => setOpenRow(null)}

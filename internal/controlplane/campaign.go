@@ -238,8 +238,14 @@ func (cs *CampaignService) AbortCampaign(ctx context.Context, id uuid.UUID) erro
 func (cs *CampaignService) RetryFailed(ctx context.Context, id uuid.UUID) error {
 	now := time.Now()
 	err := cs.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec("SELECT pg_advisory_xact_lock_shared(?)", retentionLock).Error; err != nil {
+			return err
+		}
 		camp, err := lockCampaign(ctx, tx, id)
 		if err != nil {
+			return err
+		}
+		if err := cardResultsKept(ctx, tx, id); err != nil {
 			return err
 		}
 		switch camp.Status {

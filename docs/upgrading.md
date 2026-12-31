@@ -1,0 +1,38 @@
+# Upgrading
+
+What an upgrade changes in a system that is in use. Make a backup of the database first: there are no steps back.
+
+## Migration 020: card results are kept for 13 months
+
+Until now card results were kept for ever unless an admin had set a period. Now the default is 397 days (13 months) after the
+end of the campaign.
+
+| Your setting before the upgrade | After it |
+|---|---|
+| 0, never changed | 397 days. **Nothing is deleted in the first 7 days** |
+| 0, set by an admin who had a period before (audit trail) | 0, for ever |
+| a number of days | the same number. Now counted from the end of the campaign, so results stay longer than before |
+
+**What gets deleted**, from 7 days after the migration on and then every hour, whole days at a time: the card list with
+status, error and PoR, the export of the results and the retry of failed cards, of campaigns that ended more than 397 days ago.
+**What stays**: the campaign, its commands, its totals and all SMS in the message log (that setting does not change). Running and
+paused campaigns lose nothing.
+
+To see before the upgrade which campaigns that will be:
+
+```sql
+SELECT id, name, status, started_at, completed_at FROM campaigns
+WHERE status NOT IN ('draft', 'scheduled', 'running', 'paused')
+  AND COALESCE(completed_at, updated_at) < now() - INTERVAL '390 days'
+ORDER BY started_at;
+```
+
+To keep them, change **Card results kept for (days)** on the page Settings within the 7 days (0 is for ever), or export the
+results of these campaigns. The page shows when the first deletion is due. Each deletion is in the audit trail as
+`card_results.delete`, with the number of campaigns.
+
+To decide before the engine starts, run this after `db-migrate`:
+
+```sql
+UPDATE engine_settings SET card_state_retention_days = 0, card_state_retention_from = NULL;
+```
