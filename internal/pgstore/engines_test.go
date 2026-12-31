@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -280,6 +281,61 @@ func TestGivingUpWaitsForTheWorkInHand(t *testing.T) {
 	}
 }
 
+// Keys and counters are cached for the planner's cards only while the engine
+// has them: it does not give up a group in between.
+func TestGivingUpWaitsForThePlanner(t *testing.T) {
+	database := testdb.DB(t)
+	onlyPeers(t, database)
+	a := newPeer(t, database, "a")
+	var cards []pipeline.CardEvent
+	for range 1000 {
+		cards = append(cards, pipeline.CardEvent{CardID: uuid.NewString()})
+	}
+	mine, leave := a.EnterAll(cards)
+	if len(mine) != len(cards) {
+		t.Fatalf("%d of %d cards", len(mine), len(cards))
+	}
+	newPeer(t, database, "b")
+	moved := make(chan error, 1)
+	go func() { moved <- a.share(context.Background()) }()
+	select {
+	case <-moved:
+		t.Fatal("groups were given up while their cards were being prepared")
+	case <-time.After(200 * time.Millisecond):
+	}
+	leave()
+	if err := <-moved; err != nil {
+		t.Fatal(err)
+	}
+	mine, leave = a.EnterAll(cards)
+	leave()
+	if len(mine) == 0 || len(mine) > len(cards)*2/3 {
+		t.Fatalf("after giving up half of the groups it has %d of %d cards", len(mine), len(cards))
+	}
+}
+
+// A group that becomes busy while it is being closed stays.
+func TestGroupThatBecomesBusyStays(t *testing.T) {
+	database := testdb.DB(t)
+	onlyPeers(t, database)
+	a := newPeer(t, database, "a")
+	asked := 0
+	a.sharing.Busy = func() map[int16]bool {
+		if asked++; asked == 1 {
+			return nil // when the groups are chosen
+		}
+		return map[int16]bool{255: true} // after they are closed
+	}
+	newPeer(t, database, "b")
+	if err := a.share(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	mine := a.mineNow()
+	if len(mine) != 129 || mine[128] != 255 {
+		t.Fatalf("groups %v", mine)
+	}
+}
+
 // Without a URL an engine shares with nobody.
 func TestEngineWithoutURLWaits(t *testing.T) {
 	database := testdb.DB(t)
@@ -425,5 +481,16 @@ func TestCardsKeepTheirHistoryWhileGroupsMove(t *testing.T) {
 	}
 	if counted != touched {
 		t.Errorf("totals say %d cards in progress, want %d", counted, touched)
+	}
+}
+
+// Too few connections for one more engine: it says so and does not start.
+func TestNotEnoughConnections(t *testing.T) {
+	database := testdb.DB(t)
+	o := NewOwner(database, "greedy", zap.NewNop())
+	o.Share(Sharing{Connections: 1 << 20})
+	err := o.Start(context.Background(), func(error) {})
+	if err == nil || !strings.Contains(err.Error(), "max_connections") {
+		t.Fatalf("start: %v", err)
 	}
 }

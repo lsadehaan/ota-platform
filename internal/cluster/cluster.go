@@ -202,7 +202,7 @@ func (n *Node) Handler() http.Handler { return n.mux }
 
 func (n *Node) sign(path, at string, body []byte) string {
 	m := hmac.New(sha256.New, []byte(n.cfg.Key))
-	fmt.Fprintf(m, "%s\n%s\n", path, at)
+	_, _ = fmt.Fprintf(m, "%s\n%s\n", path, at)
 	m.Write(body)
 	return hex.EncodeToString(m.Sum(nil))
 }

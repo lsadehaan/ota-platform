@@ -73,6 +73,9 @@ func (w *work) Runnable() []pipeline.RunnableCampaign {
 }
 
 func (w *work) Mine(string) bool { return true }
+func (w *work) EnterAll(cards []pipeline.CardEvent) ([]pipeline.CardEvent, func()) {
+	return cards, func() {}
+}
 
 func (w *work) TakeCards(id string, n int) []pipeline.CardEvent {
 	w.mu.Lock()

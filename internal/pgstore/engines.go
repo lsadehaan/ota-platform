@@ -16,6 +16,7 @@ import (
 
 	"ota-platform/internal/cardgroup"
 	"ota-platform/internal/cluster"
+	"ota-platform/internal/pipeline"
 )
 
 // How the engines share the cards.
@@ -53,6 +54,8 @@ type Sharing struct {
 	URL string
 	// Check, if set, is asked before the engine joins the others.
 	Check func(ctx context.Context, others []cluster.Engine) error
+	// Connections is how many connections to Postgres the engine opens at most.
+	Connections int
 	// Drain returns once everything stored so far is committed.
 	Drain func(ctx context.Context) error
 	// Busy, if set, names the groups that cannot be given up now.
@@ -91,6 +94,33 @@ func (o *Owner) Enter(cardID string) (leave func(), ok bool) {
 		return nil, false
 	}
 	return g.mu.RUnlock, true
+}
+
+// EnterAll is Enter for many cards. It returns those that this engine owns.
+func (o *Owner) EnterAll(cards []pipeline.CardEvent) (mine []pipeline.CardEvent, leave func()) {
+	var entered [cardgroup.Count]func() // once per group: a second time could wait for itself
+	var refused [cardgroup.Count]bool
+	mine = make([]pipeline.CardEvent, 0, len(cards))
+	for _, ev := range cards {
+		n, ok := groupOf(ev.CardID)
+		if !ok || refused[n] {
+			continue
+		}
+		if entered[n] == nil {
+			if entered[n], ok = o.Enter(ev.CardID); !ok {
+				refused[n] = true
+				continue
+			}
+		}
+		mine = append(mine, ev)
+	}
+	return mine, func() {
+		for _, leave := range entered {
+			if leave != nil {
+				leave()
+			}
+		}
+	}
 }
 
 // Mine says whether this engine owns the card now.
@@ -250,6 +280,9 @@ func (o *Owner) register(ctx context.Context) (string, error) {
 			return "", err
 		}
 	}
+	if err := o.checkConnections(ctx, len(others)+1); err != nil {
+		return "", err
+	}
 	blocker := ""
 	err = o.lockGroups(ctx, func(tx *gorm.DB, others []cluster.Engine) error {
 		if blocker = blockedByLoner(o.sharing.URL, others); blocker != "" {
@@ -259,6 +292,21 @@ func (o *Owner) register(ctx context.Context) (string, error) {
 			o.id, o.name, o.sharing.URL, !o.unready.Load(), claimLife.Seconds()).Error
 	})
 	return blocker, err
+}
+
+// checkConnections fails if Postgres does not have enough connections for so
+// many engines like this one: they would all stand still under load.
+func (o *Owner) checkConnections(ctx context.Context, engines int) error {
+	var limit int
+	if err := o.db.WithContext(ctx).Raw(`SELECT current_setting('max_connections')::int - current_setting('superuser_reserved_connections')::int`).
+		Scan(&limit).Error; err != nil {
+		return err
+	}
+	if need := engines * o.sharing.Connections; need > limit {
+		return fmt.Errorf("%d engines with up to %d connections each need %d, Postgres has %d: raise max_connections there, or lower DB_MAX_OPEN_CONNS",
+			engines, o.sharing.Connections, need, limit)
+	}
+	return nil
 }
 
 // blockedByLoner names an engine that cannot run beside one with this URL.
@@ -440,6 +488,12 @@ func (o *Owner) share(ctx context.Context) error {
 	if len(tooMany) > 0 {
 		// The part is smaller before another engine's gets bigger.
 		o.setMine(tooMany, false)
+		// What was in hand when the groups closed can have made some busy.
+		if stay := o.busy(tooMany); len(stay) > 0 {
+			o.setMine(stay, true)
+			o.plan()
+			tooMany = slices.DeleteFunc(tooMany, func(n int16) bool { return slices.Contains(stay, n) })
+		}
 		o.leaving = append(o.leaving, tooMany...)
 	}
 	if len(o.leaving) > 0 {
@@ -480,17 +534,35 @@ func (o *Owner) pick(groups []int16, n int) []int16 {
 	if n <= 0 {
 		return nil
 	}
-	var busy map[int16]bool
-	if o.sharing.Busy != nil {
-		busy = o.sharing.Busy()
-	}
+	busy := o.busy(groups)
 	var out []int16
 	for i := len(groups) - 1; i >= 0 && len(out) < n; i-- {
-		if !busy[groups[i]] {
+		if !slices.Contains(busy, groups[i]) {
 			out = append(out, groups[i])
 		}
 	}
 	return out
+}
+
+// busy returns those of the groups that cannot be given up now.
+func (o *Owner) busy(groups []int16) []int16 {
+	if o.sharing.Busy == nil {
+		return nil
+	}
+	busy := o.sharing.Busy()
+	return slices.DeleteFunc(slices.Clone(groups), func(n int16) bool { return !busy[n] })
+}
+
+// plan gives the open cards to the planner again: those that were refused while
+// their group was closed or not here.
+func (o *Owner) plan() {
+	for _, c := range o.campaigns() {
+		c.mu.Lock()
+		if c.cards != nil {
+			c.planAgain()
+		}
+		c.mu.Unlock()
+	}
 }
 
 // release gives up the groups in o.leaving, on which no work is done any more.
@@ -500,6 +572,11 @@ func (o *Owner) release(ctx context.Context) error {
 		return fmt.Errorf("store the last states of card groups before giving them up: %w", err)
 	}
 	err := o.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// If this engine freezes here, the row must not stay locked: the others
+		// remove it when the claim ends.
+		if err := tx.Exec(`SET LOCAL idle_in_transaction_session_timeout = '10s'`).Error; err != nil {
+			return err
+		}
 		// FOR UPDATE waits for the statements that store states (FOR KEY
 		// SHARE); the update alone would not.
 		var ids []uuid.UUID
@@ -579,13 +656,7 @@ func (o *Owner) adopt(ctx context.Context, groups []int16) error {
 	}
 	o.setMine(groups, true)
 	// Only now: a card given to the planner before would have been refused.
-	for _, c := range o.campaigns() {
-		c.mu.Lock()
-		if c.cards != nil {
-			c.planAgain()
-		}
-		c.mu.Unlock()
-	}
+	o.plan()
 	o.logger.Info("card groups taken", zap.Int("groups", len(groups)), zap.Int("now", int(o.owned.Load())), zap.Int("cards", cards), zap.Duration("took", time.Since(started)))
 	return nil
 }
