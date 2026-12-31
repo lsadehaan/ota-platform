@@ -50,6 +50,16 @@ sudo ./faults.py --bin bin --snapshot empty --engines 2
 
 `link` and those after it need several engines. `bench.py run --engines N` measures with several. All run on this one host.
 
-Every run starts from a fresh copy of the snapshot. `migrate` brings a snapshot to the schema of a newer build.
+**big.py** runs campaigns over millions of cards and notes the time to import, create and start, the speed from the start to the end,
+memory, disk, and what happens when an engine dies half way. About 2 hours for 5 million cards, 60 GB of disk.
+
+```sh
+sudo ./big.py --bin bin --cards 5000000 --por-cards 1000000
+sudo ./big.py --bin bin --imported --only takeover     # again, with the cards that are there
+```
+
+Results: [docs/benchmarks/2026-12-31-five-million-cards.md](../../docs/benchmarks/2026-12-31-five-million-cards.md).
+
+bench.py and faults.py: every run starts from a fresh copy of the snapshot. `migrate` brings a snapshot to the schema of a newer build.
 
 Results of the engine's storage work: [docs/benchmarks/2026-12-30-engine-storage.md](../../docs/benchmarks/2026-12-30-engine-storage.md).
