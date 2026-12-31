@@ -297,13 +297,18 @@ func TestCardValidation(t *testing.T) {
 	if r := e.admin("DELETE", "/api/v1/cards/"+id, nil); r.Status != http.StatusConflict {
 		t.Fatalf("delete busy card: %d", r.Status)
 	}
-	e.exec("INSERT INTO card_leases (card_id, campaign_id) VALUES (?, ?)", id, c["id"])
+	if got := e.must(200, "GET", "/api/v1/cards/"+id, nil).data()["busy_campaign_id"]; got != nil {
+		t.Fatalf("busy before the first SMS: %v", got)
+	}
+	e.exec(`INSERT INTO card_states (card_group, card_id, campaign_id, status, current_step, retry_count, transition_seq, updated_at)
+		VALUES (card_group(?), ?, ?, 'awaiting_dlr', 1, 0, 1, now())`, id, id, c["id"])
+	testdb.Totals(t, e.db, c["id"].(string))
 	if got := e.must(200, "GET", "/api/v1/cards/"+id, nil).data()["busy_campaign_id"]; got != c["id"] {
 		t.Fatalf("busy_campaign_id: %v", got)
 	}
 	e.must(200, "POST", "/api/v1/campaigns/"+c["id"].(string)+"/abort", nil)
-	if n := e.count("SELECT count(*) FROM card_leases"); n != 0 {
-		t.Fatalf("leases after abort: %d", n)
+	if got := e.must(200, "GET", "/api/v1/cards/"+id, nil).data()["busy_campaign_id"]; got != nil {
+		t.Fatalf("busy after the abort: %v", got)
 	}
 	e.must(200, "DELETE", "/api/v1/cards/"+id, nil)
 	if r := e.admin("GET", "/api/v1/cards/"+id, nil); r.Status != http.StatusNotFound {
@@ -430,8 +435,9 @@ func TestCampaignLifecycle(t *testing.T) {
 	if n := e.count("SELECT count(*) FROM card_states WHERE campaign_id = ? AND transition_seq = 0 AND status = 'pending' AND current_step = 1", id); n != 3 {
 		t.Fatalf("initial states: %d", n)
 	}
-	if n := e.count("SELECT coalesce(sum(item_count), 0) FROM campaign_shards WHERE campaign_id = ?", id); n != 3 {
-		t.Fatalf("shard items: %d", n)
+	workRev := func() int64 { return e.count("SELECT work_rev FROM campaigns WHERE id = ?", id) }
+	if n := workRev(); n != 1 {
+		t.Fatalf("work_rev after the start: %d", n)
 	}
 	if r := e.admin("POST", path+"/start", nil); r.Status != http.StatusConflict {
 		t.Fatalf("start twice: %d", r.Status)
@@ -445,16 +451,15 @@ func TestCampaignLifecycle(t *testing.T) {
 	if r := e.admin("POST", path+"/pause", nil); r.Status != http.StatusConflict {
 		t.Fatalf("pause twice: %d", r.Status)
 	}
-	// One card is waiting for its PoR: resume reactivates only the other two.
+	// The engine has the cards in memory: resume gives it no new ones.
 	e.exec(`INSERT INTO card_states (card_group, card_id, campaign_id, status, current_step, retry_count, transition_seq, updated_at)
 		VALUES (card_group(?), ?, ?, 'awaiting_por', 1, 0, 1, now())`, f.cardIDs[0], f.cardIDs[0], id)
 	testdb.Totals(t, e.db, id)
 	if got := e.must(200, "POST", path+"/resume", nil).data()["status"]; got != "running" {
 		t.Fatalf("resume: %v", got)
 	}
-	// The start shard was not claimed yet: resume replaces it.
-	if n := e.count("SELECT coalesce(sum(item_count), 0) FROM campaign_shards WHERE campaign_id = ?", id); n != 2 {
-		t.Fatalf("shard items after resume: %d", n)
+	if n := workRev(); n != 1 {
+		t.Fatalf("work_rev after resume: %d", n)
 	}
 	aborted := e.must(200, "POST", path+"/abort", nil).data()
 	if aborted["status"] != "aborted" || aborted["completed_at"] == nil || aborted["stats"].(map[string]any)["skipped"].(float64) != 3 {
@@ -629,8 +634,8 @@ func TestCampaignCardsAndMessages(t *testing.T) {
 	e.must(200, "GET", "/api/v1/dashboard/sms-throughput", nil)
 
 	// Retry the failed card of the running campaign: back to pending at the
-	// first command, with a new shard.
-	shards := e.count("SELECT count(*) FROM campaign_shards WHERE campaign_id = ?", id)
+	// first command, and the engine is told.
+	rev := e.count("SELECT work_rev FROM campaigns WHERE id = ?", id)
 	// A card whose command may have run is not sent again with the failed ones.
 	e.exec(`INSERT INTO card_states (card_group, card_id, campaign_id, status, current_step, retry_count, transition_seq, updated_at)
 		VALUES (card_group(?), ?, ?, 'unknown', 1, 0, 3, now())`, f.cardIDs[0], f.cardIDs[0], id)
@@ -640,8 +645,8 @@ func TestCampaignCardsAndMessages(t *testing.T) {
 	if retried["status"] != "running" || rs["failed"].(float64) != 0 || rs["pending"].(float64) != 1 || rs["unknown"].(float64) != 1 {
 		t.Fatalf("retry: %v", retried)
 	}
-	if n := e.count("SELECT count(*) FROM campaign_shards WHERE campaign_id = ?", id); n != shards+1 {
-		t.Fatalf("retry shards: %d -> %d", shards, n)
+	if n := e.count("SELECT work_rev FROM campaigns WHERE id = ?", id); n != rev+1 {
+		t.Fatalf("work_rev: %d -> %d", rev, n)
 	}
 	if n := e.count(`SELECT count(*) FROM campaign_cards(?, now() - INTERVAL '2 hours') WHERE card_id = ?
 		AND status = 'pending' AND retry_count = 0 AND last_error = '' AND transition_seq = 2`, id, f.cardIDs[1]); n != 1 {

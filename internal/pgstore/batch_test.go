@@ -28,12 +28,12 @@ func TestCardStateBatchWithStoredRows(t *testing.T) {
 	campaignID := startedCampaign(t, database, stored, fresh)
 	ctx := context.Background()
 	first := stateChange(campaignID, stored, 1)
-	if _, err := writeCardStateBatch(ctx, database, []pipeline.CardStateChange{first}, zap.NewNop()); err != nil {
+	if _, err := writeCardStateBatch(ctx, database, testEngine(t, database), []pipeline.CardStateChange{first}, zap.NewNop()); err != nil {
 		t.Fatal(err)
 	}
 	again := first
 	again.LastError = "written again"
-	if _, err := writeCardStateBatch(ctx, database, []pipeline.CardStateChange{again, stateChange(campaignID, fresh, 1)}, zap.NewNop()); err != nil {
+	if _, err := writeCardStateBatch(ctx, database, testEngine(t, database), []pipeline.CardStateChange{again, stateChange(campaignID, fresh, 1)}, zap.NewNop()); err != nil {
 		t.Fatalf("a batch with a stored row: %v", err)
 	}
 	if n := storedRows(t, database, campaignID); n != 4 {
@@ -112,7 +112,7 @@ func TestTotalsFollowTheStates(t *testing.T) {
 					}
 				}
 				for range 2 { // the first answer was lost: written again
-					refused, err := writeCardStateBatch(ctx, database, batch, zap.NewNop())
+					refused, err := writeCardStateBatch(ctx, database, testEngine(t, database), batch, zap.NewNop())
 					if err != nil {
 						t.Error(err)
 						return
@@ -157,7 +157,7 @@ func TestRetryNeedsAllStates(t *testing.T) {
 	for _, card := range []string{one, two} {
 		ev := stateChange(campaign, card, 1)
 		ev.Status = "failed"
-		if _, err := writeCardStateBatch(context.Background(), database, []pipeline.CardStateChange{ev}, zap.NewNop()); err != nil {
+		if _, err := writeCardStateBatch(context.Background(), database, testEngine(t, database), []pipeline.CardStateChange{ev}, zap.NewNop()); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -183,7 +183,7 @@ func TestFinishCampaignChecksTotals(t *testing.T) {
 	}
 	done := stateChange(campaign, card, 1)
 	done.Status = "completed"
-	if _, err := writeCardStateBatch(ctx, database, []pipeline.CardStateChange{done}, zap.NewNop()); err != nil {
+	if _, err := writeCardStateBatch(ctx, database, testEngine(t, database), []pipeline.CardStateChange{done}, zap.NewNop()); err != nil {
 		t.Fatal(err)
 	}
 	database.Exec(`UPDATE campaign_totals SET completed = 2 WHERE campaign_id = ?`, id)
@@ -204,7 +204,7 @@ func TestFinishCampaignChecksTotals(t *testing.T) {
 func TestCardStateBatchReturnsOtherErrors(t *testing.T) {
 	database := testdb.DB(t)
 	hideStates(t, database)
-	_, err := writeCardStateBatch(context.Background(), database, []pipeline.CardStateChange{stateChange(uuid.NewString(), uuid.NewString(), 1)}, zap.NewNop())
+	_, err := writeCardStateBatch(context.Background(), database, testEngine(t, database), []pipeline.CardStateChange{stateChange(uuid.NewString(), uuid.NewString(), 1)}, zap.NewNop())
 	if err == nil {
 		t.Fatalf("error %v, want the INSERT's", err)
 	}

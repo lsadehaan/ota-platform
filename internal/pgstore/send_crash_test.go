@@ -103,7 +103,8 @@ type engine struct {
 func startEngine(t *testing.T, database *gorm.DB, sms executor.Producer, campaignID, appID string) *engine {
 	t.Helper()
 	ctx := context.Background()
-	coord := NewCoordinationStore(database)
+	owner := startOwner(t, database)
+	coord := NewCoordinationStore(owner)
 	script, _ := hex.DecodeString("00a4000c026f7b00b000000c")
 	_ = coord.CacheCampaignCommands(ctx, campaignID, []execstate.CampaignCommandCache{{
 		Sequence: 1, ApplicationID: appID, Script: script, ExpectResponse: true, TAR: []byte{0xb0, 0x00, 0x12},
@@ -118,11 +119,11 @@ func startEngine(t *testing.T, database *gorm.DB, sms executor.Producer, campaig
 	// periodic flush never comes before the crash.
 	states := make(chan pipeline.CardStateChange, 1000)
 	wctx, stop := context.WithCancel(ctx)
-	go RunCardStateWriter(wctx, states, database, CardStateWriterConfig{MaxBatch: 10000, FlushInterval: time.Hour}, zap.NewNop())
+	go RunCardStateWriter(wctx, states, database, CardStateWriterConfig{MaxBatch: 10000, FlushInterval: time.Hour, Engine: owner.ID()}, zap.NewNop())
 	t.Cleanup(stop)
 
 	events := &pushed{}
-	w := executor.NewCardWorker(database, coord, nil, time.Minute, crashKeys{}, nil, sms, discard{}, events,
+	w := executor.NewCardWorker(database, coord, owner, time.Minute, crashKeys{}, nil, sms, discard{}, events,
 		pipeline.NewThrottle(), pipeline.NewChannelCardStateWriter(pipeline.CardStateShards{states}), NewCounterStore(NewDBCounterAllocator(database)), nil, zap.NewNop())
 	return &engine{w: w, events: events, stop: stop}
 }
@@ -140,7 +141,7 @@ func (e *engine) handle(t *testing.T, ev pipeline.CardEvent) {
 func TestCrashAfterSendKeepsTheCounter(t *testing.T) {
 	database := testdb.DB(t)
 	campaignID, cardID, appID := uuid.NewString(), uuid.NewString(), uuid.NewString()
-	if err := database.Exec(`INSERT INTO campaigns (id, name, status) VALUES (?, 'crash-test', 'running')`, campaignID).Error; err != nil {
+	if err := database.Exec(`INSERT INTO campaigns (id, name, status, started_at) VALUES (?, 'crash-test', 'running', now())`, campaignID).Error; err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
@@ -169,8 +170,8 @@ func TestCrashAfterSendKeepsTheCounter(t *testing.T) {
 	}
 
 	// Second engine on the same database, empty memory. It does what a
-	// restarted engine does with the card's stored state: recovery plans
-	// a pending card again; the sweeper times out a waiting one.
+	// restarted engine does with the card's stored state: it plans a
+	// pending card again; the sweeper times out a waiting one.
 	second := startEngine(t, database, sms, campaignID, appID)
 	var row db.CardExecutionState
 	if err := database.Where("campaign_id = ? AND card_id = ?", campaignID, cardID).Order("transition_seq DESC").First(&row).Error; err != nil {

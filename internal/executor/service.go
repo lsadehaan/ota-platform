@@ -14,7 +14,6 @@ import (
 // CoordinationStore captures the coordination operations the executor depends on.
 type CoordinationStore interface {
 	GetCampaignStatus(ctx context.Context, campaignID string) (string, error)
-	SetCampaignStatus(ctx context.Context, campaignID, status string) error
 	// Card state is per (campaign, card).
 	SetCardState(ctx context.Context, campaignID, cardID string, state *execstate.CardState) error
 	GetCardState(ctx context.Context, campaignID, cardID string) (*execstate.CardState, error)
@@ -24,6 +23,7 @@ type CoordinationStore interface {
 	CacheCampaignParams(ctx context.Context, campaignID string, params *execstate.CampaignParams) error
 	GetCampaignCommands(ctx context.Context, campaignID string) ([]execstate.CampaignCommandCache, error)
 	CacheCampaignCommands(ctx context.Context, campaignID string, cmds []execstate.CampaignCommandCache) error
+	// EvictCardState forgets a card whose final state is stored.
 	EvictCardState(campaignID, cardID string)
 }
 
@@ -84,8 +84,8 @@ func NewService(database *gorm.DB, store CoordinationStore, leases LeaseStore, r
 // LeaseStore serialises campaigns per card: a card exchanges with one
 // campaign at a time; the others wait with the card "queued".
 type LeaseStore interface {
-	// Acquire takes the card for campaignID (free, already its own, or a
-	// stale lease); otherwise returns false and the holding campaign.
+	// Acquire takes the card for campaignID if it is free; otherwise it
+	// returns false and the campaign to wait for.
 	Acquire(ctx context.Context, cardID, campaignID string) (bool, string, error)
 	Release(ctx context.Context, cardID, campaignID string) error
 	// NextQueued is the waiting campaign that started first, or nil.

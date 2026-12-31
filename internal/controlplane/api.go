@@ -57,6 +57,7 @@ type API struct {
 	keyUseSeen map[uuid.UUID]time.Time // last_used_at writes, at most once a minute per key
 
 	channelStats ChannelStats
+	work         CardWork              // nil: the debug pages leave it out
 	throttle     *pipeline.Throttle    // nil: a changed throttle applies at the next read of the running campaigns
 	windows      *pipeline.SendWindows // nil: a changed send window applies at the next read of the running campaigns
 	counters     CounterEvicter        // nil: no counters cached in this process
@@ -118,6 +119,9 @@ func (a *API) SetMetrics(h http.Handler) { a.metrics = h }
 func (a *API) SetChannelStats(cs ChannelStats) {
 	a.channelStats = cs
 }
+
+// SetWork lets the debug pages show the cards the engine has in memory.
+func (a *API) SetWork(w CardWork) { a.work = w }
 
 // SetupRouter returns the engine's HTTP handler: /api/v1, /ws, /healthz,
 // /config.json, /.well-known/idnteq.json, /metrics, /debug/pprof and the

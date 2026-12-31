@@ -173,33 +173,6 @@ func (s *QueryStore) ListCampaignCards(ctx context.Context, filter store.Campaig
 	return out, total, nil
 }
 
-// ListCardStates returns the latest state of the cards of a campaign whose
-// persisted status is one of statuses.
-func (s *QueryStore) ListCardStates(ctx context.Context, tx *gorm.DB, campaignID uuid.UUID, statuses []string) ([]store.CardStateView, error) {
-	var rows []struct {
-		CardID      uuid.UUID `gorm:"column:card_id"`
-		Status      string    `gorm:"column:status"`
-		CurrentStep int       `gorm:"column:current_step"`
-		RetryCount  int       `gorm:"column:retry_count"`
-	}
-	since, err := CampaignSince(ctx, s.conn(ctx, tx), campaignID)
-	if err != nil {
-		return nil, err
-	}
-	if err := s.conn(ctx, tx).Raw(`
-		SELECT card_id, status, current_step, retry_count
-		FROM campaign_cards(?, ?)
-		WHERE status IN ?
-		ORDER BY card_id`, campaignID, since, statuses).Scan(&rows).Error; err != nil {
-		return nil, fmt.Errorf("list card states: %w", err)
-	}
-	out := make([]store.CardStateView, 0, len(rows))
-	for _, r := range rows {
-		out = append(out, store.CardStateView{CardID: r.CardID, Status: r.Status, CurrentStep: r.CurrentStep, RetryCount: r.RetryCount})
-	}
-	return out, nil
-}
-
 // InitializeCampaign writes the first state (pending, transition_seq 0, at
 // step) of every target card and the campaign's totals, and returns the number
 // of cards. at is the campaign's start.
@@ -247,8 +220,7 @@ func uuidArray(ids []uuid.UUID) string {
 
 // AbortCampaign appends a skipped row (last_error "aborted") for every card
 // that is not in a final state, closes the campaign's totals, so that no state
-// is added after it, and releases the campaign's card leases. It returns the
-// number of skipped cards.
+// is added after it. It returns the number of skipped cards.
 func (s *QueryStore) AbortCampaign(ctx context.Context, tx *gorm.DB, campaignID uuid.UUID, updatedAt time.Time) (int, error) {
 	var skipped int
 	err := s.conn(ctx, tx).Transaction(func(conn *gorm.DB) error {
@@ -273,9 +245,6 @@ func (s *QueryStore) AbortCampaign(ctx context.Context, tx *gorm.DB, campaignID 
 		if err := conn.Exec(`UPDATE campaign_totals SET closed = true, skipped = skipped + pending + queued + in_progress,
 			pending = 0, queued = 0, in_progress = 0 WHERE campaign_id = ?`, campaignID).Error; err != nil {
 			return fmt.Errorf("close campaign totals: %w", err)
-		}
-		if err := conn.Exec("DELETE FROM card_leases WHERE campaign_id = ?", campaignID).Error; err != nil {
-			return fmt.Errorf("release card leases: %w", err)
 		}
 		return nil
 	})
@@ -379,6 +348,12 @@ func (s *QueryStore) GetCardState(ctx context.Context, cardID uuid.UUID) (*store
 		}
 	}
 	return newest, nil
+}
+
+// UnfinishedSince is the lower bound for the times of the states of every
+// campaign that runs or is paused.
+func (s *QueryStore) UnfinishedSince(ctx context.Context) (time.Time, error) {
+	return unfinishedSince(ctx, s.db)
 }
 
 // CampaignSince is the lower bound for the times of a campaign's states.

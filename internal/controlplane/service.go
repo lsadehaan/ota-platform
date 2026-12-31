@@ -15,10 +15,8 @@ import (
 // CoordinationStore captures the coordination operations required by the control plane.
 type CoordinationStore interface {
 	CacheCampaignCommands(ctx context.Context, campaignID string, cmds []execstate.CampaignCommandCache) error
-	SetCampaignStatus(ctx context.Context, campaignID, status string) error
-	// ForgetCardState makes the executor read the card's state from the
-	// database again.
-	ForgetCardState(campaignID, cardID string)
+	// Poke makes the engine look at the campaigns now, not at the next poll.
+	Poke()
 }
 
 // QueryStore reads campaign card states and message history, and appends the
@@ -28,10 +26,10 @@ type QueryStore interface {
 	CampaignStats(ctx context.Context, campaignID uuid.UUID) (store.CampaignStats, error)
 	CampaignStatsBatch(ctx context.Context, campaignIDs []uuid.UUID) (map[uuid.UUID]store.CampaignStats, error)
 	ListCampaignCards(ctx context.Context, filter store.CampaignCardFilter) ([]store.CampaignCardView, int64, error)
-	ListCardStates(ctx context.Context, tx *gorm.DB, campaignID uuid.UUID, statuses []string) ([]store.CardStateView, error)
 	InitializeCampaign(ctx context.Context, tx *gorm.DB, campaignID uuid.UUID, step int, at time.Time) (int64, error)
 	AbortCampaign(ctx context.Context, tx *gorm.DB, campaignID uuid.UUID, updatedAt time.Time) (int, error)
 	ResetFailedCards(ctx context.Context, tx *gorm.DB, campaignID uuid.UUID, step int, updatedAt time.Time) ([]uuid.UUID, error)
+	UnfinishedSince(ctx context.Context) (time.Time, error)
 	CampaignSince(ctx context.Context, campaign uuid.UUID) (time.Time, error)
 	MessagePoRs(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]json.RawMessage, error)
 	GetCardState(ctx context.Context, cardID uuid.UUID) (*store.CardStateRecord, error)
@@ -47,6 +45,11 @@ type QueryStore interface {
 // ChannelStats provides pipeline channel depth information.
 type ChannelStats interface {
 	ChannelDepths() map[string]int
+}
+
+// CardWork reports the cards the engine has in memory.
+type CardWork interface {
+	Work() []store.CampaignWork
 }
 
 // CounterReader reads card counters.

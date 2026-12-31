@@ -95,13 +95,29 @@ var setTypes = []string{keystore.TypeKIc, keystore.TypeKID, keystore.TypeKIK}
 
 // Rotator builds the PUT KEY of a card and records the card's answer.
 type Rotator struct {
-	keys *keystore.Store
-	db   *gorm.DB
+	keys  *keystore.Store
+	db    *gorm.DB
+	fence Fence
 }
 
-// New returns a Rotator over the key store.
-func New(keys *keystore.Store, db *gorm.DB) *Rotator {
-	return &Rotator{keys: keys, db: db}
+// Fence fails when the engine no longer owns its cards, and keeps it the owner
+// until the transaction ends (pgstore.Owner.Fence).
+type Fence func(tx *gorm.DB) error
+
+// New returns a Rotator over the key store. fence is needed to record answers.
+func New(keys *keystore.Store, db *gorm.DB, fence Fence) *Rotator {
+	return &Rotator{keys: keys, db: db, fence: fence}
+}
+
+// fenced runs a change of a card's keys in a transaction. An engine that lost
+// its cards must not make one: their new owner may have decided otherwise.
+func (r *Rotator) fenced(ctx context.Context, change func(tx *gorm.DB) error) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := r.fence(tx); err != nil {
+			return err
+		}
+		return change(tx)
+	})
 }
 
 func gpType(alg string) (byte, error) {
@@ -202,7 +218,7 @@ func (r *Rotator) Confirm(ctx context.Context, cardID string, toKVN byte, respon
 	if err != nil {
 		return "", err
 	}
-	err = r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err = r.fenced(ctx, func(tx *gorm.DB) error {
 		from, err := lockCard(tx, id)
 		if err != nil {
 			return err
@@ -316,7 +332,7 @@ func (r *Rotator) Activate(ctx context.Context, cardID string, kvn byte, why str
 	if err != nil {
 		return err
 	}
-	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	return r.fenced(ctx, func(tx *gorm.DB) error {
 		from, err := lockCard(tx, id)
 		if err != nil {
 			return err
@@ -337,7 +353,7 @@ func (r *Rotator) KeepCurrent(ctx context.Context, cardID string, pending bool, 
 	if err != nil {
 		return err
 	}
-	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	return r.fenced(ctx, func(tx *gorm.DB) error {
 		if !pending {
 			res := tx.Exec(`UPDATE cards SET key_state = NULL, key_state_at = NULL WHERE id = ? AND key_state IS NOT NULL`, id)
 			if res.Error != nil || res.RowsAffected == 0 {
@@ -359,7 +375,7 @@ func (r *Rotator) NeedsAttention(ctx context.Context, cardID, why string) error 
 	if err != nil {
 		return err
 	}
-	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	return r.fenced(ctx, func(tx *gorm.DB) error {
 		if err := tx.Exec(`UPDATE cards SET key_state = ?, key_state_at = now() WHERE id = ?`, StateNeedsAttention, id).Error; err != nil {
 			return err
 		}

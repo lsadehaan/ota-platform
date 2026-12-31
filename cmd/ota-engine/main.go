@@ -81,6 +81,24 @@ func run(ctx context.Context, logger *zap.Logger) error {
 
 	// 2. Postgres (GORM): the only authoritative store.
 	database := bootstrap.MustGormDB(logger)
+	// The card states have connections of their own, on which a commit is on
+	// disk when it is reported, whatever the server's default is: a send that
+	// is lost in a crash would be sent again with a new counter.
+	stateDB, err := db.ConnectDurable(os.Getenv("DATABASE_URL"), cfg.bus.StateWriters)
+	if err != nil {
+		return err
+	}
+
+	// The engine's cards: claim them and load the campaigns that have not
+	// ended, before anything else works on the database or the SMSC link.
+	owner := pgstore.NewOwner(database, integration.InstanceFromEnv(), logger.Named("owner"))
+	err = owner.Start(ctx, func(err error) {
+		logger.Fatal("another engine took over, stopping", zap.Error(err))
+	})
+	if err != nil {
+		return fmt.Errorf("take over the cards: %w", err)
+	}
+	go owner.Run(runCtx)
 
 	// 3. Pipeline bus (Go channels).
 	bus := pipeline.NewBus(cfg.bus)
@@ -102,9 +120,8 @@ func run(ctx context.Context, logger *zap.Logger) error {
 		logger.Fatal("key store backend", zap.Error(err))
 	}
 	counterStore := pgstore.NewCounterStore(pgstore.NewDBCounterAllocator(database))
-	coordination := pgstore.NewCoordinationStore(database)
-	leases := pgstore.NewLeaseStore(database)
-	gwCoordination := pgstore.NewGatewayCoordinationStore(database)
+	coordination := pgstore.NewCoordinationStore(owner)
+	gwCoordination := pgstore.NewGatewayCoordinationStore(database, owner)
 	msisdnResolver := pgstore.NewMSISDNResolver(database)
 
 	// 5. Channel producers.
@@ -123,7 +140,7 @@ func run(ctx context.Context, logger *zap.Logger) error {
 	cardWorker := executor.NewService(
 		database,
 		coordination,
-		leases,
+		owner,
 		cfg.responseTimeout,
 		execKeys,
 		cryptoProvider, // nil: software crypto with the unwrapped keys
@@ -153,13 +170,13 @@ func run(ctx context.Context, logger *zap.Logger) error {
 		}()
 	}
 	cardWorker.SetSendWindows(windows)
-	cardWorker.SetKeyRotator(keyrotation.New(keyStore, database))
+	cardWorker.SetKeyRotator(keyrotation.New(keyStore, database, owner.Fence))
 	cardWorker.StartCacheSweeper(runCtx)
 	go cardWorker.RunSweeper(runCtx, cfg.sweepInterval)
 
 	// 8. Planner.
 	preloader := pgstore.NewBatchPreloader(database, counterStore, keyStore, cardWorker, logger.Named("preloader"))
-	plannerSvc := planner.NewService(database, pipeline.NewPlannerPublisher(bus.ActivateCh), preloader, throttle, cfg.plannerPoll, logger.Named("planner"))
+	plannerSvc := planner.NewService(owner, pipeline.NewPlannerPublisher(bus.ActivateCh), preloader, throttle, cfg.plannerPoll, logger.Named("planner"))
 	plannerSvc.SetSendWindows(windows)
 
 	// 9. In-process SMPP gateway.
@@ -184,12 +201,13 @@ func run(ctx context.Context, logger *zap.Logger) error {
 	}
 
 	// 10. Campaign service + API.
-	campaignSvc := controlplane.NewCampaignService(database, coordination, queryStore, wsHub, cfg.shardSize, logger.Named("campaign"))
+	campaignSvc := controlplane.NewCampaignService(database, coordination, queryStore, wsHub, logger.Named("campaign"))
 	api, err := controlplane.NewAPI(database, campaignSvc, queryStore, keyStore, counterReader, wsHub, logger.Named("api"))
 	if err != nil {
 		return err
 	}
 	api.SetChannelStats(bus)
+	api.SetWork(owner)
 	api.SetThrottle(throttle)
 	api.SetSendWindows(windows)
 	api.SetCounterEvicter(counterStore)
@@ -234,6 +252,7 @@ func run(ctx context.Context, logger *zap.Logger) error {
 	// 12. Batched writers.
 	var writers sync.WaitGroup
 	stateWriterCfg := cfg.stateWriter
+	stateWriterCfg.Engine = owner.ID()
 	stateWriterCfg.OnFatal = func(err error) {
 		// Fail-stop: the engine's memory has moved past what the database
 		// holds. A restart resumes from the database, where every send
@@ -244,7 +263,7 @@ func run(ctx context.Context, logger *zap.Logger) error {
 		writers.Add(1)
 		go func() {
 			defer writers.Done()
-			pgstore.RunCardStateWriter(writersCtx, ch, database, stateWriterCfg, logger.Named("card-state-writer"))
+			pgstore.RunCardStateWriter(writersCtx, ch, stateDB, stateWriterCfg, logger.Named("card-state-writer"))
 		}()
 	}
 	// One writer per message log channel (ENGINE_MSG_WRITER_WORKERS).
@@ -260,12 +279,6 @@ func run(ctx context.Context, logger *zap.Logger) error {
 	go controlplane.RunCompletionChecker(runCtx, queryStore, wsHub, throttle, logger.Named("completion-checker"))
 	go campaignSvc.RunScheduler(runCtx)
 	go controlplane.RunRetention(runCtx, database, logger.Named("retention"))
-
-	// 13b. Restart: put the cards of running campaigns that were not sent yet
-	// back in front of the planner. Cards waiting for an answer keep waiting.
-	if err := pgstore.RecoverRunningCampaigns(runCtx, database, cfg.plannerBatch, logger.Named("recovery")); err != nil {
-		logger.Error("campaign recovery failed", zap.Error(err))
-	}
 
 	// 14. Planner.
 	plannerDone := make(chan struct{})
@@ -320,6 +333,11 @@ func run(ctx context.Context, logger *zap.Logger) error {
 	workers.Wait()
 	stopWriters() // drain the channels into Postgres
 	writers.Wait()
+	releaseCtx, cancelRelease := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancelRelease()
+	if err := owner.GiveUp(releaseCtx); err != nil {
+		logger.Warn("give up the claim on the cards, the next engine waits until it ends", zap.Error(err))
+	}
 	logger.Info("OTA Engine shutdown complete")
 	return runErr
 }

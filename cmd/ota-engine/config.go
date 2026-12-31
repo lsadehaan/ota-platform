@@ -31,9 +31,7 @@ type engineConfig struct {
 	responseTimeout time.Duration
 	sweepInterval   time.Duration
 
-	plannerPoll  time.Duration
-	plannerBatch int
-	shardSize    int
+	plannerPoll time.Duration
 }
 
 // loadConfig reads the engine's settings. The error names every variable that
@@ -42,6 +40,9 @@ func loadConfig() (engineConfig, error) {
 	e := &config.Env{}
 	e.Removed("OTA_API_PORT", "OTA_API_ADDR (e.g. :8080)")
 	e.Removed("ENGINE_GATEWAY_WORKERS", "SMPP_WINDOW_SIZE: there is a sender for every place in the window")
+
+	e.Removed("PLANNER_CLAIM_BATCH_SIZE", "ENGINE_CHANNEL_BUFFER")
+	e.Removed("CAMPAIGN_SHARD_SIZE", "nothing: the engine keeps its cards in memory")
 
 	cfg := engineConfig{
 		smpp: smpp.Config{
@@ -76,8 +77,6 @@ func loadConfig() (engineConfig, error) {
 		responseTimeout: e.Duration("ENGINE_RESPONSE_TIMEOUT_SEC", 120, time.Second),
 		sweepInterval:   e.Duration("ENGINE_SWEEP_INTERVAL_SEC", 3, time.Second),
 		plannerPoll:     e.Duration("PLANNER_POLL_INTERVAL_MS", 500, time.Millisecond),
-		plannerBatch:    e.Int("PLANNER_CLAIM_BATCH_SIZE", 5000),
-		shardSize:       e.Int("CAMPAIGN_SHARD_SIZE", 1000),
 	}
 	// One listener per address, e.g. a loopback lab address and a private
 	// overlay address.
@@ -87,7 +86,7 @@ func loadConfig() (engineConfig, error) {
 	// The writer channels get larger buffers to absorb bursts: each card
 	// generates ~4 message log events and ~2 state changes.
 	cfg.bus = pipeline.BusConfig{
-		Events:         e.Int("ENGINE_CHANNEL_BUFFER", cfg.plannerBatch*5),
+		Events:         e.Int("ENGINE_CHANNEL_BUFFER", 25000),
 		MessageLog:     e.Int("ENGINE_MSG_LOG_BUFFER", 100000),
 		MessageLogOff:  e.Bool("ENGINE_MSG_LOG_DISABLED"),
 		MessageWriters: e.Int("ENGINE_MSG_WRITER_WORKERS", 4),

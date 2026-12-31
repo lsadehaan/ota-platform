@@ -2,7 +2,6 @@ package controlplane
 
 import (
 	"net/http"
-	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -59,41 +58,31 @@ func (a *API) getDebugCampaign(c *gin.Context) {
 		a.fail(c, err)
 		return
 	}
-	var shards []struct {
-		Status string `json:"status"`
-		Count  int64  `json:"count"`
-	}
-	if err := a.db.WithContext(ctx).Model(&db.CampaignShard{}).Select("status, count(*) AS count").
-		Where("campaign_id = ?", id).Group("status").Scan(&shards).Error; err != nil {
-		a.fail(c, err)
-		return
-	}
-	var targets, leases int64
+	var targets int64
 	if err := a.db.WithContext(ctx).Model(&db.CampaignTarget{}).Where("campaign_id = ?", id).Count(&targets).Error; err != nil {
 		a.fail(c, err)
 		return
 	}
-	if err := a.db.WithContext(ctx).Model(&db.CardLease{}).Where("campaign_id = ?", id).Count(&leases).Error; err != nil {
-		a.fail(c, err)
-		return
+	single(c, http.StatusOK, gin.H{"campaign": v, "target_count": targets, "in_memory": a.campaignWork(id)})
+}
+
+// campaignWork is what the engine has in memory for the campaign, or nil.
+func (a *API) campaignWork(id uuid.UUID) *store.CampaignWork {
+	if a.work != nil {
+		for _, w := range a.work.Work() {
+			if w.CampaignID == id.String() {
+				return &w
+			}
+		}
 	}
-	single(c, http.StatusOK, gin.H{"campaign": v, "target_count": targets, "lease_count": leases, "shards": shards})
+	return nil
 }
 
 func (a *API) getDebugQueues(c *gin.Context) {
-	var shards []struct {
-		CampaignID uuid.UUID  `json:"campaign_id"`
-		Status     string     `json:"status"`
-		Count      int64      `json:"count"`
-		Oldest     *time.Time `json:"oldest"`
+	out := gin.H{}
+	if a.work != nil {
+		out["campaigns"] = a.work.Work()
 	}
-	if err := a.db.WithContext(c.Request.Context()).Model(&db.CampaignShard{}).
-		Select("campaign_id, status, count(*) AS count, min(created_at) AS oldest").
-		Where("status <> ?", "published").Group("campaign_id, status").Scan(&shards).Error; err != nil {
-		a.fail(c, err)
-		return
-	}
-	out := gin.H{"shards": shards}
 	if a.channelStats != nil {
 		out["channel_depths"] = a.channelStats.ChannelDepths()
 	}
@@ -101,11 +90,9 @@ func (a *API) getDebugQueues(c *gin.Context) {
 }
 
 // getDebugStuck lists running campaigns whose cards are all done (the engine
-// does not close one whose totals are wrong, see its log) and shards
-// that have waited more than five minutes.
+// does not close one whose totals are wrong, see its log).
 func (a *API) getDebugStuck(c *gin.Context) {
 	ctx := c.Request.Context()
-	cutoff := time.Now().UTC().Add(-5 * time.Minute)
 	var finished []struct {
 		ID   uuid.UUID `json:"campaign_id"`
 		Name string    `json:"name"`
@@ -116,12 +103,5 @@ func (a *API) getDebugStuck(c *gin.Context) {
 		a.fail(c, err)
 		return
 	}
-	var stale []db.CampaignShard
-	if err := a.db.WithContext(ctx).Omit("Items").
-		Where("(status = 'publishing' AND updated_at < ?) OR (status = 'pending' AND created_at < ?)", cutoff, cutoff).
-		Order("created_at").Limit(100).Find(&stale).Error; err != nil {
-		a.fail(c, err)
-		return
-	}
-	single(c, http.StatusOK, gin.H{"finished_running_campaigns": finished, "stale_shards": stale})
+	single(c, http.StatusOK, gin.H{"finished_running_campaigns": finished})
 }

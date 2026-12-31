@@ -12,10 +12,22 @@ are 5,000 per second, more than the engine and its database can feed.
 
 ## The usual bottleneck
 
-It is the database, not a window. In a load test on one server with 4 dedicated x86 cores (December 2026) a
-campaign ran at about 1,000 cards per second. The server had no CPU left and Postgres used about half of it: taking
-and releasing the lease of each card, storing its state and the message history. On 4 shared ARM cores it was about
-600. A larger window changes nothing then. Give Postgres more and faster cores, and its own server first.
+It is the database, not a window. On one server with 4 dedicated x86 cores for everything (December 2026) a campaign
+ran at about 5,000 cards per second, with an empty database and with 50 million old rows alike. Postgres used 0.5 ms of
+one core per card and the engine 0.3 ms. Each send waits until it is on disk, so the speed also depends on the disk and
+on `ENGINE_ACTIVATE_WORKERS`: 192 instead of 64 gave 6,500. A larger window changes nothing then. Details:
+[benchmarks/2026-12-30-engine-storage.md](benchmarks/2026-12-30-engine-storage.md).
+
+## The engine and its database
+
+- **One engine per database.** An engine claims all cards when it starts and keeps them in memory. A second one waits
+  and says so in its log. After a normal stop the next engine starts at once; after a crash or `kill -9` it waits up to
+  15 seconds.
+- **A send is on disk before the SMS leaves**, whatever `synchronous_commit` the server has. The engine does not start
+  on a server with `fsync=off`. `synchronous_commit=off` is safe for the rest: after a crash of the server the last
+  half second of the message history can be missing.
+- **Memory**: about 17 bytes per card of a running or paused campaign, and a few hundred bytes for each card that waits
+  for an answer.
 
 ## Settings
 
@@ -28,13 +40,11 @@ and releasing the lease of each card, storing its state and the message history.
 | `SMPP_SUBMIT_TIMEOUT_SEC` | 60 | wait for a place in the window | | | too short: a card counts as failed although nothing was sent |
 | `ENGINE_RESPONSE_TIMEOUT_SEC` | 120 | wait for the receipt or the card's answer | the network is slow, or phones answer late | | too short: cards end as unknown although the answer comes. go-smsc waits up to 120 s for one delivery and tries absent phones for a day |
 | `DB_MAX_OPEN_CONNS` | 25 | connections to Postgres | they are all in use and Postgres has CPU left | Postgres has few cores | more connections than Postgres can work on make each query slower. In one measurement 80 instead of 25 changed nothing |
-| `ENGINE_ACTIVATE_WORKERS` | 64 | cards prepared at the same time | `activate` in the queues grows and there is CPU left | | database load |
+| `ENGINE_ACTIVATE_WORKERS` | 64 | cards prepared at the same time. Each waits until its send is on disk | `activate` in the queues grows and there is CPU left | | database load |
 | `ENGINE_DLR_WORKERS`, `ENGINE_MO_WORKERS` | 128, 64 | receipts and answers handled at the same time | `dlr` or `mo` in the queues grows | | database load |
 | `ENGINE_STATE_WRITER_WORKERS`, `_BATCH`, `_FLUSH_MS` | 4, 10,000, 2,000 | how card states go to the database | `card_state` in the queues grows | a shorter delay until the console shows a state | |
 | `ENGINE_MSG_WRITER_WORKERS`, `_BATCH`, `_FLUSH_MS` | 4, 10,000, 2,000 | the same for the message history | `message_log` in the queues grows | | |
-| `PLANNER_CLAIM_BATCH_SIZE` | 5,000 | cards put back at a time after a restart; the event queues hold five times as many | | memory is short | |
 | `PLANNER_POLL_INTERVAL_MS` | 500 | how often the planner looks for campaigns to start | | | |
-| `CAMPAIGN_SHARD_SIZE` | 1,000 | cards the planner loads at a time | | a paused campaign must stop sooner | |
 
 The queues are at `GET /api/v1/debug/queues` (admin).
 

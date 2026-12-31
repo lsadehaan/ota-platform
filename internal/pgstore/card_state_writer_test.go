@@ -80,7 +80,7 @@ func TestCardStateWriterRetriesInsteadOfDropping(t *testing.T) {
 	ch := make(chan pipeline.CardStateChange, 10)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go RunCardStateWriter(ctx, ch, database, CardStateWriterConfig{MaxBatch: 100, FlushInterval: 20 * time.Millisecond, FailStop: time.Minute}, zap.NewNop())
+	go RunCardStateWriter(ctx, ch, database, CardStateWriterConfig{MaxBatch: 100, FlushInterval: 20 * time.Millisecond, FailStop: time.Minute, Engine: testEngine(t, database)}, zap.NewNop())
 	w := pipeline.NewChannelCardStateWriter(pipeline.CardStateShards{ch})
 
 	restore := hideStates(t, database)

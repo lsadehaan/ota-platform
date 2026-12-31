@@ -13,15 +13,16 @@ import (
 	"ota-platform/internal/pipeline"
 )
 
-// GatewayCoordinationStore answers the gateway's two durable lookups: which
-// MT an SMSC message id belongs to, and which campaign currently holds a card.
+// GatewayCoordinationStore answers the gateway's lookups in the message log,
+// and which campaign a card is busy in.
 type GatewayCoordinationStore struct {
 	db *gorm.DB
+	*Owner
 }
 
 // NewGatewayCoordinationStore creates a GatewayCoordinationStore.
-func NewGatewayCoordinationStore(database *gorm.DB) *GatewayCoordinationStore {
-	return &GatewayCoordinationStore{db: database}
+func NewGatewayCoordinationStore(database *gorm.DB, owner *Owner) *GatewayCoordinationStore {
+	return &GatewayCoordinationStore{db: database, Owner: owner}
 }
 
 // FindMT returns the message of the last execstate.MessageLife that was
@@ -56,17 +57,4 @@ func (s *GatewayCoordinationStore) PartReceipts(ctx context.Context, msgID strin
 		return nil, fmt.Errorf("receipts of the parts: %w", err)
 	}
 	return rows, nil
-}
-
-// ActiveCampaign returns the campaign holding the card's lease, or "".
-func (s *GatewayCoordinationStore) ActiveCampaign(ctx context.Context, cardID string) (string, error) {
-	var ids []string
-	if err := s.db.WithContext(ctx).Raw(
-		`SELECT campaign_id::text FROM card_leases WHERE card_id = ?`, cardID).Scan(&ids).Error; err != nil {
-		return "", fmt.Errorf("card lease: %w", err)
-	}
-	if len(ids) == 0 {
-		return "", nil
-	}
-	return ids[0], nil
 }

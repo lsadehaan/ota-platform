@@ -1,11 +1,14 @@
 package db
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"os"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
@@ -58,4 +61,26 @@ func Connect(databaseURL string) (*gorm.DB, error) {
 	}
 
 	return db, nil
+}
+
+// ConnectDurable opens conns connections on which a commit is on disk before
+// it is reported (synchronous_commit=on). It fails on a server that does not
+// write to disk at all (fsync=off).
+func ConnectDurable(databaseURL string, conns int) (*gorm.DB, error) {
+	cfg, err := pgx.ParseConfig(databaseURL)
+	if err != nil {
+		return nil, fmt.Errorf("DATABASE_URL: %w", err)
+	}
+	cfg.RuntimeParams["synchronous_commit"] = "on"
+	sqlDB := stdlib.OpenDB(*cfg)
+	sqlDB.SetMaxOpenConns(conns)
+	sqlDB.SetMaxIdleConns(conns)
+	var fsync string
+	if err := sqlDB.QueryRow("SHOW fsync").Scan(&fsync); err != nil {
+		return nil, fmt.Errorf("connect for the card states: %w", err)
+	}
+	if fsync != "on" {
+		return nil, errors.New("the database runs with fsync=off: after a crash a card could get a command twice. Set fsync=on")
+	}
+	return gorm.Open(postgres.New(postgres.Config{Conn: sqlDB}), &gorm.Config{Logger: logger.Discard})
 }

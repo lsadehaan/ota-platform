@@ -45,16 +45,33 @@ type cardView struct {
 	BusyCampaignID *uuid.UUID `json:"busy_campaign_id"`
 }
 
+// A card is busy in the unfinished campaign that waits for its answer or is
+// between two messages to it. A lower bound for the time comes with the query
+// (unfinishedSince): the states are in a hypertable.
 const cardViewSelect = `
 	SELECT c.id, c.iccid, c.imsi, c.msisdn, c.profile_id, p.name AS profile_name, c.status,
-	       c.kvn, c.key_state, c.key_state_at, c.created_at, l.campaign_id AS busy_campaign_id
+	       c.kvn, c.key_state, c.key_state_at, c.created_at, busy.id AS busy_campaign_id
 	FROM cards c
 	JOIN profiles p ON p.id = c.profile_id
-	LEFT JOIN card_leases l ON l.card_id = c.id`
+	LEFT JOIN LATERAL (
+		SELECT cp.id FROM campaigns cp
+		JOIN campaign_targets t ON t.campaign_id = cp.id AND t.card_id = c.id
+		CROSS JOIN LATERAL (
+			SELECT s.status, s.counter, s.current_step, s.retry_count FROM card_states s
+			WHERE s.campaign_id = cp.id AND s.card_group = card_group(c.id) AND s.card_id = c.id AND s.updated_at >= ?
+			ORDER BY s.transition_seq DESC, s.updated_at DESC LIMIT 1) st
+		WHERE cp.status IN ('running', 'paused')
+		  AND (st.status IN ('awaiting_dlr', 'awaiting_por', 'awaiting_session', 'in_session') OR st.status = 'pending' AND (st.current_step > 1 OR st.retry_count > 0 OR st.counter <> 0))
+		ORDER BY cp.started_at LIMIT 1
+	) busy ON true`
 
 func (a *API) cardViews(ctx context.Context, where string, args ...any) ([]cardView, error) {
 	out := []cardView{}
-	if err := a.db.WithContext(ctx).Raw(cardViewSelect+" "+where, args...).Scan(&out).Error; err != nil {
+	since, err := a.query.UnfinishedSince(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := a.db.WithContext(ctx).Raw(cardViewSelect+" "+where, append([]any{since}, args...)...).Scan(&out).Error; err != nil {
 		return nil, err
 	}
 	for i := range out {
@@ -517,10 +534,8 @@ func (a *API) deleteCard(c *gin.Context) {
 	}
 	var busy []string
 	if err := a.db.WithContext(ctx).Raw(`
-		SELECT cp.name FROM card_leases l JOIN campaigns cp ON cp.id = l.campaign_id WHERE l.card_id = ?
-		UNION
 		SELECT cp.name FROM campaign_targets t JOIN campaigns cp ON cp.id = t.campaign_id
-		WHERE t.card_id = ? AND cp.status IN ('running', 'paused', 'scheduled')`, id, id).Scan(&busy).Error; err != nil {
+		WHERE t.card_id = ? AND cp.status IN ('running', 'paused', 'scheduled')`, id).Scan(&busy).Error; err != nil {
 		a.fail(c, err)
 		return
 	}
