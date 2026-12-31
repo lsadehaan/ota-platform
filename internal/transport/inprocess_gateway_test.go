@@ -252,7 +252,7 @@ func TestReceiptCarriesMAPError(t *testing.T) {
 }
 
 // testBus: small channels, enough for these tests.
-var testBus = pipeline.BusConfig{Events: 100, MessageLog: 100, MessageWriters: 1, CardStates: 100}
+var testBus = pipeline.BusConfig{Events: 100, Inbound: 100, MessageLog: 100, MessageWriters: 1, CardStates: 100}
 
 // restarted is the log of an engine that sent a message of three parts, had
 // the receipts of some, and was restarted.

@@ -27,9 +27,15 @@ type MessageWriterConfig struct {
 // is given up: the message log must not stop the campaigns.
 const maxMessageAttempts = 5
 
+// waitedGap is the least time between two batches of a writer for events that
+// wait. An insert of a few rows costs Postgres nearly as much as one of
+// hundreds, and under load the answers of many cards share it.
+const waitedGap = 100 * time.Millisecond
+
 // RunMessageWriter appends the message events from ch to message_events, in
-// batches: when cfg.MaxBatch is reached, at every cfg.FlushInterval, and at
-// once when an event waits for its commit (Done set).
+// batches: when cfg.MaxBatch is reached, at every cfg.FlushInterval, and when
+// an event waits for its commit (Done set) at once or waitedGap after the last
+// batch.
 func RunMessageWriter(ctx context.Context, ch <-chan pipeline.MessageEvent, database *gorm.DB, cfg MessageWriterConfig, logger *zap.Logger) {
 	meter := otel.Meter("ota-engine")
 	rowsWritten, _ := meter.Int64Counter("ota.msg_writer.rows_written",
@@ -47,12 +53,16 @@ func RunMessageWriter(ctx context.Context, ch <-chan pipeline.MessageEvent, data
 	attempts := 0
 	ticker := time.NewTicker(cfg.FlushInterval)
 	defer ticker.Stop()
+	var last time.Time        // the start of the last batch
+	var waited <-chan time.Time // set while an event waits: when to write
 
 	flush := func() {
+		waited = nil
 		if len(batch) == 0 {
 			return
 		}
 		start := time.Now()
+		last = start
 		err := insertMessageEvents(ctx, database, batch, logger)
 		if err == nil {
 			flushDuration.Record(ctx, float64(time.Since(start).Microseconds())/1000)
@@ -112,12 +122,14 @@ func RunMessageWriter(ctx context.Context, ch <-chan pipeline.MessageEvent, data
 				return
 			}
 			batch = append(batch, ev)
-			if ev.Done != nil {
-				takeQueued()
+			if len(batch) >= cfg.MaxBatch {
 				flush()
-			} else if len(batch) >= cfg.MaxBatch {
-				flush()
+			} else if ev.Done != nil && waited == nil {
+				waited = time.After(time.Until(last.Add(waitedGap)))
 			}
+		case <-waited:
+			takeQueued()
+			flush()
 		case <-ticker.C:
 			flush()
 		case <-ctx.Done():
