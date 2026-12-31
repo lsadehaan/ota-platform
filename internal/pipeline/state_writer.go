@@ -5,18 +5,18 @@ import (
 )
 
 // ChannelCardStateWriter satisfies executor.CardStateWriter by sending to a
-// channel that the batched Postgres writers read.
+// the channel of the batched Postgres writer that has the card's group.
 type ChannelCardStateWriter struct {
-	ch chan<- CardStateChange
+	shards CardStateShards
 }
 
-func NewChannelCardStateWriter(ch chan<- CardStateChange) *ChannelCardStateWriter {
-	return &ChannelCardStateWriter{ch: ch}
+func NewChannelCardStateWriter(shards CardStateShards) *ChannelCardStateWriter {
+	return &ChannelCardStateWriter{shards: shards}
 }
 
 func (w *ChannelCardStateWriter) WriteCardState(ctx context.Context, ev CardStateChange) error {
 	select {
-	case w.ch <- ev:
+	case w.shards.For(ev.CardID) <- ev:
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()

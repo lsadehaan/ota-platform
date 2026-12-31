@@ -112,7 +112,7 @@ func run(ctx context.Context, logger *zap.Logger) error {
 	logProducer := pipeline.NewLogProducer(bus.MessageLog, cfg.bus.MessageLogOff)
 	throttle := pipeline.NewThrottle()
 	windows := pipeline.NewSendWindows()
-	stateWriter := pipeline.NewChannelCardStateWriter(bus.CardStateCh)
+	stateWriter := pipeline.NewChannelCardStateWriter(bus.CardStates)
 	logProducer.RegisterDropMetric()
 
 	// 6. WebSocket hub.
@@ -240,11 +240,11 @@ func run(ctx context.Context, logger *zap.Logger) error {
 		// is stored before it left.
 		logger.Fatal("card states cannot be stored, stopping", zap.Error(err))
 	}
-	for range cfg.stateWriters {
+	for _, ch := range bus.CardStates {
 		writers.Add(1)
 		go func() {
 			defer writers.Done()
-			pgstore.RunCardStateWriter(writersCtx, bus.CardStateCh, database, stateWriterCfg, logger.Named("card-state-writer"))
+			pgstore.RunCardStateWriter(writersCtx, ch, database, stateWriterCfg, logger.Named("card-state-writer"))
 		}()
 	}
 	// One writer per message log channel (ENGINE_MSG_WRITER_WORKERS).
@@ -257,7 +257,7 @@ func run(ctx context.Context, logger *zap.Logger) error {
 	}
 
 	// 13. Campaign completion and scheduled starts.
-	go runCompletionChecker(runCtx, database, wsHub, throttle, logger.Named("completion-checker"))
+	go controlplane.RunCompletionChecker(runCtx, queryStore, wsHub, throttle, logger.Named("completion-checker"))
 	go campaignSvc.RunScheduler(runCtx)
 	go controlplane.RunRetention(runCtx, database, logger.Named("retention"))
 
@@ -374,61 +374,6 @@ func (a *wsHubAdapter) Broadcast(event *executor.WSEvent) {
 
 func (a *wsHubAdapter) BroadcastToCampaign(campaignID string, event *executor.WSEvent) {
 	a.hub.BroadcastToCampaign(campaignID, &controlplane.WSEvent{Type: event.Type, CampaignID: event.CampaignID, CardID: event.CardID, Data: event.Data})
-}
-
-// runCompletionChecker closes running campaigns whose cards are all final:
-// completed (all of them), failed (all of them) or completed_with_errors.
-func runCompletionChecker(ctx context.Context, database *gorm.DB, wsHub *controlplane.WSHub, throttle *pipeline.Throttle, logger *zap.Logger) {
-	ticker := time.NewTicker(2 * time.Second)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ticker.C:
-		case <-ctx.Done():
-			return
-		}
-		var rows []db.CampaignStatsRow
-		if err := database.WithContext(ctx).Raw(`
-			SELECT * FROM campaign_stats
-			WHERE campaign_id = ANY(ARRAY(SELECT id FROM campaigns WHERE status = 'running'))`).Scan(&rows).Error; err != nil {
-			logger.Warn("completion check", zap.Error(err))
-			continue
-		}
-		for _, st := range rows {
-			if st.Total == 0 || st.Pending+st.Queued+st.InProgress > 0 {
-				continue
-			}
-			final := "completed_with_errors"
-			switch {
-			case st.Completed == st.Total:
-				final = "completed"
-			case st.Completed == 0 && st.Failed > 0 && st.Unknown == 0:
-				final = "failed"
-			}
-			res := database.WithContext(ctx).Model(&db.Campaign{}).
-				Where("id = ? AND status = ?", st.CampaignID, "running").
-				Updates(map[string]interface{}{"status": final, "completed_at": time.Now()})
-			if res.Error != nil {
-				logger.Warn("completion check: update campaign", zap.String("campaign_id", st.CampaignID.String()), zap.Error(res.Error))
-				continue
-			}
-			if res.RowsAffected > 0 {
-				throttle.Forget(st.CampaignID.String())
-				logger.Info("campaign finished",
-					zap.String("campaign_id", st.CampaignID.String()),
-					zap.String("status", final),
-					zap.Int64("completed", st.Completed),
-					zap.Int64("failed", st.Failed),
-					zap.Int64("unknown", st.Unknown),
-				)
-				wsHub.Broadcast(&controlplane.WSEvent{
-					Type:       "campaign_completed",
-					CampaignID: st.CampaignID.String(),
-					Data:       map[string]interface{}{"status": final},
-				})
-			}
-		}
-	}
 }
 
 // watchRunningCampaigns reads the throttles and send windows of the running

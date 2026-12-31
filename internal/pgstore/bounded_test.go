@@ -71,6 +71,7 @@ func TestQueriesAreBounded(t *testing.T) {
 	}
 	t.Cleanup(func() { database.Exec(`DELETE FROM message_events WHERE card_id IN (?, ?)`, other, card) })
 	f.state(camp, card, "awaiting_por", time.Second)
+	testdb.Totals(t, database, camp)
 	m := made(card)
 	m.CampaignID = camp
 	if err := insertMessageEvents(ctx, database, []pipeline.MessageEvent{m}, nil); err != nil {

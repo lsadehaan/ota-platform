@@ -137,3 +137,21 @@ func resetSchema(database *gorm.DB) error {
 	}
 	return migrate.Through(context.Background(), database, migrate.Env{}, "")
 }
+
+// Totals writes the campaign's totals from its card states, for a test that
+// made the states itself.
+func Totals(t testing.TB, database *gorm.DB, campaign string) {
+	t.Helper()
+	for _, sql := range []string{
+		`DELETE FROM campaign_totals WHERE campaign_id = ?`,
+		`INSERT INTO campaign_totals (campaign_id, card_group, pending, queued, in_progress, completed, failed, unknown, skipped)
+		SELECT campaign_id, card_group, count(*) FILTER (WHERE status = 'pending'), count(*) FILTER (WHERE status = 'queued'),
+		       count(*) FILTER (WHERE status LIKE 'awaiting%' OR status = 'in_session'), count(*) FILTER (WHERE status = 'completed'),
+		       count(*) FILTER (WHERE status = 'failed'), count(*) FILTER (WHERE status = 'unknown'), count(*) FILTER (WHERE status = 'skipped')
+		FROM campaign_cards(?, '-infinity') GROUP BY 1, 2`,
+	} {
+		if err := database.Exec(sql, campaign).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+}

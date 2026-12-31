@@ -100,7 +100,8 @@ func (a *API) getDebugQueues(c *gin.Context) {
 	single(c, http.StatusOK, out)
 }
 
-// getDebugStuck lists running campaigns whose cards are all done and shards
+// getDebugStuck lists running campaigns whose cards are all done (the engine
+// does not close one whose totals are wrong, see its log) and shards
 // that have waited more than five minutes.
 func (a *API) getDebugStuck(c *gin.Context) {
 	ctx := c.Request.Context()
@@ -111,7 +112,7 @@ func (a *API) getDebugStuck(c *gin.Context) {
 	}
 	if err := a.db.WithContext(ctx).Raw(`
 		SELECT c.id, c.name FROM campaigns c JOIN campaign_stats s ON s.campaign_id = c.id
-		WHERE c.status = 'running' AND s.total > 0 AND s.completed + s.failed + s.skipped = s.total`).Scan(&finished).Error; err != nil {
+		WHERE c.status = 'running' AND s.total > 0 AND s.pending + s.queued + s.in_progress = 0`).Scan(&finished).Error; err != nil {
 		a.fail(c, err)
 		return
 	}

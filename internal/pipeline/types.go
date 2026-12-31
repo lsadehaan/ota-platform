@@ -1,6 +1,9 @@
 package pipeline
 
-import "time"
+import (
+	"errors"
+	"time"
+)
 
 // SendSMSMessage is produced to request sending an OTA SMS.
 type SendSMSMessage struct {
@@ -112,10 +115,16 @@ type CardStateChange struct {
 	MayHaveRun    []string  `json:"may_have_run,omitempty"`
 	// PoR that decided this state (written with it), or nil.
 	PoR *PoR `json:"por,omitempty"`
+	// Was is the status this one replaces, "" for a card's first.
+	Was string `json:"was,omitempty"`
 	// Done, when set, gets the outcome once the change is committed (or
 	// could not be): the writer flushes at once for it.
 	Done chan<- error `json:"-"`
 }
+
+// ErrCampaignEnded answers a change that was not stored because its campaign
+// was aborted.
+var ErrCampaignEnded = errors.New("the campaign was aborted")
 
 // PoR is a decoded proof of receipt (ETSI TS 102 225 response packet), as
 // stored with its message and returned by the API.

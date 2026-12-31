@@ -35,8 +35,30 @@ func hideStates(t *testing.T, database *gorm.DB) func() {
 }
 
 func stateChange(campaignID, cardID string, seq int64) pipeline.CardStateChange {
-	return pipeline.CardStateChange{CampaignID: campaignID, CardID: cardID, Status: "awaiting_dlr", CurrentStep: 1,
+	return pipeline.CardStateChange{CampaignID: campaignID, CardID: cardID, Status: "awaiting_dlr", Was: "pending", CurrentStep: 1,
 		TransitionSeq: seq, Counter: 7, Timestamp: time.Now()}
+}
+
+// startedCampaign makes a running campaign with a pending state for each card.
+func startedCampaign(t *testing.T, database *gorm.DB, cards ...string) string {
+	t.Helper()
+	id := uuid.NewString()
+	exec := func(sql string, args ...any) {
+		if err := database.Exec(sql, args...).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`INSERT INTO campaigns (id, name, status, started_at) VALUES (?, 'writer-test', 'running', now())`, id)
+	t.Cleanup(func() {
+		database.Exec(`DELETE FROM card_states WHERE campaign_id = ?`, id)
+		database.Exec(`DELETE FROM campaigns WHERE id = ?`, id)
+	})
+	for _, card := range cards {
+		exec(`INSERT INTO card_states (campaign_id, card_group, card_id, transition_seq, updated_at, status, current_step)
+			VALUES (?, card_group(?), ?, 0, now(), 'pending', 1)`, id, card, card)
+	}
+	testdb.Totals(t, database, id)
+	return id
 }
 
 func storedRows(t *testing.T, database *gorm.DB, campaignID string) int64 {
@@ -52,21 +74,21 @@ func storedRows(t *testing.T, database *gorm.DB, campaignID string) int64 {
 // a durable write returns only then. Before, the batch was logged and dropped.
 func TestCardStateWriterRetriesInsteadOfDropping(t *testing.T) {
 	database := testdb.DB(t)
-	campaignID := uuid.NewString()
-	t.Cleanup(func() { database.Exec(`DELETE FROM card_states WHERE campaign_id = ?`, campaignID) })
+	one, two := uuid.NewString(), uuid.NewString()
+	campaignID := startedCampaign(t, database, one, two)
 
 	ch := make(chan pipeline.CardStateChange, 10)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go RunCardStateWriter(ctx, ch, database, CardStateWriterConfig{MaxBatch: 100, FlushInterval: 20 * time.Millisecond, FailStop: time.Minute}, zap.NewNop())
-	w := pipeline.NewChannelCardStateWriter(ch)
+	w := pipeline.NewChannelCardStateWriter(pipeline.CardStateShards{ch})
 
 	restore := hideStates(t, database)
-	if err := w.WriteCardState(ctx, stateChange(campaignID, uuid.NewString(), 1)); err != nil {
+	if err := w.WriteCardState(ctx, stateChange(campaignID, one, 1)); err != nil {
 		t.Fatal(err)
 	}
 	durable := make(chan error, 1)
-	go func() { durable <- w.WriteCardStateDurable(ctx, stateChange(campaignID, uuid.NewString(), 1)) }()
+	go func() { durable <- w.WriteCardStateDurable(ctx, stateChange(campaignID, two, 1)) }()
 
 	select {
 	case err := <-durable:
@@ -82,8 +104,8 @@ func TestCardStateWriterRetriesInsteadOfDropping(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("durable write did not return after the database came back")
 	}
-	if n := storedRows(t, database, campaignID); n != 2 {
-		t.Fatalf("%d rows stored, want 2 (none dropped)", n)
+	if n := storedRows(t, database, campaignID); n != 4 {
+		t.Fatalf("%d rows stored, want 4 (none dropped)", n)
 	}
 }
 
@@ -101,7 +123,7 @@ func TestCardStateWriterFailStop(t *testing.T) {
 	}, zap.NewNop())
 
 	hideStates(t, database)
-	err := pipeline.NewChannelCardStateWriter(ch).WriteCardStateDurable(ctx, stateChange(uuid.NewString(), uuid.NewString(), 1))
+	err := pipeline.NewChannelCardStateWriter(pipeline.CardStateShards{ch}).WriteCardStateDurable(ctx, stateChange(uuid.NewString(), uuid.NewString(), 1))
 	if !errors.Is(err, errWriterStopped) {
 		t.Fatalf("durable write: %v, want errWriterStopped", err)
 	}

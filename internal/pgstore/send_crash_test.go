@@ -123,7 +123,7 @@ func startEngine(t *testing.T, database *gorm.DB, sms executor.Producer, campaig
 
 	events := &pushed{}
 	w := executor.NewCardWorker(database, coord, nil, time.Minute, crashKeys{}, nil, sms, discard{}, events,
-		pipeline.NewThrottle(), pipeline.NewChannelCardStateWriter(states), NewCounterStore(NewDBCounterAllocator(database)), nil, zap.NewNop())
+		pipeline.NewThrottle(), pipeline.NewChannelCardStateWriter(pipeline.CardStateShards{states}), NewCounterStore(NewDBCounterAllocator(database)), nil, zap.NewNop())
 	return &engine{w: w, events: events, stop: stop}
 }
 
@@ -153,6 +153,7 @@ func TestCrashAfterSendKeepsTheCounter(t *testing.T) {
 		VALUES (card_group(?), ?, ?, 'pending', 1, 0, 0, now())`, cardID, cardID, campaignID).Error; err != nil {
 		t.Fatal(err)
 	}
+	testdb.Totals(t, database, campaignID)
 
 	// First engine: sends the command, then dies before a periodic flush.
 	sms := &crashSMS{t: t, db: database}

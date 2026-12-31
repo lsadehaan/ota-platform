@@ -16,6 +16,7 @@ import (
 	"ota-platform/internal/db"
 	"ota-platform/internal/execstate"
 	"ota-platform/internal/pipeline"
+	"ota-platform/internal/store"
 )
 
 const (
@@ -141,7 +142,7 @@ func (cs *CampaignService) createShards(ctx context.Context, tx *gorm.DB, campai
 func (cs *CampaignService) StartCampaign(ctx context.Context, id uuid.UUID) error {
 	now := time.Now()
 	var cmds []db.CampaignCommand
-	var cards int
+	var cards int64
 	err := cs.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		camp, err := lockCampaign(ctx, tx, id)
 		if err != nil {
@@ -168,11 +169,13 @@ func (cs *CampaignService) StartCampaign(ctx context.Context, id uuid.UUID) erro
 			return err
 		}
 		cs.cacheCommands(ctx, id, cmds)
+		if cards, err = cs.query.InitializeCampaign(ctx, tx, id, first, now); err != nil {
+			return err
+		}
+		if cards == 0 {
+			return errInvalid("The campaign has no target cards.")
+		}
 		return forEachTargetBatch(ctx, tx, id, cs.shardSize, func(batch []uuid.UUID) error {
-			cards += len(batch)
-			if err := cs.query.InitializeCampaign(ctx, tx, id, batch, first, now); err != nil {
-				return err
-			}
 			events := make([]pipeline.CardEvent, 0, len(batch))
 			for _, cardID := range batch {
 				events = append(events, activation(id, cardID, first, 0, now))
@@ -180,14 +183,11 @@ func (cs *CampaignService) StartCampaign(ctx context.Context, id uuid.UUID) erro
 			return cs.createShards(ctx, tx, id, events)
 		})
 	})
-	if err == nil && cards == 0 {
-		err = errInvalid("The campaign has no target cards.")
-	}
 	if err != nil {
 		return err
 	}
 	cs.announce(ctx, id, "running")
-	cs.logger.Info("campaign started", zap.String("campaign_id", id.String()), zap.Int("cards", cards))
+	cs.logger.Info("campaign started", zap.String("campaign_id", id.String()), zap.Int64("cards", cards))
 	return nil
 }
 
@@ -310,6 +310,12 @@ func (cs *CampaignService) RetryFailed(ctx context.Context, id uuid.UUID) error 
 		}
 		first := cmds[0].Sequence
 		reset, err := cs.query.ResetFailedCards(ctx, tx, id, first, now)
+		var differ *store.TotalsError
+		if errors.As(err, &differ) {
+			cs.logger.Warn("retry refused", zap.String("campaign_id", id.String()), zap.Error(err))
+			return errConflict("%d of the campaign's %d cards are no longer stored in detail, so it cannot be retried.",
+				differ.Totals.Total-differ.States.Total, differ.Totals.Total)
+		}
 		if err != nil {
 			return err
 		}
