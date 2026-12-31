@@ -129,6 +129,12 @@ type CardWorker struct {
 	// DB reads (~200k reads eliminated per 200k-card campaign).
 	cardKeyCache *shardedCache[*keystore.CardKeyMaterial]
 
+	// refusals are the cards whose SMS the SMSC does not take at the moment
+	// (back-pressure). Such a card waits instead of using up its attempts, for
+	// at most refusedFor per attempt.
+	refusals   *shardedCache[refusal]
+	refusedFor time.Duration
+
 	// scp81 connects SCP81 campaigns (campaign_type scp81) to the admin
 	// server; nil when SCP81 is off.
 	scp81 SCP81Hook
@@ -137,6 +143,19 @@ type CardWorker struct {
 	// records the key checks; nil: key_rotation and key_check campaigns fail.
 	rotation KeyRotator
 }
+
+// refusal is a card that waits because the SMSC refuses its SMS for now.
+type refusal struct {
+	campaignID string
+	step       int
+	since      time.Time
+	wait       time.Duration // before the last try
+}
+
+const (
+	defaultRefusedFor = 10 * time.Minute
+	maxRefusedWait    = 30 * time.Second
+)
 
 // KeyRotator is the key store side of key_rotation and key_check campaigns
 // (internal/keyrotation).
@@ -278,6 +297,8 @@ func NewCardWorker(database *gorm.DB, coord CoordinationStore, leases LeaseStore
 		cacheHits:       cacheHits,
 		cacheMisses:     cacheMisses,
 		cardKeyCache:    newShardedCache[*keystore.CardKeyMaterial](),
+		refusals:        newShardedCache[refusal](),
+		refusedFor:      defaultRefusedFor,
 	}
 }
 
@@ -1089,9 +1110,10 @@ func (w *CardWorker) handleTimeout(ctx context.Context, event *pipeline.CardEven
 // ends the card: failed, or unknown if the command may have run on the card.
 // mayHaveRun says so for the attempt that just ended; then the command is sent
 // again only if the card checks the counter and so refuses a second copy.
-// noOutcome: the attempt counted no stage outcome (back-pressure), so ending the
-// card counts it as failed.
-func (w *CardWorker) retryOrFail(ctx context.Context, campaignID, cardID, errText string, mayHaveRun, noOutcome bool) error {
+// refused: the SMSC does not take the SMS at the moment (back-pressure). The card
+// waits and tries again without using up an attempt, until refusedFor is over. No
+// stage outcome was counted, so ending the card counts it as failed.
+func (w *CardWorker) retryOrFail(ctx context.Context, campaignID, cardID, errText string, mayHaveRun, refused bool) error {
 	state, err := w.coord.GetCardState(ctx, campaignID, cardID)
 	if err != nil {
 		return fmt.Errorf("get card state: %w", err)
@@ -1103,6 +1125,26 @@ func (w *CardWorker) retryOrFail(ctx context.Context, campaignID, cardID, errTex
 	if err != nil {
 		return fmt.Errorf("load campaign context: %w", err)
 	}
+	if refused {
+		if wait, ok := w.refusedWait(campaignID, cardID, state.CurrentStep); ok {
+			next := *state
+			next.Status = "pending"
+			if err := w.transition(ctx, campaignID, cardID, state, next, fmt.Sprintf("%s; trying again in %s", errText, wait), time.Now(), nil); err != nil {
+				return err
+			}
+			w.queueActivation(ctx, wait, pipeline.CardEvent{
+				Type:       "card.activate",
+				EventID:    uuid.New().String(),
+				CardID:     cardID,
+				CampaignID: campaignID,
+				Step:       state.CurrentStep,
+				RetryCount: state.RetryCount,
+				Timestamp:  time.Now(),
+			})
+			return nil
+		}
+	}
+	w.refusals.Delete(cardID)
 	// An SCP81 trigger changes nothing on the card.
 	if mayHaveRun && campaignCtx.params.CampaignType != "scp81" {
 		s := *state
@@ -1127,7 +1169,7 @@ func (w *CardWorker) retryOrFail(ctx context.Context, campaignID, cardID, errTex
 			zap.Int("attempt", next.RetryCount+1),
 			zap.String("reason", errText),
 		)
-		w.queueActivation(ctx, pipeline.CardEvent{
+		w.queueActivation(ctx, 0, pipeline.CardEvent{
 			Type:       "card.activate",
 			EventID:    uuid.New().String(),
 			CardID:     cardID,
@@ -1138,12 +1180,28 @@ func (w *CardWorker) retryOrFail(ctx context.Context, campaignID, cardID, errTex
 		})
 		return nil
 	}
-	if noOutcome {
+	if refused {
 		// the last SMS was refused with back-pressure and is not sent again
 		w.stage.Count(ctx, stagemetrics.Failed)
 	}
 	// finish turns failed into unknown for a command that may have run.
 	return w.finish(ctx, campaignID, cardID, state, "failed", state.CurrentStep, state.RetryCount, state.LastMsgID, errText)
+}
+
+// refusedWait returns how long a card waits after the SMSC refused its SMS for
+// now: 1 second, twice as long each time, at most maxRefusedWait. It is false when
+// the SMSC has refused this attempt for refusedFor.
+func (w *CardWorker) refusedWait(campaignID, cardID string, step int) (time.Duration, bool) {
+	r, ok := w.refusals.Load(cardID)
+	if !ok || r.campaignID != campaignID || r.step != step {
+		r = refusal{campaignID: campaignID, step: step, since: time.Now()}
+	}
+	if time.Since(r.since) >= w.refusedFor {
+		return 0, false
+	}
+	r.wait = min(max(2*r.wait, time.Second), maxRefusedWait)
+	w.refusals.Store(cardID, r)
+	return r.wait, true
 }
 
 // advanceOrComplete activates the card's next step or completes the card.
@@ -1172,7 +1230,7 @@ func (w *CardWorker) toStep(ctx context.Context, campaignID, cardID string, stat
 	if err := w.transition(ctx, campaignID, cardID, state, next, note, time.Now(), nil); err != nil {
 		return err
 	}
-	w.queueActivation(ctx, pipeline.CardEvent{
+	w.queueActivation(ctx, 0, pipeline.CardEvent{
 		Type:       "card.activate",
 		EventID:    uuid.New().String(),
 		CardID:     cardID,
@@ -1186,8 +1244,8 @@ func (w *CardWorker) toStep(ctx context.Context, campaignID, cardID string, stat
 // queueActivation queues an activation the engine raises itself (a resend,
 // the next step, a queued card's turn). For a throttled campaign it is due at
 // the campaign's next free slot: the card waits, it is never failed for the
-// throttle.
-func (w *CardWorker) queueActivation(ctx context.Context, ev pipeline.CardEvent) {
+// throttle. It is not due before wait is over.
+func (w *CardWorker) queueActivation(ctx context.Context, wait time.Duration, ev pipeline.CardEvent) {
 	// The throttle knows a changed rate; the cached one only stands in until
 	// the engine has read it.
 	fallback := 0
@@ -1197,7 +1255,7 @@ func (w *CardWorker) queueActivation(ctx context.Context, ev pipeline.CardEvent)
 	} else if perSec := cc.params.ThrottleSMSPerSec; perSec != nil {
 		fallback = *perSec
 	}
-	w.events.Push(ev, time.Now().Add(w.throttle.Reserve(ev.CampaignID, fallback)))
+	w.events.Push(ev, time.Now().Add(max(wait, w.throttle.Reserve(ev.CampaignID, fallback))))
 }
 
 // finish puts the card in a final state for the campaign, releases the card
@@ -1242,6 +1300,7 @@ func (w *CardWorker) end(ctx context.Context, campaignID, cardID string, prev *e
 	}
 	w.telemetry.recordCardProcessed(ctx, status)
 	w.cardKeyCache.Delete(cardID)
+	w.refusals.Delete(cardID)
 	w.counterStore.EvictCard(cardID)
 	if w.scp81 != nil {
 		w.scp81.Release(campaignID, cardID)
@@ -1271,7 +1330,7 @@ func (w *CardWorker) releaseCard(ctx context.Context, campaignID, cardID string)
 }
 
 func (w *CardWorker) wake(ctx context.Context, q QueuedCard) {
-	w.queueActivation(ctx, pipeline.CardEvent{
+	w.queueActivation(ctx, 0, pipeline.CardEvent{
 		Type:       "card.activate",
 		EventID:    uuid.New().String(),
 		CardID:     q.CardID,
@@ -1694,9 +1753,12 @@ func (w *CardWorker) InvalidateCampaignCache(campaignID string) {
 	w.campaignCache.Delete(campaignID)
 }
 
-// ForgetCards drops the cached keys of the cards that gone names: another
+// ForgetCards drops what is remembered of the cards that gone names: another
 // engine works on them now and can change their keys.
-func (w *CardWorker) ForgetCards(gone func(cardID string) bool) { w.cardKeyCache.DeleteFunc(gone) }
+func (w *CardWorker) ForgetCards(gone func(cardID string) bool) {
+	w.cardKeyCache.DeleteFunc(gone)
+	w.refusals.DeleteFunc(gone)
+}
 
 // StartCacheSweeper runs a background goroutine that periodically evicts
 // expired campaign context entries. Call once at startup; stops when ctx
