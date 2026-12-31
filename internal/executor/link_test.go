@@ -92,6 +92,14 @@ func TestHeldCardsKeepTheRate(t *testing.T) {
 	}
 	held := h.activations()
 	gate.SetLink(true)
+	h.coord.status["camp"] = "paused"
+	for _, ev := range held {
+		h.handle(ev)
+	}
+	if n := h.w.throttle.Queued(); n != 0 {
+		t.Errorf("%d cards of a paused campaign took a place", n)
+	}
+	h.coord.status["camp"] = "running"
 	for _, ev := range held {
 		h.handle(ev)
 	}

@@ -351,15 +351,6 @@ func (w *CardWorker) HandleCardEvent(ctx context.Context, event *pipeline.CardEv
 		return nil
 	}
 
-	if event.Held {
-		// It waited past its place in the rate, with many others: it gets a new one.
-		leave()
-		again := *event
-		again.Held, again.Taken = false, nil
-		w.queueActivation(ctx, 0, again)
-		return nil
-	}
-
 	var out *outgoingSMS
 	unlock := lockCard(event.CardID)
 	if handleErr = w.applyStored(ctx, event.CardID); handleErr != nil {
@@ -463,6 +454,13 @@ func (w *CardWorker) handleActivate(ctx context.Context, event *pipeline.CardEve
 			zap.String("campaign_id", event.CampaignID),
 			zap.String("status", status),
 		)
+		return nil, nil
+	}
+	if event.Held {
+		// It waited past its place in the rate, with many others: it gets a new one.
+		again := *event
+		again.Held, again.Taken = false, nil
+		w.queueActivation(ctx, 0, again)
 		return nil, nil
 	}
 
