@@ -3,6 +3,7 @@ package executor
 import (
 	"testing"
 
+	"ota-platform/internal/execstate"
 	"ota-platform/internal/pipeline"
 )
 
@@ -109,4 +110,34 @@ func TestStoredReceipt(t *testing.T) {
 			}
 		})
 	}
+}
+
+// If the stored answer cannot be applied, everything else about the card waits
+// until it can.
+func TestStoredAnswerIsTriedAgain(t *testing.T) {
+	h := newHarness(t, 3, "camp")
+	h.activate("camp", "card1", 0)
+	mt := h.state("camp", "card1").LastMsgID
+	h.packets()
+	h.events.take()
+	h.leases.stored = map[string][]pipeline.CardEvent{"card1": {{Type: "card.stored_answer", Stored: true, CampaignID: "camp",
+		CardID: "card1", MsgID: mt, PoR: &pipeline.PoR{OK: true, Counter: "0000000001", Transport: "mo_sms"}}}}
+	commands := h.coord.cmds["camp"]
+	h.coord.cmds["camp"] = []execstate.CampaignCommandCache{} // the campaign cannot be read
+	h.w.InvalidateCampaignCache("camp")
+	timeout := pipeline.CardEvent{Type: "card.response_timeout", CampaignID: "camp", CardID: "card1", MsgID: mt}
+	if err := h.w.HandleCardEvent(t.Context(), &timeout); err == nil {
+		t.Fatal("no error")
+	}
+	if st := h.state("camp", "card1").Status; st != "awaiting_dlr" {
+		t.Fatalf("status %s, want awaiting_dlr", st)
+	}
+	queued := h.events.take()
+	h.coord.cmds["camp"] = commands
+	h.w.InvalidateCampaignCache("camp")
+	if len(queued) != 1 {
+		t.Fatalf("queued: %+v", queued)
+	}
+	h.handle(queued[0].(pipeline.CardEvent))
+	h.expect("completed", "")
 }

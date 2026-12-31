@@ -349,7 +349,16 @@ func (w *CardWorker) HandleCardEvent(ctx context.Context, event *pipeline.CardEv
 
 	var out *outgoingSMS
 	unlock := lockCard(event.CardID)
-	w.applyStored(ctx, event.CardID)
+	if handleErr = w.applyStored(ctx, event.CardID); handleErr != nil {
+		unlock()
+		leave()
+		if event.Type != "card.stored" { // the sweeper sends that one again
+			again := *event
+			again.Taken = nil
+			w.events.Push(again, time.Now().Add(linkRecheck))
+		}
+		return handleErr
+	}
 	switch event.Type {
 	case "card.stored": // only for applyStored
 	case "card.activate":
