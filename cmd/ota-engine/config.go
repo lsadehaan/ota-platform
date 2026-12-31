@@ -7,6 +7,7 @@ import (
 
 	"github.com/idnteq/go-smsc/smpp"
 
+	"ota-platform/internal/cluster"
 	"ota-platform/internal/config"
 	"ota-platform/internal/pgstore"
 	"ota-platform/internal/pipeline"
@@ -18,6 +19,8 @@ import (
 // (DATABASE_URL, DB_*) and the API (controlplane.NewAPI).
 type engineConfig struct {
 	apiAddrs []string // OTA_API_ADDR
+
+	cluster *cluster.Config // nil: no other engines
 
 	smpp smpp.Config
 	pool smpp.PoolConfig
@@ -45,6 +48,7 @@ func loadConfig() (engineConfig, error) {
 	e.Removed("CAMPAIGN_SHARD_SIZE", "nothing: the engine keeps its cards in memory")
 
 	cfg := engineConfig{
+		cluster: cluster.ConfigFromEnv(e),
 		smpp: smpp.Config{
 			Host:           e.Required("SMPP_HOST"),
 			Port:           e.Port("SMPP_PORT", 2775),
@@ -58,7 +62,7 @@ func loadConfig() (engineConfig, error) {
 			// operator's SMSC see docs/tuning.md.
 			Connections:      e.Int("SMPP_CONNECTIONS", 1),
 			WindowSize:       e.Int("SMPP_WINDOW_SIZE", 100),
-			DeliverWorkers:   e.Int("SMPP_DELIVER_WORKERS", 32),
+			DeliverWorkers:   e.Int("SMPP_DELIVER_WORKERS", 256),
 			DeliverQueueSize: e.Int("SMPP_DELIVER_QUEUE_SIZE", 25000),
 			SubmitTimeout:    e.Duration("SMPP_SUBMIT_TIMEOUT_SEC", 60, time.Second),
 		},
@@ -83,12 +87,12 @@ func loadConfig() (engineConfig, error) {
 	for _, a := range strings.Split(e.String("OTA_API_ADDR", ":8080"), ",") {
 		cfg.apiAddrs = append(cfg.apiAddrs, strings.TrimSpace(a))
 	}
+	// The cards that wait between the planner and the workers have passed the
+	// throttle, so a new rate cap does not hold them back: about a second's worth.
 	// The writer channels get larger buffers to absorb bursts: each card
 	// generates ~4 message log events and ~2 state changes.
-	// Receipts and answers have none: one that no worker has in hand is not
-	// acknowledged, so the SMSC keeps it and sends it again after a crash.
 	cfg.bus = pipeline.BusConfig{
-		Events:         e.Int("ENGINE_CHANNEL_BUFFER", 25000),
+		Events:         e.Int("ENGINE_CHANNEL_BUFFER", 2000),
 		MessageLog:     e.Int("ENGINE_MSG_LOG_BUFFER", 100000),
 		MessageLogOff:  e.Bool("ENGINE_MSG_LOG_DISABLED"),
 		MessageWriters: e.Int("ENGINE_MSG_WRITER_WORKERS", 4),

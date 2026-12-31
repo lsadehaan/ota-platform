@@ -1,6 +1,7 @@
 package controlplane
 
 import (
+	"fmt"
 	"net/http"
 	"sort"
 	"strconv"
@@ -10,6 +11,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 
+	"ota-platform/internal/cardgroup"
 	"ota-platform/internal/pipeline"
 	"ota-platform/internal/store"
 )
@@ -161,8 +163,16 @@ func (a *API) getSystemHealth(c *gin.Context) {
 		dbc.Status, dbc.Details = "down", err.Error()
 	}
 	components := []component{dbc}
+	for _, e := range a.engineViews() {
+		// Without a link the engine leaves its cards to the others.
+		comp := component{Name: "engine " + e.Name, Status: "up", Details: fmt.Sprintf("%d of %d card groups", e.CardGroups, cardgroup.Count)}
+		if !e.CanSend {
+			comp.Status, comp.Details = "down", comp.Details+", no link to the SMSC"
+		}
+		components = append(components, comp)
+	}
 	if a.channelStats != nil {
-		depths := a.channelStats.ChannelDepths()
+		depths := a.state(c.Request.Context()).ChannelDepths
 		parts := make([]string, 0, len(depths))
 		for name, n := range depths {
 			parts = append(parts, name+"="+strconv.Itoa(n))

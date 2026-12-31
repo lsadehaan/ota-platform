@@ -72,27 +72,15 @@ func (a *API) smscLinkView(ctx context.Context) (smscLinkView, error) {
 		RateCapSMSPerSec: row.RateCap, State: "not_bound"}
 	if a.smsc != nil {
 		v.SMSCLinkInfo = a.smsc.Info()
-		v.ActiveConnections = a.smsc.ActiveConnections()
-		v.WindowInUse = a.smsc.WindowInUse()
-		v.WindowCapacity = a.smsc.WindowCapacity()
-		switch {
-		case v.ActiveConnections >= v.Connections && v.Connections > 0:
-			v.State = "bound"
-		case v.ActiveConnections > 0:
-			v.State = "partly_bound"
-		}
 	}
-	if a.queueDepth != nil {
-		v.QueueDepth = a.queueDepth()
-	}
+	st := a.state(ctx)
+	v.Connections, v.ActiveConnections = st.Connections, st.ActiveConnections
+	v.WindowInUse, v.WindowCapacity, v.QueueDepth, v.LimitedBy = st.WindowInUse, st.WindowCapacity, st.QueueDepth, st.LimitedBy
 	switch {
-	case v.ActiveConnections > 0 && v.WindowInUse >= int64(v.ActiveConnections*v.WindowSize) &&
-		(v.QueueDepth > 0 || v.ActiveConnections < v.Connections):
-		// There is a sender for every place of all connections: with one of them
-		// down, senders wait although the queue in front of them is empty.
-		v.LimitedBy = "window"
-	case v.QueueDepth > 0 && a.throttle != nil && a.throttle.Queued() > 0:
-		v.LimitedBy = "rate"
+	case v.ActiveConnections >= v.Connections && v.Connections > 0:
+		v.State = "bound"
+	case v.ActiveConnections > 0:
+		v.State = "partly_bound"
 	}
 	return v, nil
 }

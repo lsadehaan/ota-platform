@@ -330,7 +330,7 @@ func (m *Manager) startSession(ctx context.Context, s *session, announce bool) {
 		m.logger.Warn("scp81: record session", zap.Error(err))
 	}
 	if announce {
-		m.publish(s.p, s.id, EventSessionStarted, false, false, "")
+		m.publish(s.p, s.id, EventSessionStarted, false, false, "", nil)
 	}
 	m.logger.Info("scp81: session started", zap.String("session_id", s.id), zap.String("card_id", s.p.cardID),
 		zap.String("campaign_id", s.p.campaignID), zap.String("key", s.info.Ref.String()),

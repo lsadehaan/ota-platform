@@ -1,6 +1,7 @@
 package controlplane
 
 import (
+	"context"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -63,30 +64,23 @@ func (a *API) getDebugCampaign(c *gin.Context) {
 		a.fail(c, err)
 		return
 	}
-	single(c, http.StatusOK, gin.H{"campaign": v, "target_count": targets, "in_memory": a.campaignWork(id)})
+	single(c, http.StatusOK, gin.H{"campaign": v, "target_count": targets, "in_memory": a.campaignWork(ctx, id)})
 }
 
-// campaignWork is what the engine has in memory for the campaign, or nil.
-func (a *API) campaignWork(id uuid.UUID) *store.CampaignWork {
-	if a.work != nil {
-		for _, w := range a.work.Work() {
-			if w.CampaignID == id.String() {
-				return &w
-			}
+// campaignWork is what the engines have in memory for the campaign, or nil.
+func (a *API) campaignWork(ctx context.Context, id uuid.UUID) *store.CampaignWork {
+	for _, w := range a.state(ctx).Work {
+		if w.CampaignID == id.String() {
+			return &w
 		}
 	}
 	return nil
 }
 
+// getDebugQueues adds up what the engines have in memory.
 func (a *API) getDebugQueues(c *gin.Context) {
-	out := gin.H{}
-	if a.work != nil {
-		out["campaigns"] = a.work.Work()
-	}
-	if a.channelStats != nil {
-		out["channel_depths"] = a.channelStats.ChannelDepths()
-	}
-	single(c, http.StatusOK, out)
+	st := a.state(c.Request.Context())
+	single(c, http.StatusOK, gin.H{"campaigns": st.Work, "channel_depths": st.ChannelDepths, "engines": a.engineViews()})
 }
 
 // getDebugStuck lists running campaigns whose cards are all done (the engine

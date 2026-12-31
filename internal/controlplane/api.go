@@ -24,6 +24,7 @@ import (
 	"go.uber.org/zap"
 	"gorm.io/gorm"
 
+	"ota-platform/internal/cluster"
 	"ota-platform/internal/db"
 	"ota-platform/internal/geo"
 	"ota-platform/internal/integration"
@@ -56,6 +57,7 @@ type API struct {
 	keyUseMu   sync.Mutex
 	keyUseSeen map[uuid.UUID]time.Time // last_used_at writes, at most once a minute per key
 
+	peers        *cluster.Peers // nil: tests without engines
 	channelStats ChannelStats
 	work         CardWork              // nil: the debug pages leave it out
 	throttle     *pipeline.Throttle    // nil: a changed throttle applies at the next read of the running campaigns

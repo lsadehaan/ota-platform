@@ -22,14 +22,47 @@ answer in an SMS of its own. Details:
 
 ## The engine and its database
 
-- **One engine per database.** An engine claims all cards when it starts and keeps them in memory. A second one waits
-  and says so in its log. After a normal stop the next engine starts at once; after a crash or `kill -9` it waits up to
-  15 seconds.
+- **Several engines** share the cards of a database in equal parts, for failover and for more CPU
+  ([below](#several-engines)). An engine without `OTA_CLUSTER_URL` works alone: a second one waits and says so in its log.
 - **A send is on disk before the SMS leaves**, whatever `synchronous_commit` the server has. The engine does not start
   on a server with `fsync=off`. `synchronous_commit=off` is safe for the rest: after a crash of the server the last
   half second of the message history can be missing.
 - **Memory**: about 17 bytes per card of a running or paused campaign, and a few hundred bytes for each card that waits
   for an answer.
+
+## Several engines
+
+Start each with the same database and the same `OTA_CLUSTER_KEY`, and tell it where the others reach it:
+
+| Setting | |
+|---|---|
+| `OTA_CLUSTER_URL` | where the other engines reach this one, e.g. `http://10.0.0.5:8081` |
+| `OTA_CLUSTER_ADDR` | where it listens for them, default `:8081`. Private network only |
+| `OTA_CLUSTER_KEY` | the same secret on every engine, at least 32 characters: `openssl rand -hex 32` |
+| `OTA_INSTANCE` | a name for each, shown on the health page and in the log |
+
+- An engine that starts finds the others in the database and gets its part of the cards within seconds. After a normal
+  stop the others take them over at once, after a crash when the claim ends, up to 15 seconds later.
+- **A second engine is for failover, not for speed.** Postgres is the limit: with 4 vCPU of its own it was full at about 10,000 to 11,700
+  cards/s with one engine, and at 8,400 to 8,800 with four, because every engine stores its own, smaller batches. More
+  engines help only where the engine's CPU is short: held to 1 vCPU each, one did 3,700 cards/s, two 5,000, four
+  8,200 ([measurements](benchmarks/2026-12-30-engine-storage.md#several-engines)).
+- **All engines bind with the same `system_id`** (`SMPP_SYSTEM_ID`), each with its own session. An SMSC sends the receipt
+  for an SMS only to the account that sent it. With an account per engine the receipts of an engine that has died would wait
+  until it is back, and its cards would time out. go-smsc allows several sessions per account from 0.6.
+  A session that hangs gets its part of the receipts until the SMSC closes it, so the SMSC should notice soon: go-smsc
+  with `GW_ENQUIRE_LINK_SEC=3` and `GW_IDLE_TIMEOUT_SEC=10`. With its defaults a hung engine stopped the campaign for at least two
+  minutes in our test.
+  `SMPP_WINDOW_SIZE` counts for each engine, a rate cap for all together.
+- An engine without a link to the SMSC for 30 seconds leaves its cards to those that have one.
+- The console and the API work at any engine. A pause made at one engine reaches the others in half a second at most, a
+  new throttle, send window or rate cap in 2 seconds. What is on its way to the link by then, up to 4,000 SMS per engine,
+  still goes out at the old speed.
+- While cards change their engine the engines together send less than the rate cap or throttle allows, never more.
+- The clocks of the engines may differ by 30 seconds at most.
+- Each engine opens up to `DB_MAX_OPEN_CONNS` connections to Postgres, and `ENGINE_STATE_WRITER_WORKERS` more for the card
+  states. An engine does not start if `max_connections` of Postgres is too low for that many engines: with the defaults,
+  100 is enough for three.
 
 ## Settings
 
@@ -43,6 +76,8 @@ answer in an SMS of its own. Details:
 | `ENGINE_RESPONSE_TIMEOUT_SEC` | 120 | wait for the receipt or the card's answer | the network is slow, or phones answer late | | too short: cards end as unknown although the answer comes. go-smsc waits up to 120 s for one delivery and tries absent phones for a day |
 | `DB_MAX_OPEN_CONNS` | 25 | connections to Postgres. They stay open: a new one costs Postgres more than most queries | they are all in use and Postgres has CPU left | Postgres has few cores | more connections than Postgres can work on make each query slower. In one measurement 80 instead of 25 changed nothing |
 | `ENGINE_ACTIVATE_WORKERS` | 192 | cards prepared at the same time. Each waits until its send is on disk | the disk is slow and there is CPU left | the time per card matters more than the campaign | more sends share one write to the disk, and each waits a little longer: 192 instead of 64 gave 20 per cent more cards per second, and half of the cards were done in 0.13 s instead of 0.09 s, or in 0.6 s instead of 0.25 s with two commands and answers |
+| `ENGINE_CHANNEL_BUFFER` | 2,000 | cards between the planner and the workers, and SMS between the workers and the SMSC link | | | with more, a new rate cap or throttle takes effect later: these cards have passed it already. 25,000 was not faster, 500 was 8 per cent slower |
+| `SMPP_DELIVER_WORKERS` | 256 | receipts and answers handled at the same time per connection. One that waits for a card that changes its engine holds up a worker for up to 2 seconds | receipts come late during a takeover | | |
 | `ENGINE_DLR_WORKERS`, `ENGINE_MO_WORKERS` | 1024 | receipts and answers handled at the same time. They mostly wait for the disk | | | memory, a few KB each. The SMSC gets its acknowledgement when a worker has the message: after a crash it sends the others again |
 | `ENGINE_STATE_WRITER_WORKERS`, `_BATCH`, `_FLUSH_MS` | 4, 10,000, 2,000 | how card states go to the database | `card_state` in the queues grows | a shorter delay until the console shows a state | |
 | `ENGINE_MSG_WRITER_WORKERS`, `_BATCH`, `_FLUSH_MS` | 4, 10,000, 2,000 | the same for the message history | `message_log` in the queues grows | | |

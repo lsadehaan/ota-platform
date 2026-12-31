@@ -13,6 +13,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -46,6 +47,7 @@ type smsc struct {
 	down         atomic.Bool
 	mu           sync.Mutex
 	links        []*link
+	shut         map[string]bool // system_ids that may not bind
 	received     atomic.Int64
 	refused      atomic.Int64
 	broken       atomic.Int64
@@ -57,6 +59,7 @@ type smsc struct {
 
 type link struct {
 	conn    net.Conn
+	system  string // system_id of the bind
 	write   sync.Mutex
 	mu      sync.Mutex
 	waiting map[uint32]chan bool // deliver_sm without a response, by sequence number
@@ -124,6 +127,8 @@ func (s *smsc) serve(l *link) {
 		switch pdu.CommandID {
 		case smpp.CmdBindTransceiver:
 			resp.Body = smpp.WriteCStringBytes("SIMCARD")
+			id, _, _ := bytes.Cut(pdu.Body, []byte{0})
+			l.system = string(id)
 			// The answer first: nothing may come before it.
 			if l.send(resp) != nil || !s.bind(l) {
 				return
@@ -178,7 +183,7 @@ func read(r io.Reader) (*smpp.PDU, error) {
 func (s *smsc) bind(l *link) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.down.Load() {
+	if s.down.Load() || s.shut[l.system] {
 		return false
 	}
 	s.links = append(s.links, l)
@@ -238,7 +243,7 @@ func (s *smsc) deliver(from *link, id, number string, ud []byte) {
 	}
 	now := time.Now().Format("0601021504")
 	receipt := fmt.Sprintf("id:%s sub:001 dlvrd:001 submit date:%s done date:%s stat:DELIVRD err:000 text:", id, now, now)
-	body := deliverSM("", number, 0x04, []byte(receipt))
+	body := deliverSM(number, "357", 0x04, []byte(receipt))
 	viaSubmit := por != nil && cmd.spi2&0x20 != 0
 	if por != nil && !viaSubmit {
 		// SMS-DELIVER-REPORT with TP-PID, TP-DCS and TP-UD.
@@ -342,12 +347,28 @@ func (s *smsc) outage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "s: seconds", http.StatusBadRequest)
 		return
 	}
+	// Of one engine, by its system_id, or of all.
+	id := r.FormValue("system_id")
+	allow := func(ok bool) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if id == "" {
+			s.down.Store(!ok)
+			return
+		}
+		if s.shut == nil {
+			s.shut = map[string]bool{}
+		}
+		s.shut[id] = !ok
+	}
+	allow(false)
 	s.mu.Lock()
-	s.down.Store(true)
 	links := append([]*link(nil), s.links...)
 	s.mu.Unlock()
 	for _, l := range links {
-		_ = l.conn.Close()
+		if id == "" || l.system == id {
+			_ = l.conn.Close()
+		}
 	}
-	time.AfterFunc(time.Duration(sec)*time.Second, func() { s.down.Store(false) })
+	time.AfterFunc(time.Duration(sec)*time.Second, func() { allow(true) })
 }

@@ -47,7 +47,7 @@ func TestSlowSMSCDoesNotDeadlock(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	bus := pipeline.NewBus(pipeline.BusConfig{Events: 2, Inbound: 2, MessageLog: 1000, MessageWriters: 1, CardStates: 1000})
+	bus := pipeline.NewBus(pipeline.BusConfig{Events: 2, MessageLog: 1000, MessageWriters: 1, CardStates: 1000})
 	go bus.FollowUps.Run(ctx)
 
 	coord := newMemCoord()
@@ -58,7 +58,7 @@ func TestSlowSMSCDoesNotDeadlock(t *testing.T) {
 	gw := transport.NewInProcessGateway(
 		smpp.Config{Host: "127.0.0.1", Port: smsc.port, SystemID: "test", Password: "test", EnquireLinkSec: 30},
 		smpp.PoolConfig{Connections: 1, WindowSize: 2, DeliverWorkers: 1, DeliverQueueSize: 1, SubmitTimeout: 3 * time.Second},
-		bus, noMT{}, noMSISDN{}, zap.NewNop())
+		bus, noMT{}, alone{}, noMSISDN{}, zap.NewNop())
 	if err := gw.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -308,6 +308,16 @@ func (discard) PublishDurable(context.Context, pipeline.MessageEvent) error {
 	return nil
 }
 func (discard) Close() error { return nil }
+
+// alone is an engine without others.
+type alone struct{}
+
+func (alone) Alone() bool                                         { return true }
+func (alone) Mine(string) bool                                    { return true }
+func (alone) PassOn(context.Context, string, *smpp.Deliver) error { return nil }
+
+func (alone) Enter(string) (func(), bool)               { return func() {}, true }
+func (alone) Offer(context.Context, *smpp.Deliver) bool { return false }
 
 type noMT struct{}
 

@@ -16,6 +16,7 @@ import (
 	"gorm.io/gorm"
 
 	"ota-platform/internal/cardgroup"
+	"ota-platform/internal/cluster"
 	"ota-platform/internal/execstate"
 	"ota-platform/internal/pipeline"
 	"ota-platform/internal/testdb"
@@ -531,5 +532,27 @@ func TestNotEnoughConnections(t *testing.T) {
 	err := o.Start(context.Background(), func(error) {})
 	if err == nil || !strings.Contains(err.Error(), "max_connections") {
 		t.Fatalf("start: %v", err)
+	}
+}
+
+// The claim of an engine that has just died does not keep a new one from
+// starting.
+func TestEngineStartsAfterOneDied(t *testing.T) {
+	database := testdb.DB(t)
+	onlyPeers(t, database)
+	newPeer(t, database, "a")
+	b := NewOwner(database, "b", zap.NewNop())
+	asked := 0
+	b.Share(Sharing{URL: "http://b", Check: func(context.Context, []cluster.Engine) error {
+		if asked++; asked == 1 {
+			return errors.New("connection refused")
+		}
+		return nil
+	}})
+	if err := b.Start(context.Background(), func(error) {}); err != nil || asked != 2 {
+		t.Fatalf("asked %d times: %v", asked, err)
+	}
+	if err := b.GiveUp(context.Background()); err != nil {
+		t.Fatal(err)
 	}
 }

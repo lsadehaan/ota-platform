@@ -29,8 +29,25 @@ the engine's, runs it only if its counter is higher than any before, and notes w
 benchmark compares that record with what the engine says. Receipts and answers come over any link that is bound, and
 again until they are acknowledged.
 
-**faults.py** stops the engine, Postgres or the link in the middle of a campaign and makes the same comparison: no
-command ran twice, none is missing, the totals are exact.
+**faults.py** makes faults in the middle of campaigns and does the same comparison: no command ran twice, none is missing,
+the totals are exact. With several engines it also measures how long the others take to have the cards.
+
+```sh
+sudo ./faults.py --bin bin --snapshot empty --engines 2
+```
+
+| Fault | |
+|---|---|
+| `kill`, `freeze` | the engine dies, or is stopped with SIGSTOP and continued after its claim ended |
+| `postgres` | Postgres dies |
+| `smsc` | the SMSC drops all links for 10 s |
+| `overlap` | `kill` with two campaigns over the same cards |
+| `link` | one engine loses its link for longer than 30 s |
+| `join` | one more engine starts, and is stopped again |
+| `pause`, `abort` | made at one engine, checked at the SMSC |
+| `cap` | a rate cap, while an engine dies and comes back |
+
+`link` and those after it need several engines. `bench.py run --engines N` measures with several. All run on this one host.
 
 Every run starts from a fresh copy of the snapshot. `migrate` brings a snapshot to the schema of a newer build.
 

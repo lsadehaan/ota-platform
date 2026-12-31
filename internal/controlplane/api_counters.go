@@ -12,6 +12,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"go.uber.org/zap"
 	"gorm.io/gorm"
 
 	"ota-platform/internal/db"
@@ -241,8 +242,10 @@ func (a *API) resyncCardCounter(c *gin.Context) {
 		a.fail(c, err)
 		return
 	}
-	if a.counters != nil {
-		a.counters.EvictCard(id.String())
+	if err := a.evictCounters(ctx, id.String()); err != nil {
+		a.logger.Warn("counter not confirmed by every engine", zap.Error(err))
+		a.fail(c, errConflict("The counter is stored, but not every engine confirmed it. Set it again."))
+		return
 	}
 	auditObject(c, "card", id.String(), fmt.Sprintf("Counter of %s (TAR %s) on %s: %s → %s", app.Name, lowerHex(app.TAR),
 		card.ICCID, counterHex(before), counterHex(value)))
