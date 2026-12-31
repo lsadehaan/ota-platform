@@ -222,6 +222,15 @@ func (c *ownedCampaign) planAgain() {
 	}
 }
 
+// openCards are the cards of a campaign that have not ended, as stored. There
+// can be millions, and nothing has happened yet to nearly all: of these the id
+// is enough.
+type openCards struct {
+	ids   []uuid.UUID // all of them, sorted
+	known []loadedCard
+}
+
+// loadedCard is a card that something has happened to.
 type loadedCard struct {
 	id    uuid.UUID
 	state execstate.CardState
@@ -232,13 +241,13 @@ type loadedCard struct {
 // new to the memory.
 func (o *Owner) load(ctx context.Context, c *ownedCampaign, rev int64) error {
 	started := time.Now()
-	rows, err := o.readOpenCards(ctx, c, o.mineNow())
+	open, err := o.readOpenCards(ctx, c, o.mineNow())
 	c.mu.Lock()
 	first := c.cards == nil
 	c.mu.Unlock()
 	var stored []pipeline.CardEvent
 	if err == nil && first {
-		stored, err = o.readStored(ctx, c, rows)
+		stored, err = o.readStored(ctx, c, open.known)
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -254,12 +263,19 @@ func (o *Owner) load(ctx context.Context, c *ownedCampaign, rev int64) error {
 	}
 	added := 0
 	if c.cards == nil {
-		added = c.merge(rows)
+		added = c.merge(open)
 		o.stored.add(stored)
 	} else {
-		for i := range rows {
-			if have := c.look(rows[i].id); have == nil || have.state.TransitionSeq < rows[i].state.TransitionSeq { // else the memory is ahead
-				c.know(&rows[i])
+		for i := range open.known {
+			r := &open.known[i]
+			if have := c.look(r.id); have == nil || have.state.TransitionSeq < r.state.TransitionSeq { // else the memory is ahead
+				c.know(r)
+				added++
+			}
+		}
+		for _, id := range open.ids {
+			if c.look(id) == nil {
+				c.know(&loadedCard{id: id, at: c.startedAt, state: execstate.CardState{CampaignID: c.key, CurrentStep: firstStep, Status: "pending"}})
 				added++
 			}
 		}
@@ -281,24 +297,23 @@ func (c *ownedCampaign) know(r *loadedCard) {
 	}
 }
 
-// merge adds the open cards of groups that were not in memory; rows is sorted.
+// merge adds the open cards of groups that were not in memory.
 // The planner then starts from the first card again.
-func (c *ownedCampaign) merge(rows []loadedCard) int {
-	cards, marks := make([]uuid.UUID, 0, len(c.cards)+len(rows)), make([]cardMark, 0, len(c.cards)+len(rows))
+func (c *ownedCampaign) merge(open openCards) int {
+	total := len(c.cards) + len(open.ids)
+	cards, marks := make([]uuid.UUID, 0, total), make([]cardMark, 0, total)
 	n := 0
-	for i := range rows {
-		for ; n < len(c.cards) && bytes.Compare(c.cards[n][:], rows[i].id[:]) < 0; n++ {
+	for _, id := range open.ids {
+		for ; n < len(c.cards) && bytes.Compare(c.cards[n][:], id[:]) < 0; n++ {
 			cards, marks = append(cards, c.cards[n]), append(marks, c.marks[n])
 		}
-		cards, marks = append(cards, rows[i].id), append(marks, cardWaits)
+		cards, marks = append(cards, id), append(marks, cardWaits)
 	}
 	c.cards, c.marks, c.next = append(cards, c.cards[n:]...), append(marks, c.marks[n:]...), 0
-	for i := range rows {
-		if !rows[i].untouched() {
-			c.know(&rows[i])
-		}
+	for i := range open.known {
+		c.know(&open.known[i])
 	}
-	return len(rows)
+	return len(open.ids)
 }
 
 // forget drops the cards of the groups.
@@ -334,38 +349,40 @@ func (r *loadedCard) busy() bool {
 	return waitsForAnswer(st.Status) || st.Status == "pending" && (st.CurrentStep > firstStep || st.RetryCount > 0 || st.Counter != 0)
 }
 
-// readOpenCards reads the campaign's cards of the groups that have not ended,
-// sorted by id.
-func (o *Owner) readOpenCards(ctx context.Context, c *ownedCampaign, groups []int16) ([]loadedCard, error) {
+// readOpenCards reads the campaign's cards of the groups that have not ended.
+func (o *Owner) readOpenCards(ctx context.Context, c *ownedCampaign, groups []int16) (openCards, error) {
+	var out openCards
 	since, err := CampaignSince(ctx, o.db, c.id)
 	if err != nil {
-		return nil, err
+		return out, err
 	}
 	rows, err := o.db.WithContext(ctx).Raw(`
 		SELECT card_id, status, current_step, retry_count, transition_seq, counter, COALESCE(last_msg_id::text, ''), may_have_run, updated_at
 		FROM campaign_cards(?, ?) WHERE card_group = ANY(?::smallint[]) AND status NOT IN ('completed', 'failed', 'unknown', 'skipped')`,
 		c.id, since, pgArray(groups)).Rows()
 	if err != nil {
-		return nil, fmt.Errorf("read the open cards of campaign %s: %w", c.key, err)
+		return out, fmt.Errorf("read the open cards of campaign %s: %w", c.key, err)
 	}
 	defer func() { _ = rows.Close() }()
-	var out []loadedCard
 	for rows.Next() {
 		r := loadedCard{state: execstate.CardState{CampaignID: c.key}}
 		var mayHaveRun string
 		if err := rows.Scan(&r.id, &r.state.Status, &r.state.CurrentStep, &r.state.RetryCount, &r.state.TransitionSeq, &r.state.Counter,
 			&r.state.LastMsgID, &mayHaveRun, &r.at); err != nil {
-			return nil, err
+			return out, err
 		}
 		if mayHaveRun != "" {
 			r.state.MayHaveRun = strings.Split(mayHaveRun, ",")
 		}
-		out = append(out, r)
+		out.ids = append(out.ids, r.id)
+		if !r.untouched() {
+			out.known = append(out.known, r)
+		}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the open cards of campaign %s: %w", c.key, err)
+		return out, fmt.Errorf("read the open cards of campaign %s: %w", c.key, err)
 	}
-	slices.SortFunc(out, func(a, b loadedCard) int { return bytes.Compare(a.id[:], b.id[:]) })
+	slices.SortFunc(out.ids, func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) })
 	return out, nil
 }
 

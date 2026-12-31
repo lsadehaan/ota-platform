@@ -664,16 +664,16 @@ func (o *Owner) adopt(ctx context.Context, groups []int16) error {
 		if !loaded {
 			continue // it is loaded later, with these groups
 		}
-		rows, err := o.readOpenCards(ctx, c, groups)
+		open, err := o.readOpenCards(ctx, c, groups)
 		if err != nil {
 			return err
 		}
-		stored, err := o.readStored(ctx, c, rows)
+		stored, err := o.readStored(ctx, c, open.known)
 		if err != nil {
 			return err
 		}
 		c.mu.Lock()
-		cards += c.merge(rows)
+		cards += c.merge(open)
 		o.stored.add(stored)
 		c.mu.Unlock()
 	}
