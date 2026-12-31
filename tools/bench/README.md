@@ -1,6 +1,6 @@
 # Campaign benchmark
 
-Runs the engine, TimescaleDB and go-smsc's mock SMSC on one Linux host and measures campaigns: cards per second, time
+Runs the engine, TimescaleDB and simulated cards (`simcard`) on one Linux host and measures campaigns: cards per second, time
 from SMS to final state, CPU of each process, the most expensive statements, and how long the console waits for the
 progress of a campaign. With an empty database or with a history of about 74 million rows (12.4 million cards run, three states and three message events each).
 
@@ -20,7 +20,17 @@ sudo ./bench.py run --bin bin --snapshot full  --label full-slow --delay-ms 5000
 | `--delay-ms` | time from submit to receipt. With 50 ms nearly every receipt comes before the message is written to the database; a real network takes 2 s and more |
 | `--pg synchronous_commit=off` | a Postgres setting; repeat for more |
 | `--env ENGINE_ACTIVATE_WORKERS=128` | an engine setting |
+| `--por submit --commands 2` | the cards answer, in an SMS (`submit`) or in the delivery report (`report`), and get several commands one after the other |
+| `--smsc=-lose=0.01` | an option of simcard |
 | `--runs` | campaigns one after the other over the same cards. The first one is cold |
+
+**simcard** is an SMSC with one card per number behind it. A card deciphers and checks each command with its own code, not
+the engine's, runs it only if its counter is higher than any before, and notes what it ran. After every campaign the
+benchmark compares that record with what the engine says. Receipts and answers come over any link that is bound, and
+again until they are acknowledged.
+
+**faults.py** stops the engine, Postgres or the link in the middle of a campaign and makes the same comparison: no
+command ran twice, none is missing, the totals are exact.
 
 Every run starts from a fresh copy of the snapshot. `migrate` brings a snapshot to the schema of a newer build.
 
