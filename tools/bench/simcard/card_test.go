@@ -52,7 +52,8 @@ func TestCard(t *testing.T) {
 				}
 				return resp.StatusCode
 			}
-			a, b := []byte{1, 2, 3, 0xaa, 0, 0, 1}, bytes.Repeat([]byte{7}, 23)
+			a := append(bytes.Clone(benchCommand), 0xaa, 0, 0, 1)
+			b := append(bytes.Clone(a), a...) // two commands in one packet
 			for i, want := range []struct {
 				counter byte
 				script  []byte
@@ -62,7 +63,7 @@ func TestCard(t *testing.T) {
 					t.Errorf("command %d: status %02x, want %02x", i, got, want.rsc)
 				}
 			}
-			if got := c.ran; len(got) != 2 || got[0] != "aa000001" || got[1] != "07070707" {
+			if got := c.ran; len(got) != 2 || got[0] != "aa000001" || got[1] != hex.EncodeToString(b) {
 				t.Errorf("the card ran %v", got)
 			}
 		})

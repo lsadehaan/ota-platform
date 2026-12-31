@@ -108,7 +108,10 @@ def commands(app, tag, n, por):
 
 
 def check_cards(campaign, tag, n):
-    """Compares what the cards ran with what the engine says. Every number except ran_all has to be 0."""
+    """Compares what the cards ran with what the engine says, once no SMS is on its way to a card any more. Every number
+    except ran_all has to be 0."""
+    while json.loads(smsc("GET", "/"))["on_the_way"]:
+        time.sleep(0.2)
     want = [f"{tag}{i:02x}" for i in range(1, n + 1)]
     since = psql(f"SELECT created_at FROM campaigns WHERE id = '{campaign}'")
     engine = {}
@@ -116,11 +119,13 @@ def check_cards(campaign, tag, n):
             WHERE s.campaign_id = '{campaign}' AND s.updated_at >= '{since}' ORDER BY s.card_id, s.transition_seq DESC""").split("\n"):
         number, status, step = ln.split("|")
         engine[number.lstrip("+")] = (status, int(step))
-    out = dict.fromkeys(("ran_all", "ran_twice", "out_of_order", "mixed_with_another_campaign", "completed_but_not_run", "failed_but_run"), 0)
+    out = dict.fromkeys(("ran_all", "ran_twice", "out_of_order", "mixed_with_another_campaign", "completed_but_not_run", "failed_but_run",
+                         "went_on_without_a_step", "not_one_command"), 0)
     ran = {}
     for ln in smsc("GET", "/ran").split("\n"):
         number, _, ids = ln.partition(" ")
         ids = ids.split()
+        out["not_one_command"] += any(len(x) != 8 for x in ids)
         mine = [i for i, x in enumerate(ids) if x.startswith(tag)]
         if mine:
             ran[number.lstrip("+")] = [ids[i] for i in mine]
@@ -132,7 +137,9 @@ def check_cards(campaign, tag, n):
         out["out_of_order"] += got != want[:len(got)] and len(set(got)) == len(got)
         out["completed_but_not_run"] += status == "completed" and set(got) != set(want)
         out["failed_but_run"] += status == "failed" and f"{tag}{step:02x}" in got
+        out["went_on_without_a_step"] += not set(want[:step - 1]) <= set(got)
     out["not_in_the_campaign"] = len(ran)
+    out["unreadable"] = json.loads(smsc("GET", "/"))["unreadable"]
     return out, not any(v for k, v in out.items() if k != "ran_all")
 
 

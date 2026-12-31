@@ -19,11 +19,16 @@ const (
 	rscBadCC   = 0x01
 	rscCNTRLow = 0x02
 
-	idLen = 4 // the last bytes of a command name it in the card's record
+	idLen = 4 // the last bytes of a benchmark command name it in the card's record
 )
 
+// benchCommand is what the benchmark sends before the name: SELECT EF 6F7B and
+// UPDATE BINARY of 12 bytes.
+var benchCommand = []byte{0x00, 0xa4, 0x00, 0x0c, 0x02, 0x6f, 0x7b, 0x00, 0xd6, 0x00, 0x00, 0x0c, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff}
+
 // card is what a card keeps: the highest counter it has accepted and the
-// commands it ran, in order.
+// commands it ran, in order: by name, or in full if it is not exactly one
+// benchmark command.
 type card struct {
 	mu      sync.Mutex
 	counter uint64
@@ -81,7 +86,11 @@ func (c *card) run(cmd *command) byte {
 		return rscCNTRLow
 	}
 	c.counter = n
-	c.ran = append(c.ran, hex.EncodeToString(cmd.data[max(0, len(cmd.data)-idLen):]))
+	name, ok := bytes.CutPrefix(cmd.data, benchCommand)
+	if !ok || len(name) != idLen {
+		name = cmd.data
+	}
+	c.ran = append(c.ran, hex.EncodeToString(name))
 	return rscOK
 }
 

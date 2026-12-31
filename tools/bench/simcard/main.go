@@ -52,6 +52,7 @@ type smsc struct {
 	lost         atomic.Int64
 	redelivered  atomic.Int64
 	acknowledged atomic.Int64
+	onTheWay     atomic.Int64 // SMS that have not reached their card
 }
 
 type link struct {
@@ -134,6 +135,7 @@ func (s *smsc) serve(l *link) {
 			_, number, _, ud := smpp.ParseDeliverSM(pdu.Body)
 			s.received.Add(1)
 			wait := s.delay + rand.N(s.delay+1)
+			s.onTheWay.Add(1)
 			time.AfterFunc(wait, func() { s.deliver(l, id, number, ud) })
 		case smpp.CmdDeliverSMResp:
 			l.mu.Lock()
@@ -206,6 +208,7 @@ func (s *smsc) unbind(l *link) {
 func (s *smsc) deliver(from *link, id, number string, ud []byte) {
 	lost := rand.Float64() < s.lose
 	if lost && rand.IntN(2) == 0 {
+		s.onTheWay.Add(-1)
 		s.lost.Add(1)
 		return
 	}
@@ -215,6 +218,7 @@ func (s *smsc) deliver(from *link, id, number string, ud []byte) {
 	if err == nil {
 		rsc = v.(*card).run(cmd)
 	}
+	s.onTheWay.Add(-1)
 	switch rsc {
 	case rscBadCC:
 		s.broken.Add(1)
@@ -316,7 +320,7 @@ func (s *smsc) counts(w http.ResponseWriter, _ *http.Request) {
 	links := len(s.links)
 	s.mu.Unlock()
 	_ = json.NewEncoder(w).Encode(map[string]int64{"received": s.received.Load(), "refused_low_counter": s.refused.Load(),
-		"unreadable": s.broken.Load(), "lost": s.lost.Load(), "acknowledged": s.acknowledged.Load(),
+		"unreadable": s.broken.Load(), "on_the_way": s.onTheWay.Load(), "lost": s.lost.Load(), "acknowledged": s.acknowledged.Load(),
 		"redelivered": s.redelivered.Load(), "links": int64(links)})
 }
 
