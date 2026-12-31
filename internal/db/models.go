@@ -120,7 +120,7 @@ type CampaignTarget struct {
 type CAPFile struct {
 	ID          uuid.UUID       `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
 	Filename    string          `gorm:"not null" json:"filename"`
-	AID         string          `gorm:"not null" json:"aid"`
+	AID         string          `gorm:"column:aid;not null" json:"aid"`
 	FileData    []byte          `gorm:"type:bytea;not null" json:"-"`
 	FileSize    int             `gorm:"not null" json:"file_size"`
 	SHA256Hash  string          `gorm:"column:sha256_hash;not null" json:"sha256_hash"`
