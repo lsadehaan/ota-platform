@@ -36,6 +36,12 @@ func Stored(ctx context.Context, db *sql.DB) (bool, error) {
 	return on, err
 }
 
+// queueAll queues every card of every started campaign. It asks the campaigns
+// and not card_states, which would mean reading all of it.
+const queueAll = `INSERT INTO campaign_geo_queue (campaign_id, card_id)
+	SELECT t.campaign_id, t.card_id FROM campaign_targets t JOIN campaigns c ON c.id = t.campaign_id
+	WHERE c.status NOT IN ('draft', 'scheduled')`
+
 // TurnOn turns the globe on inside tx (which also stores the setting): it
 // creates the triggers and rebuilds the projection of every real campaign
 // from the current card states. The triggers come first: their locks keep new
@@ -57,8 +63,7 @@ func TurnOn(ctx context.Context, tx Execer) error {
 		campaign_geo_regions, campaign_geo_totals`); err != nil {
 		return fmt.Errorf("clear the projection: %w", err)
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO campaign_geo_queue (campaign_id, card_id)
-		SELECT DISTINCT campaign_id, card_id FROM card_states`); err != nil {
+	if _, err := tx.ExecContext(ctx, queueAll); err != nil {
 		return fmt.Errorf("queue the cards: %w", err)
 	}
 	return nil

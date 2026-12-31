@@ -579,8 +579,7 @@ func (a *API) exportCards(c *gin.Context) {
 	if err := w.Write([]string{"iccid", "imsi", "msisdn", "profile_name", "kvn", "status", "created_at"}); err != nil {
 		return
 	}
-	var last time.Time
-	var lastID uuid.UUID
+	last, lastID := time.Unix(0, 0), uuid.Nil
 	for {
 		views, err := a.cardViews(ctx, "WHERE (c.created_at, c.id) > (?, ?) ORDER BY c.created_at, c.id LIMIT 1000", last, lastID)
 		if err != nil {

@@ -76,6 +76,19 @@ func (a *API) cardBusy(tx *gorm.DB, cardID uuid.UUID) (string, error) {
 	return names[0], nil
 }
 
+// lastPoRs reads a card's messages from the newest back, until it has an
+// answer of each application, at most to the card's creation.
+const lastPoRs = `
+	SELECT l.por, l.sent_at AS created_at
+	FROM (SELECT DISTINCT encode(tar, 'hex') AS tar FROM applications WHERE profile_id = ?) a
+	CROSS JOIN LATERAL (
+		SELECT e.por, b.sent_at FROM message_events b
+		CROSS JOIN LATERAL (
+			SELECT por FROM message_events e
+			WHERE e.message_id = b.message_id AND e.sent_at = b.sent_at AND lower(e.por->>'tar') = a.tar LIMIT 1) e
+		WHERE b.event = 0 AND b.card_id = ? AND b.sent_at >= ?
+		ORDER BY b.sent_at DESC LIMIT 1) l`
+
 // countersOf builds the card's counter view.
 func (a *API) countersOf(c *gin.Context, card db.Card) (countersView, error) {
 	ctx := c.Request.Context()
@@ -99,10 +112,7 @@ func (a *API) countersOf(c *gin.Context, card db.Card) (countersView, error) {
 		PoR       json.RawMessage `gorm:"column:por"`
 		CreatedAt time.Time       `gorm:"column:created_at"`
 	}
-	if err := tx.Raw(`SELECT DISTINCT ON (lower(e.por->>'tar')) e.por, e.sent_at AS created_at
-		FROM message_events b JOIN message_events e ON e.message_id = b.message_id AND e.sent_at = b.sent_at
-		WHERE b.event = 0 AND b.card_id = ? AND b.sent_at >= ? AND e.por->>'tar' IS NOT NULL
-		ORDER BY lower(e.por->>'tar'), e.sent_at DESC`, card.ID, card.CreatedAt.Add(-time.Hour)).Scan(&pors).Error; err != nil {
+	if err := tx.Raw(lastPoRs, card.ProfileID, card.ID, card.CreatedAt.Add(-time.Hour)).Scan(&pors).Error; err != nil {
 		return countersView{}, err
 	}
 	last := map[string]*lastPoRView{}
