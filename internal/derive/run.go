@@ -188,19 +188,21 @@ var prelude = goja.MustCompile("prelude.js", `"use strict";
 (function (guard, addName, maxText) {
 	// Kept, as a script can replace what it sees.
 	const call = Function.prototype.call.bind(Function.prototype.call);
-	const isArray = Array.isArray, toText = String, Long = RangeError;
+	const isArray = Array.isArray, toText = String;
+	const TooLong = RangeError;
 	const begin = (a, f) => {
 		if (typeof f !== "function") throw new TypeError("not a function");
 		return Math.max(Math.trunc(a.length) || 0, 0);
 	};
 	const short = (x) => {
-		if (typeof x === "string" && x.length > maxText) throw new Long("a text is longer than " + maxText + " characters");
+		if (typeof x === "string" && x.length > maxText) throw new TooLong("a text is longer than " + maxText + " characters");
 		return x;
 	};
 	const none = () => {};
 	const from = (n, len) => { n = Math.trunc(n) || 0; return n < 0 ? Math.max(len + n, 0) : Math.min(n, len); };
 	const methods = {
 		concat(...parts) {
+			if (this === undefined || this === null) throw new TypeError("not an array");
 			const out = [];
 			for (let p = -1; p < parts.length; p++) {
 				const x = p < 0 ? this : parts[p];
@@ -249,6 +251,15 @@ var prelude = goja.MustCompile("prelude.js", `"use strict";
 	}
 	const steps = Object.getPrototypeOf([][Symbol.iterator]());
 	Object.defineProperty(steps, "next", {value: guard(steps.next), enumerable: false, writable: false, configurable: false});
+	// An error of the language makes texts from its name and message, of any
+	// length. Scripts get a plain object instead, and nothing to make one with.
+	const errors = [Error, TypeError, RangeError, ReferenceError, SyntaxError, EvalError, URIError];
+	for (let i = 0; i < errors.length; i++) {
+		delete errors[i].prototype.constructor;
+		delete errors[i].prototype.toString;
+	}
+	const error = (name) => (message) => ({name, message: message === undefined ? "" : short(toText(message))});
+	for (const name of ["Error", "TypeError", "RangeError"]) globalThis[name] = error(name);
 	const codes = String.fromCharCode;
 	String.fromCharCode = (...c) => short(codes(...c));
 	for (const name of ["toLowerCase", "toUpperCase"]) {
