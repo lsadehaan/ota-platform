@@ -124,6 +124,39 @@ jobs:
           go test -tags scp81interop -count=1 -timeout 5m -run TestInterop -json ./internal/scp81 > interop-report.json || true
           go run ./tools/testreport -allow .github/test-skips.txt interop-report.json
 
+  pkcs11:
+    name: Master keys in an HSM (SoftHSM2)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: timescale/timescaledb:2.32.2-pg16
+        env:
+          POSTGRES_USER: ota
+          POSTGRES_PASSWORD: ota
+          POSTGRES_DB: ota_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ota -d ota_test"
+          --health-interval 2s --health-timeout 5s --health-retries 30
+    env:
+      # Throwaway CI container, not a secret.
+      TEST_DATABASE_URL: postgres://ota:ota@localhost:5432/ota_test?sslmode=disable
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Install SoftHSM2
+        run: sudo apt-get update -q && sudo apt-get install -y -q softhsm2
+      - name: Vet and build the engine with PKCS#11
+        run: go vet -tags pkcs11 ./cmd/ota-engine ./internal/derive/... && go build -tags pkcs11 ./cmd/ota-engine
+      - name: Test (a skipped test fails the job)
+        run: |
+          go test -tags pkcs11 -race -count=1 -timeout 5m -json ./internal/derive/pkcs11 > pkcs11-report.json || true
+          go run ./tools/testreport -allow .github/test-skips.txt pkcs11-report.json
+
   build:
     name: Build
     runs-on: ubuntu-latest

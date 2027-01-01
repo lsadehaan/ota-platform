@@ -648,3 +648,60 @@ func TestAddCannotBeReplaced(t *testing.T) {
 		}
 	}
 }
+
+// A key provider that hangs holds a bounded number of runs.
+func TestHangingProvider(t *testing.T) {
+	p, err := Compile(`function derive(input) { return crypto.aesCmac(keys.master("m"), input.identity) }`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release := make(chan struct{})
+	hang := func(context.Context, string) (MasterKey, error) {
+		<-release
+		return nil, errors.New("gone")
+	}
+	var wg sync.WaitGroup
+	var refused atomic.Int32
+	for range maxRuns + 40 {
+		wg.Go(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+			defer cancel()
+			_, err := p.Run(ctx, testInput, hang)
+			if err == nil {
+				t.Error("no error")
+			} else if strings.Contains(err.Error(), "too many runs") {
+				refused.Add(1)
+			}
+		})
+	}
+	wg.Wait()
+	if n := runs.Load(); n != maxRuns || refused.Load() != 40 {
+		t.Errorf("%d runs under way, %d refused", n, refused.Load())
+	}
+	if p.stuck.Load() || stuckRuns.Load() != 0 {
+		t.Error("the script is blamed for the provider")
+	}
+	if _, err := inTime(context.Background(), func(context.Context) ([]byte, error) { return nil, nil }); err == nil || !strings.Contains(err.Error(), "too many calls") {
+		t.Errorf("a call outside a run: %v", err)
+	}
+	close(release)
+	for i := 0; i < 500 && runs.Load() > 0; i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	ended := make(chan struct{})
+	if _, err := inTime(ctx, func(context.Context) ([]byte, error) { <-ended; return nil, nil }); err == nil {
+		t.Error("no error from a call that hangs")
+	}
+	if n := runs.Load(); n != 1 {
+		t.Errorf("%d calls under way", n)
+	}
+	close(ended)
+	for i := 0; i < 500 && runs.Load() > 0; i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, err := p.Run(context.Background(), testInput, testKeys(t, oneKey)); err != nil || runs.Load() != 0 || len(places) != 0 {
+		t.Errorf("%v, %d runs, %d places", err, runs.Load(), len(places))
+	}
+}

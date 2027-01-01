@@ -31,11 +31,29 @@ const EnvHSM = "OTA_MASTER_KEY_HSM"
 // Provider keeps master keys outside the engine, in an HSM.
 type Provider interface {
 	Name() string
-	// Open finds the key by its name in the HSM and checks that it is a key
-	// of the algorithm that the HSM does not give out.
-	Open(ctx context.Context, hsmLabel, alg string) (MasterKey, error)
+	// Open gives the key a master key stands for. An operation with it fails if
+	// the HSM has no such key, has it under this name twice, would give it
+	// out, or if it is not a key of the algorithm.
+	Open(ctx context.Context, ref KeyRef) (MasterKey, error)
 	Close() error
 }
+
+// KeyRef names a key in an HSM.
+type KeyRef struct {
+	Label     string // its name there
+	Algorithm string
+	// ID tells master keys apart, for the provider to remember what it has
+	// checked.
+	ID string
+	// Check compares the check value. The provider calls it with each object it
+	// finds under the name before the object is used for anything else, as
+	// another key may have taken the name. nil: no check.
+	Check func(ctx context.Context, k MasterKey) error
+}
+
+// ErrRetry is returned by a key of a provider that lost its connection or the
+// key: the operation can be tried once more.
+var ErrRetry = errors.New("the connection to the key was lost")
 
 // ProviderFactory builds a provider from its environment variables.
 type ProviderFactory func(logger *zap.Logger) (Provider, error)
@@ -97,8 +115,6 @@ type Service struct {
 	flight singleflight.Group
 	mu     sync.Mutex
 	progs  map[versionRef]*Program
-	// kcvOK remembers the HSM keys whose check value this engine has compared.
-	kcvOK map[string]bool
 }
 
 type versionRef struct {
@@ -111,7 +127,7 @@ const maxPrograms = 64
 
 // NewService creates the service. hsm may be nil.
 func NewService(db *gorm.DB, keys *keystore.Store, hsm Provider, logger *zap.Logger) *Service {
-	return &Service{db: db, keys: keys, hsm: hsm, logger: logger, progs: map[versionRef]*Program{}, kcvOK: map[string]bool{}}
+	return &Service{db: db, keys: keys, hsm: hsm, logger: logger, progs: map[versionRef]*Program{}}
 }
 
 // HSM names the HSM provider of this engine, "" if it has none.
@@ -601,35 +617,55 @@ func (s *Service) openMasterKey(ctx context.Context, label string) (MasterKey, e
 	return s.openHSM(ctx, &r)
 }
 
-// openHSM opens the key and, the first time on this engine, compares its
-// check value: the engines may be connected to different HSMs.
+// openHSM opens the key. Its check value is compared with what the HSM has: the
+// engines may be connected to different HSMs, and a key can be replaced under
+// its name.
 func (s *Service) openHSM(ctx context.Context, r *masterRow) (MasterKey, error) {
 	if s.HSM() != r.Provider {
 		return nil, fmt.Errorf("derive: master key %s is in an HSM (%s) this engine is not connected to (%s)", r.Label, r.Provider, EnvHSM)
 	}
-	k, err := s.hsm.Open(ctx, *r.HsmLabel, r.Algorithm)
+	k, err := s.hsm.Open(ctx, KeyRef{Label: *r.HsmLabel, Algorithm: r.Algorithm, ID: r.Label + " " + r.CreatedAt.String(),
+		Check: func(ctx context.Context, k MasterKey) error {
+			kcv, err := KCV(ctx, k, r.KcvMethod)
+			if err == nil && !equalBytes(kcv, r.Kcv) {
+				err = errors.New("the HSM has another key under this name: its check value differs")
+			}
+			return err
+		}})
 	if err != nil {
 		return nil, fmt.Errorf("derive: master key %s: %w", r.Label, err)
 	}
-	id := r.Label + " " + r.CreatedAt.String()
-	s.mu.Lock()
-	known := s.kcvOK[id]
-	s.mu.Unlock()
-	if known {
-		return k, nil
-	}
-	kcv, err := KCV(ctx, k, r.KcvMethod)
-	if err == nil && !equalBytes(kcv, r.Kcv) {
-		err = errors.New("the HSM has another key under this name: its check value differs")
+	return &hsmKey{MasterKey: k, label: r.Label}, nil
+}
+
+// hsmKey is a master key in an HSM. An operation that fails with ErrRetry is
+// repeated once.
+type hsmKey struct {
+	MasterKey
+	label string
+}
+
+func (h *hsmKey) do(f func(MasterKey) ([]byte, error)) ([]byte, error) {
+	b, err := f(h.MasterKey)
+	if errors.Is(err, ErrRetry) {
+		b, err = f(h.MasterKey)
 	}
 	if err != nil {
-		k.Close()
-		return nil, fmt.Errorf("derive: master key %s: %w", r.Label, err)
+		return nil, fmt.Errorf("derive: master key %s: %w", h.label, err)
 	}
-	s.mu.Lock()
-	s.kcvOK[id] = true
-	s.mu.Unlock()
-	return k, nil
+	return b, nil
+}
+
+func (h *hsmKey) Encrypt(ctx context.Context, mode Mode, iv, data []byte) ([]byte, error) {
+	return h.do(func(k MasterKey) ([]byte, error) { return k.Encrypt(ctx, mode, iv, data) })
+}
+
+func (h *hsmKey) CMAC(ctx context.Context, data []byte) ([]byte, error) {
+	return h.do(func(k MasterKey) ([]byte, error) { return k.CMAC(ctx, data) })
+}
+
+func (h *hsmKey) HMAC(ctx context.Context, hash string, data []byte) ([]byte, error) {
+	return h.do(func(k MasterKey) ([]byte, error) { return k.HMAC(ctx, hash, data) })
 }
 
 // NewMasterKey is a master key to store. For provider software one of Value
@@ -696,7 +732,7 @@ func (s *Service) AddMasterKey(ctx context.Context, n NewMasterKey, actor string
 			return nil, invalid("A master key in an HSM needs hsm_label, its name there, and no value.")
 		}
 		var err error
-		if k, err = s.hsm.Open(ctx, n.HSMLabel, n.Algorithm); err != nil {
+		if k, err = s.hsm.Open(ctx, KeyRef{Label: n.HSMLabel, Algorithm: n.Algorithm}); err != nil {
 			return nil, invalid("The HSM: %s.", clip(err.Error()))
 		}
 		r.HsmLabel = &n.HSMLabel
@@ -704,8 +740,19 @@ func (s *Service) AddMasterKey(ctx context.Context, n NewMasterKey, actor string
 		return nil, invalid("provider must be software%s.", map[bool]string{true: " or " + s.HSM()}[s.hsm != nil])
 	}
 	defer k.Close()
+	// Before the transaction, as an HSM may take its time or hang.
+	kcvOf := func(m string) (kcv []byte, err error) {
+		if n.Provider == ProviderSoftware {
+			return KCV(ctx, k, m)
+		}
+		kcv, err = inTime(ctx, func(ctx context.Context) ([]byte, error) { return KCV(ctx, k, m) })
+		if err != nil {
+			return nil, invalid("The HSM: %s.", clip(err.Error()))
+		}
+		return kcv, nil
+	}
 	for _, m := range methods {
-		kcv, err := KCV(ctx, k, m)
+		kcv, err := kcvOf(m)
 		if err != nil {
 			return nil, err
 		}
@@ -717,8 +764,7 @@ func (s *Service) AddMasterKey(ctx context.Context, n NewMasterKey, actor string
 	if r.KcvMethod == "" {
 		return nil, invalid("The check value is not that of the key.")
 	}
-	// Before the transaction: an HSM may take its time.
-	asTest, err := KCV(ctx, k, KCVMethods(n.Algorithm)[0])
+	asTest, err := kcvOf(KCVMethods(n.Algorithm)[0])
 	if err != nil {
 		return nil, err
 	}
