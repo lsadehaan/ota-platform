@@ -671,7 +671,7 @@ func targetOf(text string) string {
 
 // More cards at once than scp81-tlsd takes wait for their turn, none is refused.
 func TestInteropManyAtOnce(t *testing.T) {
-	e := newEnvEID(t, twoStepPlan(t), labEID)
+	e := newEnv(t, twoStepPlan(t))
 	addr := envOrDefault("SCP81_INTEROP_FEW_ADDR", "127.0.0.1:18445")
 	startTLSD(t, e, addr, "--max-conns", "2")
 	var conns []net.Conn
