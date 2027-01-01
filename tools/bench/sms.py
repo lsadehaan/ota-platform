@@ -2,13 +2,14 @@
 """The same content for many cards, by SMS and by SCP81 (BIP), through a real SMS chain.
 
 Runs on the engine's host (Linux, root, Docker), against a deployment that is there: the engine,
-go-smsc, ss7-gateway and a network emulator whose cards check every command (mapgw of telco-lab).
+go-smsc, and a simulated network whose cards check every command. That one is not part of this project: it
+answers GET /cards with what its cards did, and hands the triggers for a data channel to bipcard.
 bipcard plays the cards' data channel. Python standard library only.
 
   export API_KEY=...
   sms.py prepare --cards 100000 --groups 100000,5000
   sms.py prepare-bip --cards 100000
-  C=http://10.100.0.1:8710/cards                                     # the emulator
+  C=http://10.100.0.1:8710/cards                                     # the simulated network
   sms.py run --cards-url $C --label ten --group 100000 --commands 10                # ten SMS, ten PoRs
   sms.py run --cards-url $C --label long --group 100000 --commands 1 --fill 10      # one command in ten SMS
   sms.py run --cards-url $C --label bip --group 100000 --commands 10 --bip          # the same ten commands by BIP
@@ -198,7 +199,7 @@ def run(a):
     if not secs or not sent:
         sys.exit(f"campaign {cid} is {d['status']} and sent nothing: {st} {errors}")
     used = {k: round(cpu1[k] - cpu0.get(k, 0), 1) for k in cpu1}
-    r = {"label": a.label, "args": {k: v for k, v in vars(a).items() if k not in ("do", "psql")}, "campaign_id": cid, "status": d["status"], "stats": st,
+    r = {"label": a.label, "args": {k: v for k, v in vars(a).items() if k not in ("do", "psql")}, "campaign_id": cid, "started": round(t0, 1), "status": d["status"], "stats": st,
          "cards_without_sms": st["total"] - db["cards"],
          "wall_s": round(t1 - t0, 1), "content_bytes": len(script) // 2 * a.commands, "db": db, "errors": json.loads(errors), "cards_ran": ran,
          "sms_per_s": round(sent / secs, 1), "cards_per_s": round(db["cards"] / secs, 1), "sms_per_card": round(sent / db["cards"], 2),
@@ -224,7 +225,7 @@ def main():
     ap.add_argument("--iccid", default="89993")
     ap.add_argument("--imsi", default="00101")
     ap.add_argument("--msisdn", default="9991")
-    ap.add_argument("--cards-url", default="", help="mapgw's GET /cards")
+    ap.add_argument("--cards-url", default="", help="the simulated network's GET /cards: counters, among them sms and ran")
     ap.add_argument("--bip-url", default="", help="bipcard")
     ap.add_argument("--label", default="run")
     ap.add_argument("--group", type=int, default=100000, help="cards of the campaign: the group of this size")
