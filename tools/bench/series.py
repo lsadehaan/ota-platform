@@ -8,7 +8,7 @@
 --process NAME=CONTAINER and --unit NAME=CGROUP name the processes in the output; several with one NAME are added up.
 --server NAME=INSTANCE are the node_exporters. Prometheus has cadvisor, node_exporter and postgres_exporter.
 Writes runs.csv (one row per run, with averages and peaks) and series.csv (one row per run and step).
-Rates are over 45 s, so the first and the last steps of a run are lower than its load. Python standard library only.
+Rates are over 45 s, so the first steps of a run are lower than its load: averages start after 30 s. Python standard library only.
 """
 import argparse
 import csv
@@ -113,10 +113,10 @@ def main():
                "completed": r["stats"]["completed"], "failed": r["stats"]["failed"], "unknown": r["stats"]["unknown"],
                "host_cpu_ms_per_sms": r["host_cpu_ms_per_sms"], "host_cpu_ms_per_card": r["host_cpu_ms_per_card"]}
         for col, vals in sorted(cols.items()):
-            v = [x for t, x in vals.items() if t0 + 30 <= t <= end] or list(vals.values())
-            if not v:
+            if not vals:
                 continue
-            row[col + "_avg"], row[col + "_max"] = round(sum(v) / len(v), 2), round(max(v), 2)
+            v = [x for t, x in vals.items() if t >= t0 + 30] or list(vals.values())
+            row[col + "_avg"], row[col + "_max"] = round(sum(v) / len(v), 2), round(max(vals.values()), 2)
         size = list(cols["db_size_mb"].values())
         row["db_growth_mb"] = round(size[-1] - size[0], 1) if size else ""
         runs.append(row)
