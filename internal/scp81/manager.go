@@ -60,7 +60,7 @@ type Manager struct {
 	called   map[string]calledCard // called from the line, a place is kept, by card ID
 	running  func(ctx context.Context, campaignID string) bool
 	waited   func(ctx context.Context, cardID string) *Waited
-	released released // the executor ended the wait, its new state may not be stored yet
+	released released // cards whose trigger is used up (waiting.go)
 	enter    func(cardID string) (leave func(), ok bool)
 }
 

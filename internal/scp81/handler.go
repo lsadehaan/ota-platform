@@ -360,6 +360,7 @@ func (m *Manager) begin(ctx context.Context, ci *ConnInfo, r *adminRequest) (*se
 	if m.sessions[card] != nil {
 		return nil, errors.New("the card has another connection that was faster")
 	}
+	m.released.add(card) // used up: another connection may be looking it up now
 	m.waiting.connected(p, time.Now())
 	ns := m.newSession(p, ci, r.from)
 	m.sessions[card] = ns

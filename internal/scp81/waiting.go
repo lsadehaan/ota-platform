@@ -112,8 +112,8 @@ func (w *waiting) age(now time.Time, limit time.Duration) {
 	}
 }
 
-// released has the cards whose wait the executor ended in the last one to two
-// minutes: until it has stored that, recall finds the old trigger.
+// released has the cards whose trigger was given up by the executor, or got its
+// session, in the last one to two minutes: recall can still find it until that is stored.
 type released struct {
 	now, before map[string]struct{}
 	turned      time.Time

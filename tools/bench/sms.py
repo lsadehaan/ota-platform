@@ -83,6 +83,10 @@ def expanded(cmds):
     return "ae80" + "".join("22" + (f"{len(c):02x}" if len(c) < 128 else f"81{len(c):02x}") + c.hex() for c in cmds) + "0000"
 
 
+def these(a):
+    return f"iccid LIKE '{a.iccid}%' AND iccid >= '{a.iccid}{a.first:0{19 - len(a.iccid)}d}'"
+
+
 def prepare(a):
     def app(name, tar, por):
         return {"name": name, "tar": tar, "kic_algo": "AES", "kic_mode": "AES_CBC", "kid_algo": "AES", "kid_mode": "AES_CMAC",
@@ -101,7 +105,7 @@ def prepare(a):
                 + "\n".join(rows) + f"\r\n--{b}--\r\n").encode()
         call("POST", a.api + "/api/v1/cards/import", body, f"multipart/form-data; boundary={b}", timeout=3600)
     print(f"{a.cards} cards in {time.time() - t:.0f} s")
-    ids = sql(a, f"SELECT id FROM cards WHERE iccid LIKE '{a.iccid}%' ORDER BY iccid").split()
+    ids = sql(a, f"SELECT id FROM cards WHERE {these(a)} ORDER BY iccid").split()
     for n in map(int, a.groups.split(",")):
         g = call("POST", a.api + "/api/v1/card-groups", {"name": f"{a.profile}-{n}"})["data"]["id"]
         for i in range(0, n, 1000):
@@ -110,7 +114,7 @@ def prepare(a):
 
 def prepare_bip(a):
     """SCP81 settings and a PSK for the first cards: SGP.02 identity, from a made-up EID."""
-    rows = [r.split("|") for r in sql(a, f"SELECT id, iccid FROM cards WHERE iccid LIKE '{a.iccid}%' ORDER BY iccid LIMIT {a.cards}").split()]
+    rows = [r.split("|") for r in sql(a, f"SELECT id, iccid FROM cards WHERE {these(a)} ORDER BY iccid LIMIT {a.cards}").split()]
     t = time.time()
     for i in range(0, len(rows), 5000):
         call("POST", a.api + "/api/v1/key-imports", {"source": "benchmark", "mode": "insert-only", "cards": [

@@ -142,7 +142,11 @@ func TestTriggerOfBefore(t *testing.T) {
 	if ev := e.ev.wait(t, EventSessionStarted); ev.MsgID != msgID || ev.CampaignID != e.campID {
 		t.Fatalf("started %+v", ev)
 	}
-	e.m.Release(e.campID, e.cardID)
+	// Another connection had looked the trigger up when the session began.
+	delete(e.m.sessions, e.cardID)
+	if r := post(); r.status != 204 {
+		t.Fatalf("the trigger of an ended session: %d", r.status)
+	}
 	e.m.released.drop(e.cardID)
 	if r := post(); r.status != 204 { // the executor has not noted the end yet
 		t.Fatalf("a second session for the same trigger: %d", r.status)
