@@ -171,4 +171,5 @@ So a script is not hostile code that is safe to run from anyone. It is code an a
 
 ## Speed
 
-See [the measurements](benchmarks/2027-01-01-key-derivation.md).
+A script adds about 0.6 ms to a TLS handshake, and one engine computes about 2,500 PSKs a second on a 6-core machine:
+[the measurements](benchmarks/2027-01-01-key-derivation.md).
