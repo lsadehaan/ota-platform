@@ -167,7 +167,7 @@ def run(a):
         st = d["stats"]
         timeline.append([round(time.time() - t0, 1), st["completed"], st["failed"], st["unknown"], st["in_progress"]])
         most = max(most, st["in_progress"])
-        if d["status"] not in ("running", "scheduled", "draft"):
+        if d["status"] not in ("running", "scheduled", "draft", "paused"):
             break
         if time.time() - t0 > a.timeout:
             sys.exit(f"campaign {cid} still runs after {a.timeout} s: {st}")
@@ -198,6 +198,7 @@ def run(a):
         sys.exit(f"campaign {cid} is {d['status']} and sent nothing: {st} {errors}")
     used = {k: round(cpu1[k] - cpu0.get(k, 0), 1) for k in cpu1}
     r = {"label": a.label, "args": {k: v for k, v in vars(a).items() if k not in ("do", "psql")}, "campaign_id": cid, "status": d["status"], "stats": st,
+         "cards_without_sms": st["total"] - db["cards"],
          "wall_s": round(t1 - t0, 1), "content_bytes": len(script) // 2 * a.commands, "db": db, "errors": json.loads(errors), "cards_ran": ran,
          "sms_per_s": round(sent / secs, 1), "cards_per_s": round(db["cards"] / secs, 1), "sms_per_card": round(sent / db["cards"], 2),
          "campaign_100k_min": round(100000 / (db["cards"] / secs) / 60, 1), "most_in_progress": most,

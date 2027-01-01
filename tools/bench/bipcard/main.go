@@ -58,7 +58,7 @@ func (c *cards) neverConnects(imsi string) bool {
 // first one was lost: it is ignored.
 func (c *cards) trigger(imsi string, counter uint64, t *trigger) {
 	c.mu.Lock()
-	if c.last[imsi] == counter {
+	if counter <= c.last[imsi] {
 		c.mu.Unlock()
 		return
 	}
