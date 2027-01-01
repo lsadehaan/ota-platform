@@ -1793,7 +1793,7 @@ func (w *CardWorker) loadCampaignContext(ctx context.Context, campaignID string)
 			commandByStep[commands[i].Sequence] = &commands[i]
 			// so that cards that queue for a step before its first command is
 			// built take enough slots
-			w.throttle.SetParts(campaignID, commands[i].Sequence, usualParts(len(commands[i].Script)))
+			w.throttle.SetParts(campaignID, commands[i].Sequence, leastParts(len(commands[i].Script)))
 		}
 
 		cec := &campaignExecutionContext{
@@ -1811,11 +1811,10 @@ func (w *CardWorker) loadCampaignContext(ctx context.Context, campaignID string)
 	return result.(*campaignExecutionContext), nil
 }
 
-// usualParts is how many SMS a script of n bytes needs with AES and a checksum
-// of 8 bytes, in SMS of 140 bytes. The profile of a card can make it more.
-func usualParts(n int) int {
-	packet := 10 + (n+14+15)/16*16
-	parts, err := smsframe.SplitForConcat(make([]byte, packet), 140, 255)
+// leastParts is how many SMS a script of n bytes needs at least: with no checksum
+// and no padding, in SMS of 140 bytes. Security and the profile can make it more.
+func leastParts(n int) int {
+	parts, err := smsframe.SplitForConcat(make([]byte, 16+n), 140, 255)
 	if err != nil {
 		return 1 // too long to be sent at all
 	}
