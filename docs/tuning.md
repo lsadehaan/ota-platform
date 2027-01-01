@@ -20,6 +20,11 @@ and an answer to each, it was about 2,100 cards per second with the answer in th
 answer in an SMS of its own. Details:
 [benchmarks/2026-12-30-engine-storage.md](benchmarks/2026-12-30-engine-storage.md).
 
+That was with a fast answer from the SMSC. With go-smsc on the same server, a network that answers after 2 seconds and ten SMS
+per card, each with an answer, the limit is the CPU of the server: about 900 to 1,000 SMS per second. **Set a rate cap a little
+below what your chain can do.** Without one the SMS wait in the SMSC for longer than `ENGINE_RESPONSE_TIMEOUT_SEC`, and most cards
+end as unknown: [benchmarks/2027-01-01-sms-and-scp81.md](benchmarks/2027-01-01-sms-and-scp81.md).
+
 ## The engine and its database
 
 - **Several engines** share the cards of a database in equal parts, for failover and for more CPU
