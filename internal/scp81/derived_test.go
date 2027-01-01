@@ -15,6 +15,7 @@ import (
 
 	"ota-platform/internal/derive"
 	"ota-platform/internal/keystore"
+	"ota-platform/pkg/scp81"
 )
 
 // labelMethod stores the example script examples/label-tlv-cmac.js as the
@@ -237,19 +238,27 @@ func TestDerivedPSKWithLongIdentity(t *testing.T) {
 	}
 }
 
-// What one handshake costs the key service, stored against derived PSK.
+// What the PSK of one handshake costs, stored against derived, with the
+// database lookups.
 func BenchmarkResolvePSK(b *testing.B) {
 	e := newEnv(b, twoStepPlan(b))
 	run := func(name string, identity []byte) {
+		lookup, _ := scp81.LookupKey(identity)
+		resolve := func() {
+			m, err := e.m.psk.ResolvePSK(context.Background(), lookup, identity)
+			if err != nil || len(m.PSK) != 16 {
+				b.Error(len(m.PSK), err)
+			}
+		}
 		b.Run(name, func(b *testing.B) {
 			for b.Loop() {
-				e.handshake(identity)
+				resolve()
 			}
 		})
 		b.Run(name+"/parallel", func(b *testing.B) {
 			b.RunParallel(func(pb *testing.PB) {
 				for pb.Next() {
-					e.handshake(identity)
+					resolve()
 				}
 			})
 		})
