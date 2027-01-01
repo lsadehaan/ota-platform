@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """What the processes of a benchmark used over time: results of sms.py and a Prometheus, to CSV.
 
-  series.py --prometheus http://127.0.0.1:9090 --results results --out data --server 10.0.0.1:9100 \\
+  series.py --prometheus http://127.0.0.1:9090 --results results --out data --server engine=10.0.0.1:9100 \\
             --process engine=ota-engine --process tls=scp81-tlsd --process postgres=postgres \\
             --unit simulator=/system.slice/bipcard.service
 
@@ -37,13 +37,13 @@ def added(rows):
 def cgroup(a, metric, sel, t0, t1, rate):
     """One container can have had several lives: each step takes the one that started last."""
     q = f"rate({metric}{sel}[45s])" if rate else metric + sel
-    born = {m["id"]: max(v.values()) for m, v in ranges(a, f"container_start_time_seconds{sel}", t0, t1)}
+    born = {(m["id"], t): b for m, v in ranges(a, f"container_start_time_seconds{sel}", t0, t1) for t, b in v.items()}
     best = {}
     for m, vals in ranges(a, q, t0, t1):
         key = (m.get("instance"), m.get("name") or m["id"])
         for t, v in vals.items():
-            b = born.get(m["id"], 0)
-            if b <= t and b >= best.get((key, t), (-1, 0))[0]:
+            b = born.get((m["id"], t), 0)
+            if b >= best.get((key, t), (-1, 0))[0]:
                 best[key, t] = (b, v)
     out = {}
     for (_, t), (_, v) in best.items():
