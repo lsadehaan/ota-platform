@@ -15,6 +15,23 @@ func TestMemoryOfHostileScripts(t *testing.T) {
 		"array doubling":  `let a = [1]; for (;;) a = a.concat(a)`,
 		"spread doubling": `let a = [1]; for (;;) a = [...a, ...a]`,
 		"strings kept":    `const a = []; let s = "x"; for (let i = 0; i < 22; i++) s += s; for (;;) a.push(s + a.length)`,
+		"huge concat":     `const a = []; a.length = 4294967295; a.concat(a)`,
+		"huge slice":      `const a = []; a.length = 4294967295; a.slice()`,
+		"huge like":       `[].slice.call({length: 4294967295})`,
+		"huge map":        `const a = Array(4294967295); a.map((x) => x)`,
+		"huge spread":     `const a = []; a.length = 4294967295; [...a]`,
+		"huge arguments":  `arguments.length = 4294967295; [...arguments]`,
+		"huge call":       `const a = []; a.length = 4294967295; Math.max(...a)`,
+		"huge rest":       `const a = []; a.length = 4294967295; const [...b] = a`,
+		"huge keys":       `const a = []; a.length = 4294967295; Object.keys(a); Object.values(a); Object.entries(a); Object.freeze(a); "" + a; for (const i in a) {}`,
+		"huge index":      `const a = []; a[4294967294] = 1; a[50000000] = 1; a.pop(); a.push(1); a.at(-1)`,
+		"huge flag":       `const a = []; a.length = 4294967295; bytes.fromBcd("1", a)`,
+		"huge integer":    `const a = []; a.length = 4294967295; bytes.of(a)`,
+		"huge text":       `const a = []; a.length = 4294967295; fail(a)`,
+		"huge data":       `const a = []; a.length = 4294967295; crypto.hash("sha256", a)`,
+		"huge thrown":     `const a = []; a.length = 4294967295; throw a`,
+		"huge message":    `const a = []; a.length = 4294967295; throw {message: a}`,
+		"huge result":     `const a = []; a.length = 4294967295; return a`,
 	} {
 		runtime.GC()
 		var base, m runtime.MemStats
@@ -37,7 +54,10 @@ func TestMemoryOfHostileScripts(t *testing.T) {
 			}
 		}
 		t.Logf("%-16s peak %d MiB", name, peak>>20)
-		if peak > 4<<30 {
+		if n := stuckRuns.Load(); n != 0 {
+			t.Errorf("%s: did not stop", name)
+		}
+		if peak > 1<<30 {
 			t.Errorf("%s: %d MiB", name, peak>>20)
 		}
 	}

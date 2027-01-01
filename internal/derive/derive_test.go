@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dop251/goja"
 	"github.com/google/uuid"
 )
 
@@ -318,9 +319,18 @@ func TestSlowProvider(t *testing.T) {
 	}
 }
 
+// nativeArrays gives scripts the array methods of goja back, which cannot be
+// interrupted: no script of today gets stuck, a later goja may have a way.
+func nativeArrays(t *testing.T) {
+	old := arrayMethods
+	arrayMethods = goja.MustCompile("none.js", "(function () {})", true)
+	t.Cleanup(func() { arrayMethods = old })
+}
+
 // A built-in function cannot be interrupted: the run is given up, and the
 // script is not run again.
 func TestStuckScript(t *testing.T) {
+	nativeArrays(t)
 	p, err := Compile(`function derive() { const a = []; a.length = 30000000; a.indexOf(1) }`)
 	if err != nil {
 		t.Fatal(err)
@@ -473,6 +483,7 @@ func BenchmarkDerive(b *testing.B) {
 // Many runs at once of a script that does not stop: only maxRunning of them
 // can take a processor each, and every caller gets an answer.
 func TestStuckRunsAreBounded(t *testing.T) {
+	nativeArrays(t)
 	deadline := time.Now().Add(20 * time.Second)
 	for stuckRuns.Load() > 0 && time.Now().Before(deadline) {
 		time.Sleep(50 * time.Millisecond) // of the tests before
@@ -562,5 +573,27 @@ func TestKeyClosedWhenStopped(t *testing.T) {
 	}
 	if err == nil || !closed.Load() {
 		t.Fatalf("%v, key closed: %v", err, closed.Load())
+	}
+}
+
+// The array methods written for scripts do what those of the language do.
+func TestArrayMethods(t *testing.T) {
+	for expr, want := range map[string]string{
+		`[1,2].concat(3, [4,[5]]).length`:                                               "5",
+		`[1,2,3,4].slice(1,-1).length + "" + [1,2,3].slice(-1)[0]`:                      "23",
+		`[1,2,3].indexOf(3) + "" + [1].indexOf(2)`:                                      "2-1",
+		`[1,2].includes(2) + "" + [1].includes(2)`:                                      "truefalse",
+		`[1,2].every((x) => x > 0) + "" + [1,2].some((x) => x > 2)`:                     "truefalse",
+		`[1,2,3].find((x) => x > 1) + "" + [1,2].findIndex((x) => x > 5)`:               "2-1",
+		`[1,2,3].map((x) => x * 2).reduce((a, b) => a + b)`:                             "12",
+		`[1,2,3].filter((x) => x !== 2).reduce((a, b) => a + b, "")`:                    "13",
+		`(() => { let n = 0; [1,2,3].forEach((x, i) => { n += x * i }); return n })()`:  "8",
+		`(() => { let n = ""; for (const k in [7,8]) n += k; return n })()`:             "01",
+		`(() => { const [a, ...b] = [1,2,3]; return a + b.length + Math.max(...b) })()`: "6",
+	} {
+		_, err := runBody(t, `fail("=" + (`+expr+`))`)
+		if err == nil || err.Error() != "="+want {
+			t.Errorf("%s: %v, want %s", expr, err, want)
+		}
 	}
 }

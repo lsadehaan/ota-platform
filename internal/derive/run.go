@@ -48,6 +48,7 @@ type run struct {
 	hostFrom atomic.Int64 // start of the key operation under way, Unix ns
 	hostSum  atomic.Int64 // ns spent in key operations
 	place    bool         // holds one of places
+	stopped  atomic.Bool  // set with vm.Interrupt, for guard
 }
 
 func newRun(ctx context.Context, keys Keys) *run {
@@ -153,14 +154,15 @@ func (r *run) scriptFault(err error) error {
 
 // What is left of the language's built-ins. All else is removed: code from
 // text, clock, random numbers, JSON (it recurses without the call limit) and
-// functions that allocate by a number.
+// functions that allocate by a number. Those of arrays are replaced first, see
+// arrayMethods.
 var (
 	keepGlobals = set("Object Array String Number Boolean Math Error TypeError RangeError undefined NaN Infinity parseInt isNaN isFinite")
 	keepProps   = map[string]map[string]bool{
 		"Object":           set("keys values entries freeze hasOwn is prototype"),
 		"Object.prototype": set("hasOwnProperty toString valueOf"),
 		"Array":            set("isArray of prototype"),
-		"Array.prototype":  set("at concat every filter find findIndex forEach includes indexOf length map pop push reduce reverse shift slice some splice unshift"),
+		"Array.prototype":  set("at concat every filter find findIndex forEach includes indexOf length map pop push reduce slice some"),
 		"String":           set("fromCharCode prototype"),
 		"String.prototype": set("at charAt charCodeAt concat endsWith includes indexOf lastIndexOf length slice startsWith substring toLowerCase toUpperCase toString trim valueOf"),
 		"Number":           set("isInteger isSafeInteger isNaN isFinite parseInt MAX_SAFE_INTEGER prototype"),
@@ -170,6 +172,83 @@ var (
 	keepBytes    = set("at every find findIndex forEach includes indexOf length reduce slice some subarray")
 	keepFunction = set("call")
 )
+
+// arrayMethods replaces the methods that walk an array by script code. An
+// array can have a length of 4 billion without the memory for it, goja's own
+// methods cannot be interrupted, and some allocate for every element. In the
+// same way guard wraps the step of the array iterator, on which spread
+// arguments and destructuring run.
+var arrayMethods = goja.MustCompile("arrays.js", `"use strict";
+(function (guard) {
+	const fn = (f) => { if (typeof f !== "function") throw new TypeError("not a function"); return f; };
+	const from = (n, len) => { n = Math.trunc(n) || 0; return n < 0 ? Math.max(len + n, 0) : Math.min(n, len); };
+	const methods = {
+		concat(...parts) {
+			const out = [];
+			for (let i = 0; i < this.length; i++) out.push(this[i]);
+			for (let p = 0; p < parts.length; p++) {
+				const x = parts[p];
+				if (!Array.isArray(x)) { out.push(x); continue; }
+				for (let i = 0; i < x.length; i++) out.push(x[i]);
+			}
+			return out;
+		},
+		slice(start, end) {
+			const len = this.length, out = [];
+			const to = end === undefined ? len : from(end, len);
+			for (let i = from(start, len); i < to; i++) out.push(this[i]);
+			return out;
+		},
+		indexOf(x, start) {
+			for (let i = from(start, this.length); i < this.length; i++) if (this[i] === x) return i;
+			return -1;
+		},
+		includes(x, start) {
+			for (let i = from(start, this.length); i < this.length; i++) if (this[i] === x || (x !== x && this[i] !== this[i])) return true;
+			return false;
+		},
+		every(f) { fn(f); for (let i = 0; i < this.length; i++) if (!f(this[i], i, this)) return false; return true; },
+		some(f) { fn(f); for (let i = 0; i < this.length; i++) if (f(this[i], i, this)) return true; return false; },
+		find(f) { fn(f); for (let i = 0; i < this.length; i++) { const x = this[i]; if (f(x, i, this)) return x; } },
+		findIndex(f) { fn(f); for (let i = 0; i < this.length; i++) if (f(this[i], i, this)) return i; return -1; },
+		forEach(f) { fn(f); for (let i = 0; i < this.length; i++) f(this[i], i, this); },
+		map(f) { fn(f); const out = []; for (let i = 0; i < this.length; i++) out.push(f(this[i], i, this)); return out; },
+		filter(f) { fn(f); const out = []; for (let i = 0; i < this.length; i++) { const x = this[i]; if (f(x, i, this)) out.push(x); } return out; },
+		reduce(f, ...first) {
+			fn(f);
+			let i = 0, acc = first[0];
+			if (first.length === 0) {
+				if (this.length === 0) throw new TypeError("reduce of an empty array needs a first value");
+				acc = this[i++];
+			}
+			for (; i < this.length; i++) acc = f(acc, this[i], i, this);
+			return acc;
+		},
+	};
+	for (const name of Object.keys(methods)) {
+		Object.defineProperty(Array.prototype, name, {value: methods[name], enumerable: false, writable: true, configurable: true});
+	}
+	const steps = Object.getPrototypeOf([][Symbol.iterator]());
+	Object.defineProperty(steps, "next", {value: guard(steps.next), enumerable: false, writable: false, configurable: false});
+})`, true)
+
+// guard makes a function of the interpreter end when the run is stopped.
+func (r *run) guard(c goja.FunctionCall) goja.Value {
+	f, ok := goja.AssertFunction(c.Argument(0))
+	if !ok {
+		r.stop(errors.New("derive: guard needs a function"))
+	}
+	return r.vm.ToValue(func(c goja.FunctionCall) goja.Value {
+		if r.stopped.Load() {
+			r.stop(errors.New("the run was stopped"))
+		}
+		v, err := f(c.This, c.Arguments...)
+		if err != nil {
+			r.stop(r.scriptFault(err))
+		}
+		return v
+	})
+}
 
 func set(names string) map[string]bool {
 	m := map[string]bool{}
@@ -196,6 +275,14 @@ func prune(o *goja.Object, keep map[string]bool) error {
 func (r *run) prepare() error {
 	vm := r.vm
 	g := vm.GlobalObject()
+	arrays, err := vm.RunProgram(arrayMethods)
+	if err != nil {
+		return err
+	}
+	install, _ := goja.AssertFunction(arrays)
+	if _, err := install(goja.Undefined(), vm.ToValue(r.guard)); err != nil {
+		return err
+	}
 	r.newBytes = g.Get("Uint8Array")
 	u8 := r.newBytes.(*goja.Object)
 	bytesProto := u8.Get("prototype").(*goja.Object)
@@ -411,7 +498,7 @@ func (r *run) str(v goja.Value, what string) string {
 
 func (r *run) integer(v goja.Value, what string, lo, hi int) int {
 	n, ok := int64(0), false
-	if v != nil && v.ExportType() != nil && v.ExportType().Kind() == reflect.Int64 {
+	if _, obj := v.(*goja.Object); !obj && v != nil && v.ExportType() != nil && v.ExportType().Kind() == reflect.Int64 {
 		n, ok = v.Export().(int64)
 	}
 	if !ok || n < int64(lo) || n > int64(hi) {
@@ -845,8 +932,13 @@ func (r *run) flag(v goja.Value, what string) bool {
 	if goja.IsUndefined(v) {
 		return false
 	}
-	b, ok := v.Export().(bool)
-	if _, obj := v.(*goja.Object); obj || !ok {
+	// Not Export of an object: it would copy an array of any length.
+	_, obj := v.(*goja.Object)
+	b, ok := false, false
+	if !obj {
+		b, ok = v.Export().(bool)
+	}
+	if !ok {
 		r.stopf("%s must be true or false", what)
 	}
 	return b

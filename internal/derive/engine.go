@@ -261,7 +261,7 @@ func (p *Program) run(ctx context.Context, in Input, keys Keys, minLen int) ([]b
 		case <-ctx.Done():
 			if over == "" {
 				over = "the run was stopped after its time limit"
-				r.vm.Interrupt(over)
+				r.interrupt(over)
 				timer.Reset(stopGrace)
 			}
 			ctx = context.WithoutCancel(ctx)
@@ -272,7 +272,7 @@ func (p *Program) run(ctx context.Context, in Input, keys Keys, minLen int) ([]b
 					continue
 				}
 				over = fmt.Sprintf("the script computed longer than %v", scriptTime)
-				r.vm.Interrupt(over)
+				r.interrupt(over)
 				timer.Reset(stopGrace)
 				continue
 			}
@@ -297,6 +297,11 @@ func (p *Program) run(ctx context.Context, in Input, keys Keys, minLen int) ([]b
 			return nil, scriptErr("%s and did not stop; it is not run again", over)
 		}
 	}
+}
+
+func (r *run) interrupt(why string) {
+	r.stopped.Store(true)
+	r.vm.Interrupt(why)
 }
 
 // clip makes a message of the script safe to log: one line, bounded.
