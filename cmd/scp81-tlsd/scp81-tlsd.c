@@ -177,15 +177,24 @@ static int unix_connect(const char *path, int timeout_ms)
 	return fd;
 }
 
-/* One request/reply on key.sock; reply up to the first newline (kept). */
-static int keysvc(const char *req, size_t reqlen, char *resp, size_t respsz, int timeout_ms)
+static int ms_left(int64_t deadline)
 {
-	int fd = unix_connect(cfg.key_sock, timeout_ms);
+	int64_t left = deadline - now_ms();
+	return left > 0 ? (int)left : 0;
+}
+
+/* One request/reply on key.sock, over by the deadline; reply up to the first
+ * newline (kept). A request fits the socket's buffer: it is one write. */
+static int keysvc(const char *req, size_t reqlen, char *resp, size_t respsz, int64_t deadline)
+{
+	int left = ms_left(deadline);
+	int fd = left ? unix_connect(cfg.key_sock, left) : -1;
 	if (fd < 0)
 		return -1;
 	size_t got = 0;
-	if (write_all(fd, req, reqlen) == 0) {
-		while (got + 1 < respsz) {
+	if ((left = ms_left(deadline)) && (set_timeouts(fd, left), write_all(fd, req, reqlen)) == 0) {
+		while (got + 1 < respsz && (left = ms_left(deadline))) {
+			set_timeouts(fd, left);
 			ssize_t r = read(fd, resp + got, respsz - 1 - got);
 			if (r < 0 && errno == EINTR)
 				continue;
@@ -224,8 +233,7 @@ static unsigned int psk_cb(SSL *ssl, const char *identity, unsigned char *psk, u
 	unsigned int ret = 0;
 	/* when many cards connect, lookups wait for each other in the engine: this
 	 * one may take what is left of the handshake's time */
-	int64_t left = c->deadline - now_ms();
-	int n = keysvc(req, reqlen, resp, sizeof resp, left > 1 ? (int)left : 1);
+	int n = keysvc(req, reqlen, resp, sizeof resp, c->deadline);
 	if (n < 0) {
 		logf_("peer=%s identity=%s handshake refused: key service unavailable", c->peer, c->ident);
 		goto out;
@@ -420,7 +428,7 @@ static void *serve(void *arg)
 			char req[8 + TICKET_LEN + 80];
 			int n = snprintf(req, sizeof req, "FAIL %s %s\n", c->ticket, reason);
 			char resp[16];
-			keysvc(req, (size_t)n, resp, sizeof resp, 3000);
+			keysvc(req, (size_t)n, resp, sizeof resp, now_ms() + 3000);
 		}
 		goto done;
 	}
@@ -447,7 +455,7 @@ static void *serve(void *arg)
 		char req[8 + TICKET_LEN + 80];
 		int n = snprintf(req, sizeof req, "END %s %s\n", c->ticket, why);
 		char resp[16];
-		if (n <= 0 || (size_t)n >= sizeof req || keysvc(req, (size_t)n, resp, sizeof resp, 3000) < 0 || strncmp(resp, "OK", 2) != 0)
+		if (n <= 0 || (size_t)n >= sizeof req || keysvc(req, (size_t)n, resp, sizeof resp, now_ms() + 3000) < 0 || strncmp(resp, "OK", 2) != 0)
 			logf_("peer=%s identity=%s TLS failure NOT reported to the engine: the session waits for a resume", c->peer, c->ident);
 		break;
 	}
