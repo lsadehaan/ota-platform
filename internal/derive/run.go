@@ -186,20 +186,25 @@ const maxText = 64 << 10
 // array as undefined.
 var prelude = goja.MustCompile("prelude.js", `"use strict";
 (function (guard, addName, maxText) {
+	// Kept, as a script can replace what it sees.
+	const call = Function.prototype.call.bind(Function.prototype.call);
+	const isArray = Array.isArray, toText = String, Long = RangeError;
 	const begin = (a, f) => {
-		if (!Array.isArray(a)) throw new TypeError("not an array");
 		if (typeof f !== "function") throw new TypeError("not a function");
-		return a.length;
+		return Math.max(Math.trunc(a.length) || 0, 0);
+	};
+	const short = (x) => {
+		if (typeof x === "string" && x.length > maxText) throw new Long("a text is longer than " + maxText + " characters");
+		return x;
 	};
 	const none = () => {};
 	const from = (n, len) => { n = Math.trunc(n) || 0; return n < 0 ? Math.max(len + n, 0) : Math.min(n, len); };
 	const methods = {
 		concat(...parts) {
-			const len = begin(this, none), out = [];
-			for (let i = 0; i < len; i++) out.push(this[i]);
-			for (let p = 0; p < parts.length; p++) {
-				const x = parts[p];
-				if (!Array.isArray(x)) { out.push(x); continue; }
+			const out = [];
+			for (let p = -1; p < parts.length; p++) {
+				const x = p < 0 ? this : parts[p];
+				if (!isArray(x)) { out.push(x); continue; }
 				const n = x.length;
 				for (let i = 0; i < n; i++) out.push(x[i]);
 			}
@@ -221,13 +226,13 @@ var prelude = goja.MustCompile("prelude.js", `"use strict";
 			for (let i = from(start, len); i < len; i++) if (this[i] === x || (x !== x && this[i] !== this[i])) return true;
 			return false;
 		},
-		every(f, self) { const len = begin(this, f); for (let i = 0; i < len; i++) if (!f.call(self, this[i], i, this)) return false; return true; },
-		some(f, self) { const len = begin(this, f); for (let i = 0; i < len; i++) if (f.call(self, this[i], i, this)) return true; return false; },
-		find(f, self) { const len = begin(this, f); for (let i = 0; i < len; i++) { const x = this[i]; if (f.call(self, x, i, this)) return x; } },
-		findIndex(f, self) { const len = begin(this, f); for (let i = 0; i < len; i++) if (f.call(self, this[i], i, this)) return i; return -1; },
-		forEach(f, self) { const len = begin(this, f); for (let i = 0; i < len; i++) f.call(self, this[i], i, this); },
-		map(f, self) { const len = begin(this, f), out = []; for (let i = 0; i < len; i++) out.push(f.call(self, this[i], i, this)); return out; },
-		filter(f, self) { const len = begin(this, f), out = []; for (let i = 0; i < len; i++) { const x = this[i]; if (f.call(self, x, i, this)) out.push(x); } return out; },
+		every(f, self) { const len = begin(this, f); for (let i = 0; i < len; i++) if (!call(f, self, this[i], i, this)) return false; return true; },
+		some(f, self) { const len = begin(this, f); for (let i = 0; i < len; i++) if (call(f, self, this[i], i, this)) return true; return false; },
+		find(f, self) { const len = begin(this, f); for (let i = 0; i < len; i++) { const x = this[i]; if (call(f, self, x, i, this)) return x; } },
+		findIndex(f, self) { const len = begin(this, f); for (let i = 0; i < len; i++) if (call(f, self, this[i], i, this)) return i; return -1; },
+		forEach(f, self) { const len = begin(this, f); for (let i = 0; i < len; i++) call(f, self, this[i], i, this); },
+		map(f, self) { const len = begin(this, f), out = []; for (let i = 0; i < len; i++) out.push(call(f, self, this[i], i, this)); return out; },
+		filter(f, self) { const len = begin(this, f), out = []; for (let i = 0; i < len; i++) { const x = this[i]; if (call(f, self, x, i, this)) out.push(x); } return out; },
 		reduce(f, ...first) {
 			const len = begin(this, f);
 			let i = 0, acc = first[0];
@@ -244,12 +249,15 @@ var prelude = goja.MustCompile("prelude.js", `"use strict";
 	}
 	const steps = Object.getPrototypeOf([][Symbol.iterator]());
 	Object.defineProperty(steps, "next", {value: guard(steps.next), enumerable: false, writable: false, configurable: false});
-	const Long = RangeError;
-	Object.defineProperty(globalThis, addName, {enumerable: false, writable: false, configurable: false, value: (a, b) => {
-		const sum = a + b;
-		if (typeof sum === "string" && sum.length > maxText) throw new Long("a text is longer than " + maxText + " characters");
-		return sum;
-	}});
+	const codes = String.fromCharCode;
+	String.fromCharCode = (...c) => short(codes(...c));
+	for (const name of ["toLowerCase", "toUpperCase"]) {
+		const f = String.prototype[name];
+		Object.defineProperty(String.prototype, name, {value: function () { return short(call(f, this)); }, enumerable: false, writable: true, configurable: true});
+	}
+	// text: b is part of a template, which takes toString before valueOf.
+	Object.defineProperty(globalThis, addName, {enumerable: false, writable: false, configurable: false,
+		value: (a, b, text) => short(a + (text ? toText(b) : b))});
 })`, true)
 
 // guard makes a function of the interpreter end when the run is stopped.

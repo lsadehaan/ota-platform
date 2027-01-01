@@ -185,7 +185,7 @@ func rewriteAdds(v reflect.Value) {
 			}
 			e := text(0)
 			for i, part := range x.Expressions {
-				e = add(add(e, part), text(i+1))
+				e = add(add(e, part, &ast.BooleanLiteral{Idx: x.OpenQuote, Literal: "true", Value: true}), text(i+1))
 			}
 			v.Set(reflect.ValueOf(e))
 		}
@@ -205,9 +205,9 @@ func rewriteAdds(v reflect.Value) {
 	}
 }
 
-func add(a, b ast.Expression) ast.Expression {
+func add(a ast.Expression, more ...ast.Expression) ast.Expression {
 	at := a.Idx0()
-	return &ast.CallExpression{Callee: &ast.Identifier{Name: addName, Idx: at}, LeftParenthesis: at, ArgumentList: []ast.Expression{a, b}, RightParenthesis: at}
+	return &ast.CallExpression{Callee: &ast.Identifier{Name: addName, Idx: at}, LeftParenthesis: at, ArgumentList: append([]ast.Expression{a}, more...), RightParenthesis: at}
 }
 
 func checkNode(n any) error {

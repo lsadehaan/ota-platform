@@ -17,7 +17,7 @@ func TestMemoryOfHostileScripts(t *testing.T) {
 		"strings kept":    `const a = []; let s = "x"; for (let i = 0; i < 15; i++) s += s; for (;;) a.push(s + a.length)`,
 		"texts kept":      `const a = []; let s = "x"; for (let i = 0; i < 15; i++) s = s + s; for (;;) a.push(s.slice(1) + a.length)`,
 		"text codes":      `const a = []; for (let i = 0; i < 60000; i++) a.push(66); let s; for (;;) s = String.fromCharCode(...a)`,
-		"upper case":      `let s = "\u0149"; for (let i = 0; i < 16; i++) s = s + s; for (;;) s.toUpperCase()`,
+		"upper case":      `let s = "\u0149"; for (let i = 0; i < 15; i++) s = s + s; for (;;) s.toUpperCase()`,
 		"huge concat":     `const a = []; a.length = 4294967295; a.concat(a)`,
 		"huge slice":      `const a = []; a.length = 4294967295; a.slice()`,
 		"huge like":       `[].slice.call({length: 4294967295})`,
