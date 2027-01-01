@@ -54,6 +54,11 @@ type Manager struct {
 	// taken yet.
 	ending map[string]int
 	plans  map[string]*planEntry // by campaign ID
+	// Places for triggers and sessions (places.go).
+	admitted map[string]struct{}   // about to be sent a trigger, by card ID
+	line     []waitingCard         // waiting for a place
+	called   map[string]calledCard // called from the line, a place is kept, by card ID
+	running  func(ctx context.Context, campaignID string) bool
 }
 
 type planEntry struct {
@@ -72,7 +77,9 @@ type pending struct {
 // NewManager creates the manager.
 func NewManager(cfg *Config, db *gorm.DB, keys *keystore.Store, psk keystore.PSKProvider, events Publisher, logger *zap.Logger) *Manager {
 	return &Manager{cfg: cfg, store: NewStore(db, keys), psk: psk, events: events, logger: logger,
-		pending: map[string]*pending{}, sessions: map[string]*session{}, ending: map[string]int{}, plans: map[string]*planEntry{}}
+		pending: map[string]*pending{}, sessions: map[string]*session{}, ending: map[string]int{}, plans: map[string]*planEntry{},
+		admitted: map[string]struct{}{}, called: map[string]calledCard{},
+		running: func(context.Context, string) bool { return true }}
 }
 
 // Store returns the manager's store (for the API).
@@ -116,6 +123,7 @@ func (m *Manager) Run(ctx context.Context) error {
 		},
 		ErrorLog: zap.NewStdLog(m.logger.Named("scp81-http")),
 	}
+	go m.callLine(ctx)
 	errc := make(chan error, 2)
 	go func() { errc <- ks.Serve(ctx, keyLn) }()
 	go func() {
@@ -199,7 +207,7 @@ func (m *Manager) BuildTrigger(ctx context.Context, cardID string) ([]byte, *Car
 // card and a pending session waiting for its connection. A session of the
 // card still open (a retry after a timeout) is dropped: a retry is a new
 // trigger, never a continuation (Amendment B 3.5: a TLS failure discards
-// the session).
+// the session). The card has a place (Admit).
 func (m *Manager) PrepareTrigger(ctx context.Context, campaignID, cardID, msgID string, attempt int) ([]byte, error) {
 	plan, err := m.planFor(ctx, campaignID)
 	if err != nil {
@@ -212,13 +220,6 @@ func (m *Manager) PrepareTrigger(ctx context.Context, campaignID, cardID, msgID 
 	m.mu.Lock()
 	old := m.sessions[cardID]
 	delete(m.sessions, cardID)
-	if _, ok := m.pending[cardID]; !ok && len(m.pending)+len(m.sessions) >= m.cfg.MaxSessions {
-		m.mu.Unlock()
-		if old != nil {
-			old.abandon("replaced by a new trigger")
-		}
-		return nil, fmt.Errorf("scp81: %d admin sessions already pending or open", m.cfg.MaxSessions)
-	}
 	m.pending[cardID] = &pending{campaignID: campaignID, cardID: cardID, msgID: msgID, attempt: attempt + 1, plan: plan, created: time.Now()}
 	m.mu.Unlock()
 	if old != nil {
@@ -228,7 +229,7 @@ func (m *Manager) PrepareTrigger(ctx context.Context, campaignID, cardID, msgID 
 }
 
 // Release implements the executor's SCP81 hook: the card is final in the
-// campaign (or the campaign stopped), so its pending or open session goes.
+// campaign or gets another trigger, so its pending or open session goes.
 func (m *Manager) Release(campaignID, cardID string) {
 	m.mu.Lock()
 	if p := m.pending[cardID]; p != nil && p.campaignID == campaignID {
