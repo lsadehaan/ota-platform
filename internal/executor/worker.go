@@ -1586,12 +1586,6 @@ func counterBytes(v int64) []byte {
 	return b[3:]
 }
 
-// isSessionState: SCP81 trigger delivered (awaiting_session) or admin
-// session running (in_session).
-func isSessionState(status string) bool {
-	return status == "awaiting_session" || status == "in_session"
-}
-
 // RunSweeper periodically (1) sends a timeout event for cards that waited
 // longer than the response timeout for a report or a PoR and (2) activates
 // queued cards whose card has become free, in case a wake-up was missed.
