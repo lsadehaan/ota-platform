@@ -60,7 +60,7 @@ static struct {
 	int handshake_ms;
 	int idle_ms;
 	int allow_null;
-} cfg = {.listen = "127.0.0.1:8443", .max_conns = 64, .handshake_ms = 10000, .idle_ms = 60000};
+} cfg = {.listen = "127.0.0.1:8443", .max_conns = 1024, .handshake_ms = 10000, .idle_ms = 60000};
 
 static atomic_int active_conns;
 static SSL_CTX *ctx;
@@ -503,6 +503,7 @@ static void usage(void)
 		"                  [--handshake-timeout SEC] [--idle-timeout SEC] [--allow-null]\n"
 		"  --socket-dir         the engine's SCP81_SOCKET_DIR (key.sock, admin.sock)\n"
 		"  --listen             TCP address cards connect to (default 127.0.0.1:8443)\n"
+		"  --max-conns          connections at a time, default 1024; the others are closed at once\n"
 		"  --allow-null         also offer PSK-NULL-SHA256 (lab only: no encryption)\n");
 	exit(2);
 }
