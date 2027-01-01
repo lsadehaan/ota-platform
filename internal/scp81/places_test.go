@@ -92,7 +92,7 @@ func TestPlaces(t *testing.T) {
 	called(2)
 	// card4 comes too late and another card took its place: it is the next.
 	m.mu.Lock()
-	m.called["card4"] = time.Now().Add(-placeKept)
+	m.called["card4"] = calledCard{"camp", time.Now().Add(-placeKept)}
 	m.pending["card2"] = &pending{}
 	m.mu.Unlock()
 	if _, ok := m.Admit(act(4)); ok {
@@ -120,5 +120,38 @@ func TestPlacesOfEndedCampaigns(t *testing.T) {
 	m.KeepCampaigns(map[string]bool{"running": true}, now)
 	if m.pending["a"] != nil || m.pending["b"] == nil || m.pending["c"] == nil {
 		t.Fatalf("kept %v", m.pending)
+	}
+}
+
+// A card raised again while it waits is in the line once, and the cards of a
+// stopped campaign take no places from the others.
+func TestLineOfStoppedCampaign(t *testing.T) {
+	rec := &recorder{}
+	m := NewManager(&Config{MaxSessions: 1}, nil, keystore.NewStore(nil, testWrapper(t), nil), nil, rec, testLogger(t))
+	m.SetRunning(func(_ context.Context, id string) bool { return id == "running" })
+	m.pending["busy"] = &pending{campaignID: "running"}
+	for i := range 100 {
+		for retry := range 2 {
+			if _, ok := m.Admit(pipeline.CardEvent{CampaignID: "stopped", CardID: fmt.Sprint(i), RetryCount: retry}); ok {
+				t.Fatal("no place was free")
+			}
+		}
+	}
+	m.Admit(pipeline.CardEvent{CampaignID: "running", CardID: "next"})
+	if len(m.line) != 101 || m.inLine["stopped"] != 100 || m.line[0].RetryCount != 1 {
+		t.Fatalf("%d cards in the line, %d of the stopped campaign", len(m.line), m.inLine["stopped"])
+	}
+	delete(m.pending, "busy")
+	m.called["x"] = calledCard{"stopped", time.Now()}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go m.callLine(ctx)
+	if err := m.WaitLine(ctx, "running"); err != nil {
+		t.Fatal(err)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.called) != 1 || m.called["next"].campaignID != "running" || len(m.line) != 0 {
+		t.Fatalf("called %v, line %v", m.called, m.line)
 	}
 }

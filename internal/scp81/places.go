@@ -2,6 +2,7 @@ package scp81
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"time"
 
@@ -24,6 +25,12 @@ const (
 	calledKnown = 10 * time.Minute // it goes to the front of the line if it comes too late
 )
 
+// calledCard is a card that was called from the line and has a place kept.
+type calledCard struct {
+	campaignID string
+	at         time.Time
+}
+
 // Admit takes a place for the card of a card.activate event; done gives it
 // back unless PrepareTrigger used it. Without a free place the event waits
 // here and is published again, and ok is false.
@@ -37,9 +44,13 @@ func (m *Manager) Admit(ev pipeline.CardEvent) (done func(), ok bool) {
 		// It is later than its slot in the campaign's rate by then: Held gets
 		// it a new one.
 		ev.Taken, ev.Held = nil, true
-		if called {
+		switch i := slices.IndexFunc(m.line, func(w pipeline.CardEvent) bool { return w.CardID == ev.CardID }); {
+		case i >= 0: // it is raised again while it waits (the sweeper)
+			m.leaveLine(m.line[i])
+			m.line[i] = ev
+		case called:
 			m.line = slices.Insert(m.line, 0, ev)
-		} else {
+		default:
 			m.line = append(m.line, ev)
 		}
 		m.inLine[ev.CampaignID]++
@@ -60,8 +71,8 @@ func (m *Manager) holds(cardID string) bool {
 
 func (m *Manager) used(now time.Time) int {
 	n := len(m.pending) + len(m.sessions) + len(m.admitted)
-	for id, at := range m.called {
-		switch age := now.Sub(at); {
+	for id, c := range m.called {
+		switch age := now.Sub(c.at); {
 		case age < placeKept:
 			n++
 		case age > calledKnown:
@@ -84,6 +95,49 @@ func (m *Manager) WaitLine(ctx context.Context, campaignID string) error {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-time.After(placeCheck):
+		}
+	}
+}
+
+// leaveLine counts a card out of the line. Called with mu held.
+func (m *Manager) leaveLine(ev pipeline.CardEvent) {
+	if m.inLine[ev.CampaignID]--; m.inLine[ev.CampaignID] == 0 {
+		delete(m.inLine, ev.CampaignID)
+	}
+}
+
+// SetRunning tells how the manager learns whether a campaign runs: it drops the
+// waiting cards of the others, as the executor drops their events. Call it
+// before Run.
+func (m *Manager) SetRunning(f func(ctx context.Context, campaignID string) bool) { m.running = f }
+
+// dropStopped takes the cards of campaigns that do not run out of the line, and
+// those that were called. A resumed campaign plans them again.
+func (m *Manager) dropStopped(ctx context.Context) {
+	m.mu.Lock()
+	stopped := map[string]bool{}
+	for id := range m.inLine {
+		stopped[id] = false
+	}
+	for _, c := range m.called {
+		stopped[c.campaignID] = false
+	}
+	m.mu.Unlock()
+	any := false
+	for id := range stopped {
+		stopped[id] = !m.running(ctx, id)
+		any = any || stopped[id]
+	}
+	if !any {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.line = slices.DeleteFunc(m.line, func(ev pipeline.CardEvent) bool { return stopped[ev.CampaignID] })
+	maps.DeleteFunc(m.called, func(_ string, c calledCard) bool { return stopped[c.campaignID] })
+	for id, s := range stopped {
+		if s {
+			delete(m.inLine, id)
 		}
 	}
 }
@@ -112,6 +166,7 @@ func (m *Manager) callLine(ctx context.Context) {
 			return
 		case <-t.C:
 		}
+		m.dropStopped(ctx)
 		m.mu.Lock()
 		now := time.Now()
 		n := 0
@@ -123,10 +178,8 @@ func (m *Manager) callLine(ctx context.Context) {
 			m.line = nil
 		}
 		for _, ev := range called {
-			m.called[ev.CardID] = now
-			if m.inLine[ev.CampaignID]--; m.inLine[ev.CampaignID] == 0 {
-				delete(m.inLine, ev.CampaignID)
-			}
+			m.called[ev.CardID] = calledCard{campaignID: ev.CampaignID, at: now}
+			m.leaveLine(ev)
 		}
 		m.mu.Unlock()
 		for _, ev := range called {
