@@ -13,14 +13,14 @@ func TestThrottleSet(t *testing.T) {
 	th := NewThrottle()
 	th.Set("c", 0)
 	for range 5 {
-		if d := th.Reserve("c", 10); d != 0 {
+		if d := th.Reserve("c", 1, 10); d != 0 {
 			t.Fatalf("throttle removed by Set: delay %v", d)
 		}
 	}
 	th.Set("c", 10)
 	var last time.Duration
 	for range 5 {
-		last = th.Reserve("c", 1000)
+		last = th.Reserve("c", 1, 1000)
 	}
 	if last < 350*time.Millisecond || last > 450*time.Millisecond {
 		t.Fatalf("fifth slot at 10/s in %v, want about 400ms", last)
@@ -28,7 +28,7 @@ func TestThrottleSet(t *testing.T) {
 	// A higher rate takes effect for the next slots.
 	th.Set("c", 1000)
 	time.Sleep(450 * time.Millisecond)
-	if d := th.Reserve("c", 10); d > 10*time.Millisecond {
+	if d := th.Reserve("c", 1, 10); d > 10*time.Millisecond {
 		t.Fatalf("after raising the rate: delay %v", d)
 	}
 }
@@ -38,14 +38,14 @@ func TestThrottleQueued(t *testing.T) {
 	th := NewThrottle()
 	th.Set("c", 10)
 	for range 4 {
-		th.Reserve("c", 0)
+		th.Reserve("c", 1, 0)
 	}
 	if q := th.Queued(); q != 3 {
 		t.Fatalf("queued after 4 reservations at burst 1: %d, want 3", q)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error)
-	go func() { done <- th.Wait(ctx, "c", 0) }()
+	go func() { done <- th.Wait(ctx, "c", 1, 0) }()
 	time.Sleep(20 * time.Millisecond)
 	if q := th.Queued(); q != 4 {
 		t.Fatalf("queued with a waiting planner: %d, want 4", q)
@@ -135,7 +135,7 @@ func TestThrottleParts(t *testing.T) {
 				wg.Add(1)
 				go func() {
 					defer wg.Done()
-					for th.Wait(ctx, "c", 0) == nil {
+					for th.Wait(ctx, "c", 1, 0) == nil {
 						sent.Add(1)
 					}
 				}()
@@ -151,5 +151,32 @@ func TestThrottleParts(t *testing.T) {
 		if n := sent.Load(); n < perSec*7/10 || n > perSec*13/10 {
 			t.Errorf("link=%v: %d SMS in a second, want about %d", link, n, perSec)
 		}
+	}
+}
+
+// A command in 10 SMS takes 10 slots, in the campaign's rate and the link's.
+func TestThrottleLongCommand(t *testing.T) {
+	th := NewThrottle()
+	th.SetCap(1000)
+	th.Set("long", 100)
+	th.Reserve("long", 1, 0) // not known to be long yet
+	th.SetParts("long", 1, 10)
+	var last time.Duration
+	for range 11 {
+		last = th.Reserve("long", 1, 0)
+	}
+	// slots 2, 12 ... 102 of 100 a second, less the tenth of a second that is free
+	if last < 850*time.Millisecond || last > 950*time.Millisecond {
+		t.Fatalf("the 12th command waits %s", last)
+	}
+	if d := th.Reserve("long", 2, 0); d-last < 90*time.Millisecond || d-last > 110*time.Millisecond {
+		t.Fatalf("the next step waits %s after it", d-last)
+	}
+	// of the link's 1000 a second 112 slots are gone
+	for range 88 {
+		last = th.Reserve("other", 1, 0)
+	}
+	if last < 50*time.Millisecond || last > 110*time.Millisecond {
+		t.Fatalf("200 SMS on the link take %s", last)
 	}
 }

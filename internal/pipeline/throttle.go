@@ -16,6 +16,10 @@ import (
 // same budgets, so a card is slowed down, never failed, and the campaign and
 // the link as a whole stay at their rates.
 //
+// A command that does not fit in one SMS takes a slot for each of its SMS. How
+// many it has is known once the first one is built (SetParts); until then it
+// counts as one.
+//
 // The rate of a campaign comes from Set (the engine reads the running
 // campaigns' throttles every few seconds, and the API sets a changed one at
 // once). Until Set has named a rate, the rate the caller passes is used. The
@@ -27,9 +31,10 @@ import (
 type Throttle struct {
 	mu       sync.Mutex
 	part     float64
-	limiters map[string]*pace // nil value: known to run without a throttle
-	link     *pace            // nil: no cap on the link
-	changed  chan struct{}    // closed when a rate changes
+	limiters map[string]*pace       // nil value: known to run without a throttle
+	parts    map[string]map[int]int // SMS of a step's command, when more than one, by campaign
+	link     *pace                  // nil: no cap on the link
+	changed  chan struct{}          // closed when a rate changes
 	queued   atomic.Int64
 }
 
@@ -47,11 +52,13 @@ type pace struct {
 
 func (p *pace) now() float64 { return p.clock + p.rate*time.Since(p.at).Seconds() }
 
-// next gives out a slot. After a pause a tenth of a second's worth of slots is
-// free at once, so the SMS stay evenly spread.
-func (p *pace) next() float64 {
-	p.last = max(p.last+1, p.now()-max(1, math.Floor(p.rate/10))+1)
-	return p.last
+// next gives out n slots and returns the first: the SMS of one command leave
+// together, and the next one waits for all of them. After a pause a tenth of a
+// second's worth of slots is free at once, so the SMS stay evenly spread.
+func (p *pace) next(n int) float64 {
+	slot := max(p.last+1, p.now()-max(1, math.Floor(p.rate/10))+1)
+	p.last = slot + float64(n-1)
+	return slot
 }
 
 // until is how long the slot is away.
@@ -61,7 +68,7 @@ func (p *pace) until(slot float64) time.Duration {
 
 // NewThrottle creates an empty Throttle.
 func NewThrottle() *Throttle {
-	return &Throttle{part: 1, limiters: make(map[string]*pace), changed: make(chan struct{})}
+	return &Throttle{part: 1, limiters: make(map[string]*pace), parts: make(map[string]map[int]int), changed: make(chan struct{})}
 }
 
 // set points p at perSec, creating it when nil; perSec <= 0 returns nil. The
@@ -131,6 +138,19 @@ func (t *Throttle) Cap() int {
 	return t.link.perSec
 }
 
+// SetParts says how many SMS the command of a campaign's step has.
+func (t *Throttle) SetParts(campaignID string, step, n int) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if max(1, t.parts[campaignID][step]) == n {
+		return
+	}
+	if t.parts[campaignID] == nil {
+		t.parts[campaignID] = map[int]int{}
+	}
+	t.parts[campaignID][step] = n
+}
+
 // ticket is a slot in the campaign's rate and one in the link's.
 type ticket struct {
 	campaignID     string
@@ -138,9 +158,9 @@ type ticket struct {
 	slot, linkSlot float64
 }
 
-// take takes the next slot of each rate that applies. fallback is the caller's
+// take takes the next slots for the step's command, of each rate that applies. fallback is the caller's
 // rate for the campaign, used when Set has not named one.
-func (t *Throttle) take(campaignID string, fallback int) ticket {
+func (t *Throttle) take(campaignID string, step, fallback int) ticket {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	campaign, ok := t.limiters[campaignID]
@@ -148,12 +168,13 @@ func (t *Throttle) take(campaignID string, fallback int) ticket {
 		campaign = t.set(nil, fallback)
 		t.limiters[campaignID] = campaign
 	}
+	n := max(1, t.parts[campaignID][step])
 	k := ticket{campaignID: campaignID, campaign: campaign, link: t.link}
 	if k.campaign != nil {
-		k.slot = k.campaign.next()
+		k.slot = k.campaign.next(n)
 	}
 	if k.link != nil {
-		k.linkSlot = k.link.next()
+		k.linkSlot = k.link.next(n)
 	}
 	return k
 }
@@ -173,10 +194,10 @@ func (t *Throttle) wait(k ticket) (time.Duration, <-chan struct{}) {
 	return d, t.changed
 }
 
-// Wait blocks until the campaign may send one more SMS. fallback is the
+// Wait blocks until the campaign may send the command of a step to one more card. fallback is the
 // campaign's rate as the caller knows it (<= 0: none).
-func (t *Throttle) Wait(ctx context.Context, campaignID string, fallback int) error {
-	k := t.take(campaignID, fallback)
+func (t *Throttle) Wait(ctx context.Context, campaignID string, step, fallback int) error {
+	k := t.take(campaignID, step, fallback)
 	d, changed := t.wait(k)
 	if d == 0 {
 		return nil
@@ -199,10 +220,10 @@ func (t *Throttle) Wait(ctx context.Context, campaignID string, fallback int) er
 	return nil
 }
 
-// Reserve takes the campaign's next slot and returns how long to wait for it.
+// Reserve takes the campaign's next slots for the command of a step and returns how long to wait for it.
 // The card counts as queued until then.
-func (t *Throttle) Reserve(campaignID string, fallback int) time.Duration {
-	d, _ := t.wait(t.take(campaignID, fallback))
+func (t *Throttle) Reserve(campaignID string, step, fallback int) time.Duration {
+	d, _ := t.wait(t.take(campaignID, step, fallback))
 	if d > 0 {
 		t.queued.Add(1)
 		time.AfterFunc(d, func() { t.queued.Add(-1) })
@@ -217,5 +238,6 @@ func (t *Throttle) Queued() int64 { return t.queued.Load() }
 func (t *Throttle) Forget(campaignID string) {
 	t.mu.Lock()
 	delete(t.limiters, campaignID)
+	delete(t.parts, campaignID)
 	t.mu.Unlock()
 }

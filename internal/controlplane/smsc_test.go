@@ -41,8 +41,8 @@ func TestSMSCLinkLimitedBy(t *testing.T) {
 	if got := limit(fakeLink{}, 5); got != "" {
 		t.Errorf("room in the window: %v", got)
 	}
-	throttle.Reserve("c", 1)
-	throttle.Reserve("c", 1) // a second away
+	throttle.Reserve("c", 1, 1)
+	throttle.Reserve("c", 1, 1) // a second away
 	if got := limit(fakeLink{}, 5); got != "rate" {
 		t.Errorf("an SMS waits for the throttle: %v", got)
 	}

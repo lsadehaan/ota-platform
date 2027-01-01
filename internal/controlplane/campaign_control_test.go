@@ -32,7 +32,7 @@ func TestCampaignThrottleAndSchedule(t *testing.T) {
 	}
 	// The running engine's throttle takes the new rate at once.
 	for range 3 {
-		throttle.Reserve(id, 0)
+		throttle.Reserve(id, 1, 0)
 	}
 	if throttle.Queued() == 0 {
 		t.Fatal("throttle not applied to the engine")

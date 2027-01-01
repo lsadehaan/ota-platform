@@ -624,6 +624,7 @@ func (w *CardWorker) handleActivate(ctx context.Context, event *pipeline.CardEve
 		return nil, w.finish(ctx, event.CampaignID, event.CardID, prev, "failed", event.Step, event.RetryCount, "",
 			fmt.Sprintf("the command does not fit in %d SMS: %v", maxConcat, err))
 	}
+	w.throttle.SetParts(event.CampaignID, event.Step, len(parts))
 
 	// 9. Store the send before the SMS leaves (recordSend), so that the
 	// report and the PoR find the card waiting, also after a restart.
@@ -1311,7 +1312,7 @@ func (w *CardWorker) queueActivation(ctx context.Context, wait time.Duration, ev
 	} else if perSec := cc.params.ThrottleSMSPerSec; perSec != nil {
 		fallback = *perSec
 	}
-	w.events.Push(ev, time.Now().Add(wait+w.throttle.Reserve(ev.CampaignID, fallback)))
+	w.events.Push(ev, time.Now().Add(wait+w.throttle.Reserve(ev.CampaignID, ev.Step, fallback)))
 }
 
 // finish puts the card in a final state for the campaign, releases the card

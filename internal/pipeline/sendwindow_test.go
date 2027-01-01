@@ -21,7 +21,7 @@ func TestThrottleCap(t *testing.T) {
 		if i%2 == 1 {
 			c = "b" // no throttle of its own
 		}
-		last = th.Reserve(c, 0)
+		last = th.Reserve(c, 1, 0)
 	}
 	if last < 450*time.Millisecond || last > 550*time.Millisecond {
 		t.Fatalf("sixth slot of two campaigns under a 10/s cap in %v, want about 500ms", last)
@@ -31,7 +31,7 @@ func TestThrottleCap(t *testing.T) {
 		t.Fatal("cap not removed")
 	}
 	for range 5 {
-		if d := th.Reserve("b", 0); d != 0 {
+		if d := th.Reserve("b", 1, 0); d != 0 {
 			t.Fatalf("without a cap: delay %v", d)
 		}
 	}
@@ -39,7 +39,7 @@ func TestThrottleCap(t *testing.T) {
 	th.SetCap(1000)
 	th.Set("a", 5)
 	for range 3 {
-		last = th.Reserve("a", 0)
+		last = th.Reserve("a", 1, 0)
 	}
 	if last < 350*time.Millisecond {
 		t.Fatalf("campaign at 5/s under a 1000/s cap: third slot in %v", last)
