@@ -52,3 +52,9 @@ fields `psk_deriver` and `psk_master_key_ref`; the API has `psk_method` and `psk
 Nothing to do unless you built an engine with a deriver of your own. Then the migration stops as long as cards use it. Write
 the method as a script with test vectors, note the settings of these cards, set them to `psk_source` `stored` before the
 upgrade, and to the new method after it. Between the two they cannot open a session.
+
+## Migration 023: an SMS has at most 140 bytes
+
+`buffer_size` of a profile is the size of one SMS. It was 180 by default and accepted up to 65,535, so a command packet of 138 to 177
+bytes went out as one SMS that no network can deliver. The migration sets larger values to 140, and the API now accepts 9 to
+140. Such commands take two SMS from now on. Check `max_concat_sms` of profiles that allow only one.

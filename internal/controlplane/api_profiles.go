@@ -124,8 +124,8 @@ func applyProfile(p *db.Profile, f profileFields, create bool) error {
 		p.DCS = int16(*f.DCS)
 	}
 	if f.BufferSize != nil {
-		if *f.BufferSize < 1 || *f.BufferSize > 65535 {
-			return errInvalid("buffer_size must be 1–65535.")
+		if *f.BufferSize < 9 || *f.BufferSize > 140 {
+			return errInvalid("buffer_size must be 9–140: the bytes of one SMS.")
 		}
 		p.BufferSize = *f.BufferSize
 	}
