@@ -335,9 +335,9 @@ func run(ctx context.Context, logger *zap.Logger) error {
 	activateCtx, stopActivating := context.WithCancel(context.Background())
 	defer stopActivating()
 	go bus.FollowUps.Run(activateCtx)
-	startWorkerPool(activateCtx, &activating, bus.FollowUps.C(), bus.ActivateCh, cardWorker, cfg.activateWorkers, logger.Named("activate-pool"))
-	startWorkerPool(workersCtx, &workers, nil, bus.DLRCh, cardWorker, cfg.dlrWorkers, logger.Named("dlr-pool"))
-	startWorkerPool(workersCtx, &workers, nil, bus.MOCh, cardWorker, cfg.moWorkers, logger.Named("mo-pool"))
+	startWorkerPool(activateCtx, &activating, bus.FollowUps, bus.ActivateCh, cardWorker.HandleCardEvent, cfg.activateWorkers, logger.Named("activate-pool"))
+	startWorkerPool(workersCtx, &workers, nil, bus.DLRCh, cardWorker.HandleCardEvent, cfg.dlrWorkers, logger.Named("dlr-pool"))
+	startWorkerPool(workersCtx, &workers, nil, bus.MOCh, cardWorker.HandleCardEvent, cfg.moWorkers, logger.Named("mo-pool"))
 	// A sender per place in the SMPP window: fewer would keep it from filling.
 	sendersCtx, stopSenders := context.WithCancel(context.Background())
 	defer stopSenders()
@@ -568,24 +568,30 @@ func listen(addr string) (net.Listener, error) {
 // startWorkerPool launches n goroutines that hand CardEvents to the card
 // worker, from first (nil: none) before ch. They stop when ctx ends; the event
 // in hand is finished with a context that is not cancelled.
-func startWorkerPool(ctx context.Context, wg *sync.WaitGroup, first, ch <-chan pipeline.CardEvent, worker *executor.Service, n int, logger *zap.Logger) {
+func startWorkerPool(ctx context.Context, wg *sync.WaitGroup, first *pipeline.EventQueue, ch <-chan pipeline.CardEvent, handle func(context.Context, *pipeline.CardEvent) error, n int, logger *zap.Logger) {
+	var next <-chan pipeline.CardEvent
+	if first != nil {
+		next = first.C()
+	}
 	for i := 0; i < n; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for {
 				var event pipeline.CardEvent
-				select {
-				case event = <-first:
-				default:
+				due := false
+				if first != nil && ctx.Err() == nil {
+					event, due = first.Due()
+				}
+				if !due {
 					select {
-					case event = <-first:
+					case event = <-next:
 					case event = <-ch:
 					case <-ctx.Done():
 						return
 					}
 				}
-				if err := worker.HandleCardEvent(context.WithoutCancel(ctx), &event); err != nil {
+				if err := handle(context.WithoutCancel(ctx), &event); err != nil {
 					logger.Warn("worker error",
 						zap.String("card_id", event.CardID),
 						zap.String("type", event.Type),

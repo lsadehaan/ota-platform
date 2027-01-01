@@ -12,8 +12,8 @@ import (
 // steps, response timeouts, queued cards whose turn came and SCP81 session
 // events. Push never blocks, so a worker that handles a receipt never waits
 // for planner traffic, and an event can be due later (a throttled resend)
-// without a goroutine per card. The activate workers take from C() before
-// they take new cards from the planner.
+// without a goroutine per card. The activate workers take with Due what is
+// due before they take a new card from the planner, and wait at C().
 //
 // The queue is bounded by the cards in flight: each card has at most a few
 // events of its own waiting here.
@@ -55,6 +55,14 @@ func (q *EventQueue) Publish(_ context.Context, message interface{}) error {
 
 // C delivers the events that are due, earliest first.
 func (q *EventQueue) C() <-chan CardEvent { return q.out }
+
+// Due returns an event that is due, if there is one. C alone is no priority: it
+// has nothing for a moment after each event, and a worker would take a new card
+// instead. Cards would then start much faster than they end.
+func (q *EventQueue) Due() (CardEvent, bool) {
+	ev, _, due := q.next(time.Now())
+	return ev, due
+}
 
 // Len is the number of queued events, due or not.
 func (q *EventQueue) Len() int {
