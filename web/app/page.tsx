@@ -40,7 +40,7 @@ function Kpis() {
       <Kpi
         label="Delivered"
         value={k.mt_messages > 0 ? `${k.success_rate.toFixed(1)}%` : "—"}
-        help={`${k.delivered_messages.toLocaleString()} of ${k.mt_messages.toLocaleString()} SMS in the last 24 hours`}
+        help={`${k.delivered_messages.toLocaleString()} of ${k.mt_messages.toLocaleString()} SMS in the last 24 hours, ${k.undelivered_messages.toLocaleString()} not delivered, ${k.unknown_messages.toLocaleString()} unknown`}
       />
     </div>
   )
@@ -53,6 +53,7 @@ function Throughput() {
     sent: Math.round(p.sent * 100) / 100,
     delivered: Math.round(p.delivered * 100) / 100,
     failed: Math.round(p.failed * 100) / 100,
+    unknown: Math.round(p.unknown * 100) / 100,
   }))
   return (
     <Card>
@@ -79,7 +80,8 @@ function Throughput() {
               <Legend />
               <Bar dataKey="sent" fill="var(--c-accent)" name="Sent" />
               <Bar dataKey="delivered" fill="var(--c-ok)" name="Delivered" />
-              <Bar dataKey="failed" fill="var(--c-crit)" name="Failed" />
+              <Bar dataKey="failed" fill="var(--c-crit)" name="Not delivered" />
+              <Bar dataKey="unknown" fill="var(--c-warn)" name="Unknown" />
             </BarChart>
           </ResponsiveContainer>
         )}

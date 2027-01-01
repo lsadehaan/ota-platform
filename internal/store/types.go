@@ -130,15 +130,18 @@ type ThroughputPoint struct {
 	Sent      float64   `json:"sent"`
 	Delivered float64   `json:"delivered"`
 	Failed    float64   `json:"failed"`
+	Unknown   float64   `json:"unknown"`
 }
 
-// MessageMetrics holds aggregate message counts.
+// MessageMetrics holds aggregate message counts. Unknown: the SMSC cannot say
+// whether the phone got the message.
 type MessageMetrics struct {
 	Total       int64
 	MT          int64
 	MO          int64
 	Delivered   int64
 	Undelivered int64
+	Unknown     int64
 }
 
 // CardCounterRecord holds a counter value for a (card, application) pair.
