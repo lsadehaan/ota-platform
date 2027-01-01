@@ -25,6 +25,12 @@ const (
 	calledKnown = 10 * time.Minute // it goes to the front of the line if it comes too late
 )
 
+// waitingCard is a card in the line.
+type waitingCard struct {
+	ev    pipeline.CardEvent
+	since time.Time
+}
+
 // calledCard is a card that was called from the line and has a place kept.
 type calledCard struct {
 	campaignID string
@@ -44,16 +50,15 @@ func (m *Manager) Admit(ev pipeline.CardEvent) (done func(), ok bool) {
 		// It is later than its slot in the campaign's rate by then: Held gets
 		// it a new one.
 		ev.Taken, ev.Held = nil, true
-		switch i := slices.IndexFunc(m.line, func(w pipeline.CardEvent) bool { return w.CardID == ev.CardID }); {
+		w := waitingCard{ev: ev, since: time.Now()}
+		switch i := slices.IndexFunc(m.line, func(w waitingCard) bool { return w.ev.CardID == ev.CardID }); {
 		case i >= 0: // it is raised again while it waits (the sweeper)
-			m.leaveLine(m.line[i])
-			m.line[i] = ev
+			m.line[i] = w
 		case called:
-			m.line = slices.Insert(m.line, 0, ev)
+			m.line = slices.Insert(m.line, 0, w)
 		default:
-			m.line = append(m.line, ev)
+			m.line = append(m.line, w)
 		}
-		m.inLine[ev.CampaignID]++
 		return nil, false
 	}
 	m.admitted[ev.CardID] = struct{}{}
@@ -86,9 +91,9 @@ func (m *Manager) used(now time.Time) int {
 func (m *Manager) WaitLine(ctx context.Context, campaignID string) error {
 	for {
 		m.mu.Lock()
-		n := m.inLine[campaignID]
+		waits := slices.ContainsFunc(m.line, func(w waitingCard) bool { return w.ev.CampaignID == campaignID })
 		m.mu.Unlock()
-		if n == 0 {
+		if !waits {
 			return ctx.Err()
 		}
 		select {
@@ -99,47 +104,32 @@ func (m *Manager) WaitLine(ctx context.Context, campaignID string) error {
 	}
 }
 
-// leaveLine counts a card out of the line. Called with mu held.
-func (m *Manager) leaveLine(ev pipeline.CardEvent) {
-	if m.inLine[ev.CampaignID]--; m.inLine[ev.CampaignID] == 0 {
-		delete(m.inLine, ev.CampaignID)
-	}
-}
-
 // SetRunning tells how the manager learns whether a campaign runs: it drops the
 // waiting cards of the others, as the executor drops their events. Call it
 // before Run.
 func (m *Manager) SetRunning(f func(ctx context.Context, campaignID string) bool) { m.running = f }
 
 // dropStopped takes the cards of campaigns that do not run out of the line, and
-// those that were called. A resumed campaign plans them again.
+// those that were called. A resumed campaign plans them again; it may have done
+// so since its state was read, so what came after that stays.
 func (m *Manager) dropStopped(ctx context.Context) {
+	asOf := time.Now()
 	m.mu.Lock()
 	stopped := map[string]bool{}
-	for id := range m.inLine {
-		stopped[id] = false
+	for _, w := range m.line {
+		stopped[w.ev.CampaignID] = false
 	}
 	for _, c := range m.called {
 		stopped[c.campaignID] = false
 	}
 	m.mu.Unlock()
-	any := false
 	for id := range stopped {
 		stopped[id] = !m.running(ctx, id)
-		any = any || stopped[id]
-	}
-	if !any {
-		return
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.line = slices.DeleteFunc(m.line, func(ev pipeline.CardEvent) bool { return stopped[ev.CampaignID] })
-	maps.DeleteFunc(m.called, func(_ string, c calledCard) bool { return stopped[c.campaignID] })
-	for id, s := range stopped {
-		if s {
-			delete(m.inLine, id)
-		}
-	}
+	m.line = slices.DeleteFunc(m.line, func(w waitingCard) bool { return stopped[w.ev.CampaignID] && w.since.Before(asOf) })
+	maps.DeleteFunc(m.called, func(_ string, c calledCard) bool { return stopped[c.campaignID] && c.at.Before(asOf) })
 }
 
 // KeepCampaigns drops the triggers of campaigns that were not among the running
@@ -177,13 +167,12 @@ func (m *Manager) callLine(ctx context.Context) {
 		if m.line = m.line[n:]; len(m.line) == 0 {
 			m.line = nil
 		}
-		for _, ev := range called {
-			m.called[ev.CardID] = calledCard{campaignID: ev.CampaignID, at: now}
-			m.leaveLine(ev)
+		for _, w := range called {
+			m.called[w.ev.CardID] = calledCard{campaignID: w.ev.CampaignID, at: now}
 		}
 		m.mu.Unlock()
-		for _, ev := range called {
-			_ = m.events.Publish(ctx, ev) // the engine's own queue: it takes every event
+		for _, w := range called {
+			_ = m.events.Publish(ctx, w.ev) // the engine's own queue: it takes every event
 		}
 	}
 }

@@ -99,7 +99,7 @@ func TestPlaces(t *testing.T) {
 		t.Fatal("card4 got a place too many")
 	}
 	m.mu.Lock()
-	if len(m.line) != 3 || m.line[0].CardID != "card4" || m.inLine["camp"] != 3 {
+	if len(m.line) != 3 || m.line[0].ev.CardID != "card4" {
 		t.Fatalf("line %+v", m.line)
 	}
 	m.cfg.MaxSessions = 10
@@ -138,11 +138,16 @@ func TestLineOfStoppedCampaign(t *testing.T) {
 		}
 	}
 	m.Admit(pipeline.CardEvent{CampaignID: "running", CardID: "next"})
-	if len(m.line) != 101 || m.inLine["stopped"] != 100 || m.line[0].RetryCount != 1 {
-		t.Fatalf("%d cards in the line, %d of the stopped campaign", len(m.line), m.inLine["stopped"])
+	if len(m.line) != 101 || m.line[0].ev.RetryCount != 1 {
+		t.Fatalf("%d cards in the line", len(m.line))
 	}
 	delete(m.pending, "busy")
 	m.called["x"] = calledCard{"stopped", time.Now()}
+	time.Sleep(20 * time.Millisecond) // coarse clocks
+	m.dropStopped(context.Background())
+	if len(m.line) != 1 || len(m.called) != 0 {
+		t.Fatalf("%d cards in the line, %d called", len(m.line), len(m.called))
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go m.callLine(ctx)

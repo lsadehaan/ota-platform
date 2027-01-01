@@ -55,10 +55,9 @@ type Manager struct {
 	ending map[string]int
 	plans  map[string]*planEntry // by campaign ID
 	// Places for triggers and sessions (places.go).
-	admitted map[string]struct{}  // about to be sent a trigger, by card ID
-	line     []pipeline.CardEvent // waiting for a place
+	admitted map[string]struct{}   // about to be sent a trigger, by card ID
+	line     []waitingCard         // waiting for a place
 	called   map[string]calledCard // called from the line, a place is kept, by card ID
-	inLine   map[string]int       // how many of them, by campaign ID
 	running  func(ctx context.Context, campaignID string) bool
 }
 
@@ -79,7 +78,7 @@ type pending struct {
 func NewManager(cfg *Config, db *gorm.DB, keys *keystore.Store, psk keystore.PSKProvider, events Publisher, logger *zap.Logger) *Manager {
 	return &Manager{cfg: cfg, store: NewStore(db, keys), psk: psk, events: events, logger: logger,
 		pending: map[string]*pending{}, sessions: map[string]*session{}, ending: map[string]int{}, plans: map[string]*planEntry{},
-		admitted: map[string]struct{}{}, called: map[string]calledCard{}, inLine: map[string]int{},
+		admitted: map[string]struct{}{}, called: map[string]calledCard{},
 		running: func(context.Context, string) bool { return true }}
 }
 
