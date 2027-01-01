@@ -116,7 +116,7 @@ function ProfileEditor({ profile }: { profile: Profile }) {
         items={[
           ["PID", profile.pid],
           ["DCS", profile.dcs],
-          ["Buffer size", `${profile.buffer_size} bytes`],
+          ["SMS size", `${profile.buffer_size} bytes`],
           ["Most SMS per message", profile.max_concat_sms],
           ["Created", formatDateTime(profile.created_at)],
         ]}

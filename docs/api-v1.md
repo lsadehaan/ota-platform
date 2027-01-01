@@ -110,7 +110,7 @@ por_cert_mode}`. The key set is the card's own (`kvn` of the card), not the appl
 | Method and path | Permission |
 |---|---|
 | `GET /profiles?search=` | read (list, each with `applications`) |
-| `POST /profiles` `{name, pid, dcs, buffer_size, max_concat_sms, applications?: [...]}` | admin → 201 |
+| `POST /profiles` `{name, pid, dcs, buffer_size, max_concat_sms, applications?: [...]}`; `buffer_size`: bytes of one SMS, 9 to 140 | admin → 201 |
 | `GET /profiles/:id`, `PUT /profiles/:id`, `DELETE /profiles/:id` | read / admin / admin (409 if cards use it) |
 | `POST /profiles/:id/applications`, `PUT /profiles/:id/applications/:appId`, `DELETE ...` | admin (409 on a duplicate TAR in the profile) |
 | `GET /presets` | read: ready-made profile + application settings, e.g. `lab-onomondo` (`{id, name, description, profile: {...}, application: {...}}`) |

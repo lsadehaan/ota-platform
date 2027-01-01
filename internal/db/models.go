@@ -12,7 +12,7 @@ type Profile struct {
 	ID           uuid.UUID     `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
 	Name         string        `gorm:"uniqueIndex;not null" json:"name"`
 	MaxConcatSMS int           `gorm:"not null;default:7" json:"max_concat_sms"`
-	BufferSize   int           `gorm:"not null;default:180" json:"buffer_size"`
+	BufferSize   int           `gorm:"not null;default:140" json:"buffer_size"`
 	PID          int16         `gorm:"column:pid;not null;default:0" json:"pid"`
 	DCS          int16         `gorm:"not null;default:0" json:"dcs"`
 	CreatedAt    time.Time     `json:"created_at"`

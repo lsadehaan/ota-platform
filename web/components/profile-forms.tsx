@@ -16,7 +16,7 @@ import {
   type ProfileFields,
 } from "@/lib/types"
 
-export const DEFAULT_PROFILE: ProfileFields = { name: "", pid: 127, dcs: 246, buffer_size: 180, max_concat_sms: 7 }
+export const DEFAULT_PROFILE: ProfileFields = { name: "", pid: 127, dcs: 246, buffer_size: 140, max_concat_sms: 7 }
 
 export const DEFAULT_APPLICATION: ApplicationFields = {
   name: "",
@@ -65,7 +65,7 @@ export function profileProblems(p: ProfileFields): Record<string, string> {
   }
   int("pid", 0, 255)
   int("dcs", 0, 255)
-  int("buffer_size", 1, 65535)
+  int("buffer_size", 9, 140)
   int("max_concat_sms", 1, 255)
   return e
 }
@@ -129,7 +129,7 @@ export function ProfileFieldsForm({
       <Field id={`${idPrefix}-dcs`} label="Data coding scheme (DCS)" help="TP-DCS of the SMS, usually 246 (8-bit, class 2)." error={errors.dcs}>
         <Input id={`${idPrefix}-dcs`} inputMode="numeric" value={String(value.dcs)} onChange={num("dcs")} />
       </Field>
-      <Field id={`${idPrefix}-buf`} label="Buffer size (bytes)" help="Largest command packet the card accepts." error={errors.buffer_size}>
+      <Field id={`${idPrefix}-buf`} label="SMS size (bytes)" help="Bytes in one SMS with its header, at most 140. Longer packets are split." error={errors.buffer_size}>
         <Input id={`${idPrefix}-buf`} inputMode="numeric" value={String(value.buffer_size)} onChange={num("buffer_size")} />
       </Field>
       <Field id={`${idPrefix}-concat`} label="Most SMS per message" help="Longer packets are split over this many concatenated SMS." error={errors.max_concat_sms}>
