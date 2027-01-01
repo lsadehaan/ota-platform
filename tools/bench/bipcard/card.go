@@ -70,7 +70,7 @@ func parseTrigger(b []byte) (*trigger, error) {
 					t.buffer = int(binary.BigEndian.Uint16(v))
 				case tag&0x7f == 0x3c && len(v) == 3 && v[0] == 2:
 					port = int(binary.BigEndian.Uint16(v[1:]))
-				case tag&0x7f == 0x3e && len(v) == 5 && v[0] == 0x21:
+				case tag&0x7f == 0x3e && (len(v) == 5 && v[0] == 0x21 || len(v) == 17 && v[0] == 0x57):
 					ip = net.IP(v[1:])
 				}
 				return nil

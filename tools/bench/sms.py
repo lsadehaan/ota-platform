@@ -192,7 +192,7 @@ def run(a):
       FROM l"""))
     errors = sql(a, f"SELECT coalesce(json_object_agg(last_error, n), '{{}}') FROM (SELECT last_error, count(*) AS n FROM card_states "
                     f"WHERE campaign_id = '{cid}' AND updated_at >= to_timestamp({t0 - 1}) AND status IN ('failed', 'unknown') GROUP BY 1) x")
-    ran = {k: cards1[k] - cards0[k] for k in cards1}
+    ran = {k: cards1[k] - cards0[k] for k in cards1 if k != "cards"}  # that one counts a card once since the start
     sent, secs = ran["sms"], db["seconds"]
     if not secs or not sent:
         sys.exit(f"campaign {cid} is {d['status']} and sent nothing: {st} {errors}")

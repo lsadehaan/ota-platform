@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"os/exec"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -19,6 +20,9 @@ const testPSK = "7e24067817fae0d743d6ce1f32539163" // the lab's public test key
 // standard input and output.
 func server(t *testing.T) (addr string, in io.WriteCloser, out *bufio.Reader) {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("s_server does not read from a pipe on Windows")
+	}
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
