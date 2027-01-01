@@ -202,6 +202,7 @@ func run(ctx context.Context, logger *zap.Logger) error {
 		if err != nil {
 			logger.Fatal("SCP81 PSK provider", zap.Error(err))
 		}
+		scpCfg.AnswerTimeout = cfg.responseTimeout
 		scpMgr = scp81.NewManager(scpCfg, database, keyStore, psk, bus.FollowUps, logger.Named("scp81"))
 		scpMgr.SetPeers(peers)
 		forget = append(forget, scpMgr.ForgetCards)
@@ -209,6 +210,25 @@ func run(ctx context.Context, logger *zap.Logger) error {
 			status, err := owner.GetCampaignStatus(ctx, campaignID)
 			return err != nil || status == "running"
 		})
+		scpMgr.SetWaited(func(ctx context.Context, cardID string) *scp81.Waited {
+			campaignID, err := owner.ActiveCampaign(ctx, cardID)
+			if err != nil || campaignID == "" {
+				return nil
+			}
+			state, err := owner.GetCardState(ctx, campaignID, cardID)
+			if err != nil || state == nil {
+				return nil
+			}
+			switch state.Status {
+			case "awaiting_dlr", "awaiting_por", "awaiting_session":
+			default:
+				return nil // another trigger is due, or the session began
+			}
+			return &scp81.Waited{CampaignID: campaignID, MsgID: state.LastMsgID, Attempt: state.RetryCount}
+		}, owner.Enter, owner.Fence)
+		if err := scpMgr.RegisterMetrics(otel.Meter("ota-engine")); err != nil {
+			logger.Warn("SCP81 metrics", zap.Error(err))
+		}
 		cardWorker.SetSCP81(scpMgr)
 		go func() {
 			if err := scpMgr.Run(runCtx); err != nil {

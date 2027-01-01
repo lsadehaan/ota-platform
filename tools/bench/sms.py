@@ -83,6 +83,10 @@ def expanded(cmds):
     return "ae80" + "".join("22" + (f"{len(c):02x}" if len(c) < 128 else f"81{len(c):02x}") + c.hex() for c in cmds) + "0000"
 
 
+def these(a):
+    return f"iccid LIKE '{a.iccid}%' AND iccid >= '{a.iccid}{a.first:0{19 - len(a.iccid)}d}'"
+
+
 def prepare(a):
     def app(name, tar, por):
         return {"name": name, "tar": tar, "kic_algo": "AES", "kic_mode": "AES_CBC", "kid_algo": "AES", "kid_mode": "AES_CMAC",
@@ -92,16 +96,16 @@ def prepare(a):
     call("POST", a.api + "/api/v1/profiles", {"name": a.profile, "pid": 127, "dcs": 246, "buffer_size": 140, "max_concat_sms": 10,
                                               "applications": [app("files", "b00001", True), app("isd", "b20100", False)]})
     t = time.time()
-    for first in range(0, a.cards, 50000):
+    for first in range(a.first, a.first + a.cards, 50000):
         rows = ["iccid,imsi,msisdn,profile_name,kic,kid"]
         rows += [f"{a.iccid}{i:0{19 - len(a.iccid)}d},{a.imsi}{i:0{15 - len(a.imsi)}d},{a.msisdn}{i:07d},{a.profile},{KIC},{KID}"
-                 for i in range(first, min(a.cards, first + 50000))]
+                 for i in range(first, min(a.first + a.cards, first + 50000))]
         b = "bench" + str(time.time_ns())
         body = (f'--{b}\r\nContent-Disposition: form-data; name="file"; filename="cards.csv"\r\nContent-Type: text/csv\r\n\r\n'
                 + "\n".join(rows) + f"\r\n--{b}--\r\n").encode()
         call("POST", a.api + "/api/v1/cards/import", body, f"multipart/form-data; boundary={b}", timeout=3600)
     print(f"{a.cards} cards in {time.time() - t:.0f} s")
-    ids = sql(a, f"SELECT id FROM cards WHERE iccid LIKE '{a.iccid}%' ORDER BY iccid").split()
+    ids = sql(a, f"SELECT id FROM cards WHERE {these(a)} ORDER BY iccid").split()
     for n in map(int, a.groups.split(",")):
         g = call("POST", a.api + "/api/v1/card-groups", {"name": f"{a.profile}-{n}"})["data"]["id"]
         for i in range(0, n, 1000):
@@ -110,7 +114,7 @@ def prepare(a):
 
 def prepare_bip(a):
     """SCP81 settings and a PSK for the first cards: SGP.02 identity, from a made-up EID."""
-    rows = [r.split("|") for r in sql(a, f"SELECT id, iccid FROM cards WHERE iccid LIKE '{a.iccid}%' ORDER BY iccid LIMIT {a.cards}").split()]
+    rows = [r.split("|") for r in sql(a, f"SELECT id, iccid FROM cards WHERE {these(a)} ORDER BY iccid LIMIT {a.cards}").split()]
     t = time.time()
     for i in range(0, len(rows), 5000):
         call("POST", a.api + "/api/v1/key-imports", {"source": "benchmark", "mode": "insert-only", "cards": [
@@ -223,6 +227,7 @@ def main():
     ap.add_argument("--psql", default="docker exec -i postgres psql -U ota -d ota", help="how to reach the engine's database")
     ap.add_argument("--profile", default="bench-sms")
     ap.add_argument("--cards", type=int, default=100000)
+    ap.add_argument("--first", type=int, default=0, help="number of the first card, when others have the first MSISDNs")
     ap.add_argument("--groups", default="100000")
     ap.add_argument("--iccid", default="89993")
     ap.add_argument("--imsi", default="00101")

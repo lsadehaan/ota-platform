@@ -18,6 +18,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -583,7 +584,7 @@ func TestInterop(t *testing.T) {
 // card arrives with nothing to do.
 func (e *env) dropPending() {
 	e.m.mu.Lock()
-	delete(e.m.pending, e.cardID)
+	e.m.waiting.drop(e.cardID)
 	s := e.m.sessions[e.cardID]
 	delete(e.m.sessions, e.cardID)
 	e.m.mu.Unlock()
@@ -666,4 +667,34 @@ func targetOf(text string) string {
 		}
 	}
 	return ""
+}
+
+// More cards at once than scp81-tlsd takes wait for their turn, none is refused.
+func TestInteropManyAtOnce(t *testing.T) {
+	e := newEnv(t, twoStepPlan(t))
+	addr := envOrDefault("SCP81_INTEROP_FEW_ADDR", "127.0.0.1:18445")
+	startTLSD(t, e, addr, "--max-conns", "2")
+	var conns []net.Conn
+	for range 50 {
+		c, err := net.Dial("tcp", addr)
+		must(t, err)
+		conns = append(conns, c)
+	}
+	end := time.Now().Add(time.Second)
+	for i, c := range conns {
+		_ = c.SetReadDeadline(end)
+		var closed net.Error
+		if _, err := c.Read(make([]byte, 1)); !errors.As(err, &closed) || !closed.Timeout() {
+			t.Fatalf("card %d was turned away: %v", i, err)
+		}
+	}
+	for _, c := range conns {
+		must(t, c.Close())
+	}
+	openssl := requireTool(t, "OPENSSL", "openssl")
+	e.arm(twoStepPlan(t))
+	out, _ := run(t, "", openssl, opensslArgs(addr, string(e.identity(0x40)), hex.EncodeToString(labPSK40), "-tls1_2")...)
+	if !strings.Contains(out, "Cipher is ") || strings.Contains(out, "Cipher is (NONE)") {
+		t.Fatalf("no handshake after the others have gone:\n%s", out)
+	}
 }

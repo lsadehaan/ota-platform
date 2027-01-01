@@ -471,6 +471,8 @@ func (s *Store) GroupEndpoint(ctx context.Context, groupID string) (*Endpoint, e
 	return &e, nil
 }
 
+var errNoPlan = errors.New("scp81: the campaign has no SCP81 plan")
+
 // PlanFor loads the SCP81 plan of a campaign.
 func (s *Store) PlanFor(ctx context.Context, campaignID string) (*Plan, error) {
 	var row struct {
@@ -484,7 +486,7 @@ func (s *Store) PlanFor(ctx context.Context, campaignID string) (*Plan, error) {
 		SCP81 *Plan `json:"scp81"`
 	}
 	if len(raw) == 0 || json.Unmarshal(raw, &tp) != nil || tp.SCP81 == nil {
-		return nil, fmt.Errorf("scp81: campaign %s has no SCP81 plan", campaignID)
+		return nil, fmt.Errorf("%w: %s", errNoPlan, campaignID)
 	}
 	if err := tp.SCP81.Validate(); err != nil {
 		return nil, err
@@ -514,13 +516,31 @@ type SessionRecord struct {
 	FinishedAt   *time.Time      `json:"finished_at"`
 }
 
-func (s *Store) insertSession(ctx context.Context, sess *session) error {
+// hadSession reports whether the trigger has led to a session.
+func (s *Store) hadSession(ctx context.Context, cardID, msgID string) (bool, error) {
+	var had bool
+	err := s.db.WithContext(ctx).Raw(`SELECT EXISTS (SELECT 1 FROM scp81_sessions WHERE card_id = ? AND trigger_msg_id = ?)`, cardID, msgID).Scan(&had).Error
+	return had, err
+}
+
+// insertSession records the session, on disk when it returns: after a crash this
+// says that the trigger was used. It fails if fence says that another engine has
+// the card now, which then may have used the trigger.
+func (s *Store) insertSession(ctx context.Context, sess *session, fence func(tx *gorm.DB, cardID string) error) error {
 	ci := sess.info
-	return s.db.WithContext(ctx).Exec(`
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec(`SET LOCAL synchronous_commit = on`).Error; err != nil {
+			return err
+		}
+		if err := fence(tx, sess.p.cardID); err != nil {
+			return err
+		}
+		return tx.Exec(`
 		INSERT INTO scp81_sessions (id, campaign_id, card_id, trigger_msg_id, attempt, status, kvn, kid, cipher, tls_version, peer, max_fragment, agent_id, created_at)
 		VALUES (?, ?, ?, ?, ?, 'connected', ?, ?, ?, ?, ?, ?, ?, ?)`,
-		sess.id, sess.p.campaignID, sess.p.cardID, nilIfBlank(sess.p.msgID), sess.p.attempt, int(ci.Ref.KVN), int(ci.Ref.KID),
-		ci.Cipher, ci.Version, ci.Peer, ci.MFL, nilIfBlank(sess.agentID), sess.started).Error
+			sess.id, sess.p.campaignID, sess.p.cardID, nilIfBlank(sess.p.msgID), sess.p.attempt, int(ci.Ref.KVN), int(ci.Ref.KID),
+			ci.Cipher, ci.Version, ci.Peer, ci.MFL, nilIfBlank(sess.agentID), sess.started).Error
+	})
 }
 
 func (s *Store) updateSession(ctx context.Context, id, status string, resumes int, steps []StepResult, errText string, finished bool) error {

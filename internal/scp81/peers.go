@@ -131,8 +131,9 @@ func (m *Manager) passOnEnd(ci *ConnInfo, reason string) {
 	m.logger.Error("scp81: the engine that has the card does not know that its TLS connection failed", zap.String("card_id", ci.Ref.CardID), zap.Error(err))
 }
 
-// Busy returns the card groups with a trigger or session under way. Their
-// sessions exist only here, so the groups stay until those have ended.
+// Busy returns the card groups with a session under way. Sessions exist only
+// here, so the groups stay until those have ended. A card that has not connected
+// can move: the next engine finds its trigger (recall).
 func (m *Manager) Busy() map[int16]bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -141,9 +142,6 @@ func (m *Manager) Busy() map[int16]bool {
 		if id, err := uuid.Parse(cardID); err == nil {
 			out[cardgroup.Of(id)] = true
 		}
-	}
-	for id := range m.pending {
-		add(id)
 	}
 	for id := range m.sessions {
 		add(id)

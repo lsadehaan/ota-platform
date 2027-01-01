@@ -90,6 +90,9 @@ func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s, code, why := m.sessionFor(r.Context(), ci, req)
 	if s == nil {
 		log.Info("scp81: no session for request", zap.Int("status", code), zap.String("reason", why))
+		if code == 0 {
+			panic(http.ErrAbortHandler) // closes the connection: the card tries again, as after any lost one
+		}
 		writeEnd(w, code)
 		return
 	}
@@ -234,8 +237,7 @@ func (m *Manager) sessionFor(ctx context.Context, ci *ConnInfo, r *adminRequest)
 		if ns != nil && ns != s {
 			m.mu.Unlock()
 			s.mu.Unlock()
-			m.startSession(ctx, ns, false)
-			return ns, 0, ""
+			return m.startSession(ctx, ns, false)
 		}
 		m.mu.Unlock()
 		s.mu.Unlock()
@@ -304,15 +306,17 @@ func (m *Manager) attach(ci *ConnInfo, s *session, r *adminRequest) (*session, i
 func (m *Manager) firstRequest(ctx context.Context, ci *ConnInfo, r *adminRequest) (*session, int, string) {
 	card := ci.Ref.CardID
 	isFirst := r.path == m.cfg.AdminPath && !r.resume && r.protocolOK
-	if p := m.pending[card]; p != nil && isFirst {
-		delete(m.pending, card)
-		ns := m.newSession(p, ci, r.from)
-		m.sessions[card] = ns
-		m.mu.Unlock()
-		m.startSession(ctx, ns, true)
-		return ns, 0, ""
-	}
 	m.mu.Unlock()
+	if isFirst {
+		ns, err := m.begin(ctx, ci, r)
+		if err != nil {
+			m.logger.Warn("scp81: cannot start the card's session now, its connection is closed", zap.String("card_id", card), zap.Error(err))
+			return nil, 0, "not possible now"
+		}
+		if ns != nil {
+			return m.startSession(ctx, ns, true)
+		}
+	}
 	switch {
 	case isFirst:
 		return nil, http.StatusNoContent, "no admin session is waiting for this card"
@@ -323,11 +327,55 @@ func (m *Manager) firstRequest(ctx context.Context, ci *ConnInfo, r *adminReques
 	}
 }
 
-func (m *Manager) startSession(ctx context.Context, s *session, announce bool) {
+// begin creates the session for the trigger that the card was sent, nil if there
+// is none. The card stays with this engine meanwhile; afterwards its session
+// keeps it here (Busy).
+func (m *Manager) begin(ctx context.Context, ci *ConnInfo, r *adminRequest) (*session, error) {
+	card := ci.Ref.CardID
+	leave, ok := m.enter(card)
+	if !ok {
+		return nil, errors.New("another engine takes the card over")
+	}
+	defer leave()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	p := m.waiting.byCard[card]
+	if p == nil {
+		m.mu.Unlock()
+		ctx, cancel := context.WithTimeout(ctx, backendTimeout)
+		found, err := m.recall(ctx, card)
+		cancel()
+		m.mu.Lock()
+		if err != nil {
+			return nil, err
+		}
+		// The executor can have ended the wait meanwhile, or sent another trigger.
+		if p = m.waiting.byCard[card]; p == nil && !m.released.has(card) {
+			p = found
+		}
+	}
+	if p == nil {
+		return nil, nil
+	}
+	if m.sessions[card] != nil {
+		return nil, errors.New("the card has another connection that was faster")
+	}
+	m.released.add(card) // used up: another connection may be looking it up now
+	m.waiting.connected(p, time.Now())
+	ns := m.newSession(p, ci, r.from)
+	m.sessions[card] = ns
+	return ns, nil
+}
+
+// startSession records the session before its first script goes out. If that
+// fails the card gets nothing, and another trigger if it has attempts left.
+func (m *Manager) startSession(ctx context.Context, s *session, announce bool) (*session, int, string) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	if err := m.store.insertSession(ctx, s); err != nil {
-		m.logger.Warn("scp81: record session", zap.Error(err))
+	if err := m.store.insertSession(ctx, s, m.fence); err != nil {
+		m.logger.Error("scp81: cannot record the card's session, its connection is closed", zap.String("card_id", s.p.cardID), zap.Error(err))
+		s.finish("failed", "the session could not be recorded in the database", true)
+		return nil, 0, "not possible now"
 	}
 	if announce {
 		m.publish(s.p, s.id, EventSessionStarted, false, false, "", nil)
@@ -335,6 +383,7 @@ func (m *Manager) startSession(ctx context.Context, s *session, announce bool) {
 	m.logger.Info("scp81: session started", zap.String("session_id", s.id), zap.String("card_id", s.p.cardID),
 		zap.String("campaign_id", s.p.campaignID), zap.String("key", s.info.Ref.String()),
 		zap.String("cipher", s.info.Cipher), zap.Int("mfl", s.info.MFL), zap.String("agent_id", s.agentID))
+	return s, 0, ""
 }
 
 // nextResponse prepares the response to path: the next script or the end.
