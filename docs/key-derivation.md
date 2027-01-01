@@ -137,7 +137,9 @@ What remains possible for someone who may add methods:
 - **Any function of the master key that the calls allow.** The PSK goes to the TLS terminator, and the engine shows its 3-byte
   check value. Whoever reads the memory of the engine or the terminator has the PSK, as with stored ones.
 - **Messages.** The text of `fail` can hold what the script knows (identity, ICCID, IMSI, EID) and the outcome of `crypto.equal`.
-- **Software master keys are in the engine's memory while they are used.** They are wiped after the run. Results are wiped as well.
+- **Software master keys are in the engine's memory while they are used.** The engine wipes
+  its copies and the intermediate results after the run, but not what Go's crypto packages keep internally until the memory is
+  used again.
 
 ### The sandbox
 

@@ -457,10 +457,17 @@ func (r *run) master(c goja.FunctionCall) goja.Value {
 	r.op()
 	label := r.str(c.Argument(0), "the label")
 	var k MasterKey
+	known := false // wipe closes the key
+	defer func() {
+		if k != nil && !known {
+			k.Close()
+		}
+	}()
 	r.call(func() (_ []byte, err error) {
 		k, err = r.keys(r.ctx, label)
 		return nil, err
 	})
+	known = true
 	return r.handle(&value{master: k})
 }
 
@@ -560,7 +567,13 @@ func (r *run) kdfCounter(c goja.FunctionCall) goja.Value {
 			r.stopf("the counter size must be 8, 16, 24 or 32 bits")
 		}
 	}
-	var out []byte
+	out := make([]byte, 0, n+size)
+	done := false
+	defer func() {
+		if !done {
+			clear(out)
+		}
+	}()
 	for i := 1; len(out) < n; i++ {
 		if i > 1 {
 			r.op()
@@ -584,6 +597,7 @@ func (r *run) kdfCounter(c goja.FunctionCall) goja.Value {
 		clear(b)
 	}
 	clear(out[n:])
+	done = true
 	return r.secret(out[:n:n])
 }
 
@@ -612,21 +626,33 @@ func (r *run) hkdfExpand(c goja.FunctionCall) goja.Value {
 }
 
 func (r *run) expand(k MasterKey, h string, info []byte, n int) goja.Value {
-	var out, t []byte
+	out := make([]byte, 0, n+maxOutput)
+	var t, in []byte
+	done := false
+	defer func() {
+		clear(t)
+		clear(in)
+		if !done {
+			clear(out)
+		}
+	}()
 	for i := 1; len(out) < n; i++ {
 		if i > 1 {
 			r.op()
 		}
-		in := append(append(append([]byte{}, t...), info...), byte(i))
-		t = r.call(func() ([]byte, error) { return k.HMAC(r.ctx, h, in) })
 		clear(in)
-		if len(t) == 0 {
-			r.stop(errors.New("the key provider returned an empty result"))
+		in = make([]byte, 0, len(t)+len(info)+1)
+		in = append(append(append(in, t...), info...), byte(i))
+		next := r.call(func() ([]byte, error) { return k.HMAC(r.ctx, h, in) })
+		clear(t)
+		t = next
+		if len(t) == 0 || len(t) > maxOutput {
+			r.stop(errors.New("the key provider returned a result of the wrong length"))
 		}
 		out = append(out, t...)
 	}
-	clear(t)
 	clear(out[n:])
+	done = true
 	return r.secret(out[:n:n])
 }
 
@@ -653,14 +679,17 @@ func (r *run) equal(c goja.FunctionCall) goja.Value {
 // concat joins; the result is a handle if a part is one.
 func (r *run) concat(c goja.FunctionCall) goja.Value {
 	r.op()
-	out, known := &value{}, true
-	n := 0
+	parts, n, known := make([]*value, len(c.Arguments)), 0, true
 	for i, a := range c.Arguments {
-		v := r.data(a, fmt.Sprintf("part %d", i+1))
-		if n += len(v.b); n > maxData {
+		parts[i] = r.data(a, fmt.Sprintf("part %d", i+1))
+		known = known && parts[i].secret == nil
+		if n += len(parts[i].b); n > maxData {
 			r.stopf("the joined parts are longer than %d bytes", maxData)
 		}
-		known = known && v.secret == nil
+	}
+	// Of the final size, so that no copy of a secret is left behind.
+	out := &value{b: make([]byte, 0, n), secret: make([]bool, 0, n)}
+	for _, v := range parts {
 		out.b = append(out.b, v.b...)
 		if v.secret == nil {
 			out.secret = append(out.secret, make([]bool, len(v.b))...)

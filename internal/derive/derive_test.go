@@ -527,3 +527,40 @@ func TestStuckVersionIsKept(t *testing.T) {
 		t.Fatalf("%d versions kept, the stuck one: %v", len(s.progs), s.progs[stuck] == p)
 	}
 }
+
+// closeKey records whether the run closed it.
+type closeKey struct {
+	MasterKey
+	closed *atomic.Bool
+}
+
+func (k closeKey) Close() { k.closed.Store(true); k.MasterKey.Close() }
+
+// A run that is stopped while it waits for its place again closes the key it
+// has just opened.
+func TestKeyClosedWhenStopped(t *testing.T) {
+	p, err := Compile(`function derive(input) { return crypto.aesCmac(keys.master("m"), input.identity) }`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	var closed atomic.Bool
+	_, err = p.Run(ctx, testInput, func(context.Context, string) (MasterKey, error) {
+		for range maxRunning {
+			places <- struct{}{}
+		}
+		cancel()
+		k, err := oneKey["m"].open()
+		return closeKey{k, &closed}, err
+	})
+	// The run may still be ending.
+	for i := 0; i < 100 && !closed.Load(); i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
+	for range maxRunning {
+		<-places
+	}
+	if err == nil || !closed.Load() {
+		t.Fatalf("%v, key closed: %v", err, closed.Load())
+	}
+}
