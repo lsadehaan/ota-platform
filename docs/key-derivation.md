@@ -146,7 +146,7 @@ What remains possible for someone who may add methods:
 Scripts run in [goja](https://github.com/dop251/goja), a JavaScript interpreter in Go, inside the engine. Each run has a runtime of
 its own, which is thrown away after it. There is no file, network, process, clock or random number access, and no `eval`.
 Regular expressions, classes, `new`, async functions, generators, big integers and JSON are not available.
-`+=` works on a variable, not on a field, and array methods take an empty place in an array as `undefined`.
+`+=` works on a variable, not on a field, `catch` takes a variable, errors are plain objects with `name` and `message`, and array methods take an empty place in an array as `undefined`.
 
 | Limit | Value |
 |---|---|

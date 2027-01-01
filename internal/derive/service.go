@@ -717,12 +717,17 @@ func (s *Service) AddMasterKey(ctx context.Context, n NewMasterKey, actor string
 	if r.KcvMethod == "" {
 		return nil, invalid("The check value is not that of the key.")
 	}
+	// Before the transaction: an HSM may take its time.
+	asTest, err := KCV(ctx, k, KCVMethods(n.Algorithm)[0])
+	if err != nil {
+		return nil, err
+	}
 	var info *MasterKeyInfo
-	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Exec(`SELECT pg_advisory_xact_lock(?)`, testKeysLock).Error; err != nil {
 			return err
 		}
-		if err := checkNotTestKey(ctx, tx, k); err != nil {
+		if err := checkNotTestKey(ctx, tx, n.Algorithm, asTest); err != nil {
 			return err
 		}
 		res := tx.Exec(`INSERT INTO master_keys (label, algorithm, provider, key_length, wrapped_key, wrap_key_id, hsm_label, kcv, kcv_method, created_by)
@@ -746,16 +751,13 @@ func (s *Service) AddMasterKey(ctx context.Context, n NewMasterKey, actor string
 }
 
 // checkNotTestKey refuses a master key that stands in a test vector, in clear.
-func checkNotTestKey(ctx context.Context, tx *gorm.DB, k MasterKey) error {
+// want is its check value by the first method of the algorithm.
+func checkNotTestKey(ctx context.Context, tx *gorm.DB, alg string, want []byte) error {
 	var texts []string
 	if err := tx.Raw(`SELECT vectors FROM derivation_method_versions`).Scan(&texts).Error; err != nil {
 		return err
 	}
-	method := KCVMethods(k.Algorithm())[0]
-	want, err := KCV(ctx, k, method)
-	if err != nil {
-		return err
-	}
+	method := KCVMethods(alg)[0]
 	for _, text := range texts {
 		vs, err := ParseVectors(text)
 		if err != nil {
@@ -763,7 +765,7 @@ func checkNotTestKey(ctx context.Context, tx *gorm.DB, k MasterKey) error {
 		}
 		for _, v := range vs {
 			for _, tk := range v.Keys {
-				key, err := TestKey{Algorithm: k.Algorithm(), Value: tk.Value}.open()
+				key, err := TestKey{Algorithm: alg, Value: tk.Value}.open()
 				if err != nil {
 					continue // no key of this algorithm
 				}

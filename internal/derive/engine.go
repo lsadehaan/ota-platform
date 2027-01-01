@@ -24,6 +24,7 @@ import (
 	"github.com/dop251/goja/ast"
 	"github.com/dop251/goja/parser"
 	"github.com/dop251/goja/token"
+	"github.com/dop251/goja/unistring"
 )
 
 // Limits of a script and of one run.
@@ -105,7 +106,7 @@ func Compile(source string) (*Program, error) {
 	if err := checkTree(reflect.ValueOf(tree.Body)); err != nil {
 		return nil, err
 	}
-	rewriteAdds(reflect.ValueOf(tree.Body))
+	rewrite(reflect.ValueOf(tree.Body))
 	p, err := goja.CompileAST(tree, true)
 	if err != nil {
 		return nil, scriptErr("syntax: %s", clip(err.Error()))
@@ -154,19 +155,24 @@ func checkTree(v reflect.Value) error {
 	return nil
 }
 
-// addName is the prelude's function for a + b. No script can write the name.
-const addName = "\x00add"
+// Functions of the prelude. No script can write these names.
+const (
+	addName    = "\x00add"    // a + b
+	caughtName = "\x00caught" // what catch (e) gives
+)
 
-// rewriteAdds turns each a + b, a += b and template literal into calls of the
+// rewrite turns each a + b, a += b and template literal into calls of the
 // prelude's add, which limits the length of a text. goja joins texts without
 // using memory and allocates the whole, up to any length, when it is read.
-func rewriteAdds(v reflect.Value) {
+// A catch block begins with e = caught(e), as the text of an error of goja has
+// no limit either.
+func rewrite(v reflect.Value) {
 	switch v.Kind() {
 	case reflect.Interface, reflect.Pointer:
 		if v.IsNil() || (v.Kind() == reflect.Pointer && v.Type().Elem().PkgPath() != astPkg) {
 			return
 		}
-		rewriteAdds(v.Elem())
+		rewrite(v.Elem())
 		if v.Kind() != reflect.Interface || !v.CanSet() {
 			return
 		}
@@ -191,7 +197,7 @@ func rewriteAdds(v reflect.Value) {
 		}
 	case reflect.Slice:
 		for i := range v.Len() {
-			rewriteAdds(v.Index(i))
+			rewrite(v.Index(i))
 		}
 	case reflect.Struct:
 		if v.Type().PkgPath() != astPkg {
@@ -199,15 +205,22 @@ func rewriteAdds(v reflect.Value) {
 		}
 		for i := range v.NumField() {
 			if v.Type().Field(i).Name != "DeclarationList" {
-				rewriteAdds(v.Field(i))
+				rewrite(v.Field(i))
 			}
+		}
+		if c, ok := v.Addr().Interface().(*ast.CatchStatement); ok && c.Parameter != nil {
+			e := c.Parameter.(*ast.Identifier) // checkNode
+			c.Body.List = append([]ast.Statement{&ast.ExpressionStatement{Expression: &ast.AssignExpression{Operator: token.ASSIGN,
+				Left: &ast.Identifier{Name: e.Name, Idx: e.Idx}, Right: hostCall(caughtName, &ast.Identifier{Name: e.Name, Idx: e.Idx})}}}, c.Body.List...)
 		}
 	}
 }
 
-func add(a ast.Expression, more ...ast.Expression) ast.Expression {
-	at := a.Idx0()
-	return &ast.CallExpression{Callee: &ast.Identifier{Name: addName, Idx: at}, LeftParenthesis: at, ArgumentList: append([]ast.Expression{a}, more...), RightParenthesis: at}
+func add(args ...ast.Expression) ast.Expression { return hostCall(addName, args...) }
+
+func hostCall(name unistring.String, args ...ast.Expression) ast.Expression {
+	at := args[0].Idx0()
+	return &ast.CallExpression{Callee: &ast.Identifier{Name: name, Idx: at}, LeftParenthesis: at, ArgumentList: args, RightParenthesis: at}
 }
 
 func checkNode(n any) error {
@@ -215,6 +228,10 @@ func checkNode(n any) error {
 	case *ast.AssignExpression:
 		if _, ok := x.Left.(*ast.Identifier); x.Operator == token.PLUS && !ok {
 			return scriptErr("+= works on a variable only; write a.b = a.b + c")
+		}
+	case *ast.CatchStatement:
+		if _, ok := x.Parameter.(*ast.Identifier); !ok && x.Parameter != nil {
+			return scriptErr("catch takes a variable only")
 		}
 	case *ast.TemplateLiteral:
 		if x.Tag != nil {
@@ -335,7 +352,8 @@ func (p *Program) run(ctx context.Context, in Input, keys Keys, minLen int) ([]b
 			ctx = context.WithoutCancel(ctx)
 		case <-timer.C:
 			if over == "" {
-				if left := scriptTime - (time.Since(start) - r.hostTime()); left > 0 {
+				if spent, _ := r.hostTime(); time.Since(start)-spent < scriptTime {
+					left := scriptTime - (time.Since(start) - spent)
 					timer.Reset(max(left, time.Millisecond))
 					continue
 				}
@@ -346,7 +364,7 @@ func (p *Program) run(ctx context.Context, in Input, keys Keys, minLen int) ([]b
 			}
 			// It does not react. In a key operation the HSM is slow, and the
 			// script is not to blame; else it sits in a built-in function.
-			inHost := r.inHost.Load()
+			_, inHost := r.hostTime()
 			next := int32(2)
 			if !inHost {
 				next = 3

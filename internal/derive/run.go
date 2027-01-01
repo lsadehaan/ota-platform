@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -44,11 +45,11 @@ type run struct {
 	ops, total, compares int
 	fatal                error // first error of a host function; the script cannot catch it
 
-	inHost   atomic.Bool
-	hostFrom atomic.Int64 // start of the key operation under way, Unix ns
-	hostSum  atomic.Int64 // ns spent in key operations
-	place    bool         // holds one of places
-	stopped  atomic.Bool  // set with vm.Interrupt, for guard
+	hostMu   sync.Mutex
+	hostFrom time.Time     // start of the key operation under way; zero: none
+	hostSum  time.Duration // spent in the key operations before
+	place    bool          // holds one of places
+	stopped  atomic.Bool   // set with vm.Interrupt, for guard
 }
 
 func newRun(ctx context.Context, keys Keys) *run {
@@ -58,12 +59,13 @@ func newRun(ctx context.Context, keys Keys) *run {
 }
 
 // hostTime is the time spent in key operations, the current one included.
-func (r *run) hostTime() time.Duration {
-	d := time.Duration(r.hostSum.Load())
-	if r.inHost.Load() {
-		d += time.Duration(time.Now().UnixNano() - r.hostFrom.Load())
+func (r *run) hostTime() (d time.Duration, inHost bool) {
+	r.hostMu.Lock()
+	defer r.hostMu.Unlock()
+	if r.hostFrom.IsZero() {
+		return r.hostSum, false
 	}
-	return d
+	return r.hostSum + time.Since(r.hostFrom), true
 }
 
 // wipe clears everything the run derived and closes its master keys.
@@ -158,7 +160,7 @@ func (r *run) scriptFault(err error) error {
 // functions that allocate by a number. Those of arrays are replaced first, see
 // prelude.
 var (
-	keepGlobals = set("Object Array String Number Boolean Math Error TypeError RangeError undefined NaN Infinity parseInt isNaN isFinite " + addName)
+	keepGlobals = set("Object Array String Number Boolean Math Error TypeError RangeError undefined NaN Infinity parseInt isNaN isFinite " + addName + " " + caughtName)
 	keepProps   = map[string]map[string]bool{
 		"Object":           set("keys values entries freeze hasOwn is prototype"),
 		"Object.prototype": set("hasOwnProperty toString valueOf"),
@@ -181,11 +183,11 @@ const maxText = 64 << 10
 // by script code: an array can have a length of 4 billion without the memory
 // for it, goja's own methods cannot be interrupted, and some allocate for
 // every element. In the same way guard wraps the step of the array iterator,
-// on which spread arguments and destructuring run. The last function is a + b
-// (rewriteAdds). Unlike the language's, the methods take an empty place in an
+// on which spread arguments and destructuring run. The functions with a name no
+// script can write are called by what rewrite puts into the script. Unlike the language's, the methods take an empty place in an
 // array as undefined.
 var prelude = goja.MustCompile("prelude.js", `"use strict";
-(function (guard, addName, maxText) {
+(function (guard, addName, caughtName, maxText) {
 	// Kept, as a script can replace what it sees.
 	const call = Function.prototype.call.bind(Function.prototype.call);
 	const isArray = Array.isArray, toText = String;
@@ -260,6 +262,13 @@ var prelude = goja.MustCompile("prelude.js", `"use strict";
 	}
 	const error = (name) => (message) => ({name, message: message === undefined ? "" : short(toText(message))});
 	for (const name of ["Error", "TypeError", "RangeError"]) globalThis[name] = error(name);
+	// What a script catches from the language is turned into such an object too
+	// (rewrite): its stack property makes a text in the same way.
+	const objectText = Object.prototype.toString, cut = String.prototype.slice;
+	Object.defineProperty(globalThis, caughtName, {enumerable: false, writable: false, configurable: false, value: (e) => {
+		if (call(objectText, e) !== "[object Error]") return e;
+		return {name: e.name, message: call(cut, toText(e.message), 0, maxText)};
+	}});
 	const codes = String.fromCharCode;
 	String.fromCharCode = (...c) => short(codes(...c));
 	for (const name of ["toLowerCase", "toUpperCase"]) {
@@ -319,7 +328,7 @@ func (r *run) prepare() error {
 		return err
 	}
 	install, _ := goja.AssertFunction(start)
-	if _, err := install(goja.Undefined(), vm.ToValue(r.guard), vm.ToValue(addName), vm.ToValue(maxText)); err != nil {
+	if _, err := install(goja.Undefined(), vm.ToValue(r.guard), vm.ToValue(addName), vm.ToValue(caughtName), vm.ToValue(maxText)); err != nil {
 		return err
 	}
 	r.newBytes = g.Get("Uint8Array")
@@ -552,9 +561,9 @@ func (r *run) call(f func() ([]byte, error)) []byte {
 	if err := r.ctx.Err(); err != nil {
 		r.stop(errors.New("the run was stopped after its time limit"))
 	}
-	now := time.Now()
-	r.hostFrom.Store(now.UnixNano())
-	r.inHost.Store(true)
+	r.hostMu.Lock()
+	r.hostFrom = time.Now()
+	r.hostMu.Unlock()
 	<-places
 	r.place = false
 	b, err := f()
@@ -564,8 +573,10 @@ func (r *run) call(f func() ([]byte, error)) []byte {
 		clear(b)
 		err = e
 	}
-	r.hostSum.Add(int64(time.Since(now)))
-	r.inHost.Store(false)
+	r.hostMu.Lock()
+	r.hostSum += time.Since(r.hostFrom)
+	r.hostFrom = time.Time{}
+	r.hostMu.Unlock()
 	if err != nil {
 		r.stop(err)
 	}
