@@ -189,11 +189,11 @@ def run(a):
       FROM l"""))
     errors = sql(a, f"SELECT coalesce(json_object_agg(last_error, n), '{{}}') FROM (SELECT last_error, count(*) AS n FROM card_states "
                     f"WHERE campaign_id = '{cid}' AND updated_at >= to_timestamp({t0 - 1}) AND status IN ('failed', 'unknown') GROUP BY 1) x")
-    if not db["seconds"]:
-        sys.exit(f"campaign {cid} is {d['status']} and sent nothing: {st} {errors}")
     ran = {k: cards1[k] - cards0[k] for k in cards1}
-    used = {k: round(cpu1[k] - cpu0.get(k, 0), 1) for k in cpu1}
     sent, secs = ran["sms"], db["seconds"]
+    if not secs or not sent:
+        sys.exit(f"campaign {cid} is {d['status']} and sent nothing: {st} {errors}")
+    used = {k: round(cpu1[k] - cpu0.get(k, 0), 1) for k in cpu1}
     r = {"label": a.label, "args": {k: v for k, v in vars(a).items() if k not in ("do", "psql")}, "campaign_id": cid, "status": d["status"], "stats": st,
          "wall_s": round(t1 - t0, 1), "content_bytes": len(script) // 2 * a.commands, "db": db, "errors": json.loads(errors), "cards_ran": ran,
          "sms_per_s": round(sent / secs, 1), "cards_per_s": round(db["cards"] / secs, 1), "sms_per_card": round(sent / db["cards"], 2),

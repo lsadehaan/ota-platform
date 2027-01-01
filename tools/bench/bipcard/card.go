@@ -235,7 +235,9 @@ func execute(script []byte) (n, size int, results []byte, err error) {
 		size += len(a)
 		var data []byte
 		if a[1] == 0xb0 && len(a) == 5 {
-			data = make([]byte, a[4])
+			if data = make([]byte, a[4]); a[4] == 0 {
+				data = make([]byte, 256)
+			}
 		}
 		data = append(data, 0x90, 0x00)
 		results = append(results, 0x23)
