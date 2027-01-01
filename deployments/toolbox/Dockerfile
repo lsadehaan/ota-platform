@@ -1,4 +1,4 @@
-FROM golang:1.26-bookworm
+FROM golang:1.27-bookworm
 RUN apt-get update && apt-get install -y --no-install-recommends \
     bash git curl gcc libc6-dev && rm -rf /var/lib/apt/lists/*
 ENV CGO_ENABLED=1
