@@ -11,6 +11,7 @@ import (
 	"go.uber.org/zap"
 
 	"ota-platform/internal/cluster"
+	"ota-platform/internal/pipeline"
 	"ota-platform/internal/store"
 )
 
@@ -32,6 +33,7 @@ type engineState struct {
 	WindowCapacity    int64                `json:"window_capacity"`
 	QueueDepth        int64                `json:"queue_depth"`
 	LimitedBy         string               `json:"limited_by"`
+	WaitingForPhone   map[string]int       `json:"waiting_for_phone"` // cards by campaign
 }
 
 // SetPeers connects the API with the other engines.
@@ -64,13 +66,19 @@ func (a *API) ownState() engineState {
 	if a.queueDepth != nil {
 		st.QueueDepth = a.queueDepth()
 	}
+	if a.waitingForPhone != nil {
+		st.WaitingForPhone = a.waitingForPhone()
+	}
 	if a.smsc == nil {
 		return st
 	}
 	info := a.smsc.Info()
 	st.Connections, st.ActiveConnections = info.Connections, a.smsc.ActiveConnections()
 	st.WindowInUse, st.WindowCapacity = a.smsc.WindowInUse(), a.smsc.WindowCapacity()
+	held := a.smsc.HeldBy()
 	switch {
+	case held == pipeline.HeldByNoSignal, held == pipeline.HeldByLoad && st.QueueDepth > 0:
+		st.LimitedBy = held
 	case st.ActiveConnections > 0 && st.WindowInUse >= int64(st.ActiveConnections*info.WindowSize) &&
 		(st.QueueDepth > 0 || st.ActiveConnections < st.Connections):
 		// There is a sender for every place of all connections: with one of them
@@ -81,6 +89,10 @@ func (a *API) ownState() engineState {
 	}
 	return st
 }
+
+// limitRank: what holds the SMS of one engine back is shown for all, the most
+// important first.
+var limitRank = map[string]int{"rate": 1, "window": 2, pipeline.HeldByLoad: 3, pipeline.HeldByNoSignal: 4}
 
 // state adds up the engines. One that does not answer counts as not connected
 // to the SMSC.
@@ -114,12 +126,19 @@ func (a *API) state(ctx context.Context) engineState {
 		}
 	}
 	add(sum.Work)
-	depths := map[string]int{}
+	depths, phones := map[string]int{}, map[string]int{}
+	addPhones := func(m map[string]int) {
+		for id, n := range m {
+			phones[id] += n
+		}
+	}
+	addPhones(sum.WaitingForPhone)
 	for k, n := range sum.ChannelDepths {
 		depths[k] += n
 	}
 	for _, st := range states {
 		add(st.Work)
+		addPhones(st.WaitingForPhone)
 		for k, n := range st.ChannelDepths {
 			depths[k] += n
 		}
@@ -128,10 +147,11 @@ func (a *API) state(ctx context.Context) engineState {
 		sum.WindowInUse += st.WindowInUse
 		sum.WindowCapacity += st.WindowCapacity
 		sum.QueueDepth += st.QueueDepth
-		if sum.LimitedBy == "" || st.LimitedBy == "window" {
+		if limitRank[st.LimitedBy] > limitRank[sum.LimitedBy] {
 			sum.LimitedBy = st.LimitedBy
 		}
 	}
+	sum.WaitingForPhone = phones
 	sum.ChannelDepths, sum.Work = depths, make([]store.CampaignWork, 0, len(work))
 	for _, w := range work {
 		sum.Work = append(sum.Work, w)

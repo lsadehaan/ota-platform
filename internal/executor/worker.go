@@ -116,6 +116,7 @@ type CardWorker struct {
 	// How long a card may wait for a delivery report or a PoR before it is
 	// resent (attempts left) or failed.
 	responseTimeout time.Duration
+	receipts        *receiptChecks // nil: a receipt is overdue as soon as its time limit is over
 
 	// Process-local campaign context cache. Campaign commands and params are
 	// immutable during execution, so caching saves a lookup per card.
@@ -208,6 +209,21 @@ func (w *CardWorker) SetSCP81(h SCP81Hook) { w.scp81 = h }
 // SetLinkGate makes activations wait while sending on the SMSC link is off, and
 // while there is no link.
 func (w *CardWorker) SetLinkGate(g *pipeline.LinkGate) { w.link = g }
+
+// SetSMSLocator makes the worker ask where an SMS is before it gives up waiting
+// for the receipt. Call it before RunSweeper.
+func (w *CardWorker) SetSMSLocator(l SMSLocator) {
+	w.receipts = newReceiptChecks(l, w.responseTimeout, w.timeUp)
+}
+
+// WaitingForPhone counts, by campaign, the cards whose SMS the SMSC keeps because
+// the phone could not be reached.
+func (w *CardWorker) WaitingForPhone() map[string]int {
+	if w.receipts == nil {
+		return nil
+	}
+	return w.receipts.waitingForPhone()
+}
 
 // SetSendWindows makes a campaign's activations wait outside its send window.
 func (w *CardWorker) SetSendWindows(s *pipeline.SendWindows) { w.windows = s }
@@ -1138,7 +1154,7 @@ func (w *CardWorker) handleTimeout(ctx context.Context, event *pipeline.CardEven
 	if err != nil {
 		return fmt.Errorf("get card state: %w", err)
 	}
-	if state == nil || state.LastMsgID != event.MsgID || !isAwaiting(state.Status) {
+	if state == nil || state.LastMsgID != event.MsgID || state.Status != event.Awaiting || !isAwaiting(state.Status) {
 		return nil
 	}
 	if status, err := w.coord.GetCampaignStatus(ctx, event.CampaignID); err == nil && status == "aborted" {
@@ -1617,19 +1633,22 @@ func (w *CardWorker) RunSweeper(ctx context.Context, interval time.Duration) {
 		overdue, err := w.leases.Overdue(ctx, w.responseTimeout)
 		if err != nil {
 			w.logger.Warn("sweeper: overdue cards", zap.Error(err))
+		} else if w.receipts != nil {
+			var noReceipt []OverdueCard
+			overdue = slices.DeleteFunc(overdue, func(o OverdueCard) bool {
+				if o.Status != "awaiting_dlr" {
+					return false
+				}
+				noReceipt = append(noReceipt, o)
+				return true
+			})
+			w.receipts.look(ctx, noReceipt, now)
 		}
 		for _, o := range overdue {
 			if !once("timeout/" + o.CampaignID + "/" + o.CardID + "/" + o.MsgID) {
 				continue
 			}
-			w.events.Push(pipeline.CardEvent{
-				Type:       "card.response_timeout",
-				EventID:    uuid.New().String(),
-				CardID:     o.CardID,
-				CampaignID: o.CampaignID,
-				MsgID:      o.MsgID,
-				Timestamp:  now,
-			}, now)
+			w.timeUp(o)
 		}
 		ready, err := w.leases.ReadyQueued(ctx)
 		if err != nil {
@@ -1641,6 +1660,20 @@ func (w *CardWorker) RunSweeper(ctx context.Context, interval time.Duration) {
 			}
 		}
 	}
+}
+
+// timeUp queues the end of a card's wait.
+func (w *CardWorker) timeUp(o OverdueCard) {
+	now := time.Now()
+	w.events.Push(pipeline.CardEvent{
+		Type:       "card.response_timeout",
+		EventID:    uuid.New().String(),
+		CardID:     o.CardID,
+		CampaignID: o.CampaignID,
+		MsgID:      o.MsgID,
+		Awaiting:   o.Status,
+		Timestamp:  now,
+	}, now)
 }
 
 // sweepRepeat is how long the sweeper waits before it queues the same timeout

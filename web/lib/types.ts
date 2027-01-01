@@ -348,6 +348,10 @@ export interface Campaign {
   messages_deleted_before: string | null
   stats: CampaignStats
   commands?: CampaignCommand[]
+  /** Of one running campaign: why its SMS wait at the engine now. */
+  held_by?: "smsc_load" | "no_load_signal"
+  /** Of one running campaign: cards whose SMS the SMSC keeps until the phone is back. */
+  waiting_for_phone?: number
 }
 
 export interface CreateCampaignBody {
@@ -693,7 +697,7 @@ export interface SMSCLink {
   window_in_use: number
   window_capacity: number
   queue_depth: number
-  limited_by: "" | "window" | "rate"
+  limited_by: "" | "window" | "rate" | "smsc_load" | "no_load_signal"
   sending: boolean
   reason: string
   changed_by: string | null

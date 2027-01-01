@@ -125,7 +125,7 @@ func TestStoredAnswerIsTriedAgain(t *testing.T) {
 	commands := h.coord.cmds["camp"]
 	h.coord.cmds["camp"] = []execstate.CampaignCommandCache{} // the campaign cannot be read
 	h.w.InvalidateCampaignCache("camp")
-	timeout := pipeline.CardEvent{Type: "card.response_timeout", CampaignID: "camp", CardID: "card1", MsgID: mt}
+	timeout := pipeline.CardEvent{Type: "card.response_timeout", CampaignID: "camp", CardID: "card1", MsgID: mt, Awaiting: "awaiting_dlr"}
 	if err := h.w.HandleCardEvent(t.Context(), &timeout); err == nil {
 		t.Fatal("no error")
 	}

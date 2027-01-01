@@ -89,6 +89,11 @@ type campaignView struct {
 	MessagesDeletedBefore *time.Time        `json:"messages_deleted_before"`
 	Stats                 campaignStatsView `json:"stats"`
 	Commands              []commandView     `json:"commands,omitempty"`
+	// Of one running campaign only. HeldBy: why its SMS wait at the engine now,
+	// smsc_load, no_load_signal or "". WaitingForPhone: cards whose SMS the
+	// SMSC keeps because the phone could not be reached.
+	HeldBy          string `json:"held_by,omitempty"`
+	WaitingForPhone int    `json:"waiting_for_phone,omitempty"`
 }
 
 func newCampaignView(camp db.Campaign, stats store.CampaignStats, settings engineSettings) campaignView {
@@ -166,6 +171,13 @@ func (a *API) campaignDetail(ctx context.Context, id uuid.UUID) (campaignView, e
 			Sequence: cmd.Sequence, ApplicationID: cmd.ApplicationID, ApplicationName: cmd.Application.Name,
 			TAR: lowerHex(cmd.Application.TAR), ScriptHex: lowerHex(cmd.Script), ExpectResponse: cmd.ExpectResponse,
 		})
+	}
+	if camp.Status == "running" {
+		st := a.state(ctx)
+		if st.LimitedBy == pipeline.HeldByLoad || st.LimitedBy == pipeline.HeldByNoSignal {
+			v.HeldBy = st.LimitedBy
+		}
+		v.WaitingForPhone = st.WaitingForPhone[id.String()]
 	}
 	return v, nil
 }

@@ -15,7 +15,7 @@ import (
 // with "engine overloaded (throttle)".
 func TestThrottledResendsAreDelayedNotFailed(t *testing.T) {
 	t.Run("no receipt", func(t *testing.T) {
-		throttledResends(t, 1, 0, pipeline.CardEvent{Type: "card.response_timeout"})
+		throttledResends(t, 1, 0, pipeline.CardEvent{Type: "card.response_timeout", Awaiting: "awaiting_dlr"})
 	})
 	// the wait after a refusal comes on top of the slots: the cards do not all come at its end
 	t.Run("the SMSC refuses", func(t *testing.T) {

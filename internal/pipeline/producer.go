@@ -11,11 +11,12 @@ import (
 
 // SMSProducer sends SendSMSMessage to a channel, satisfying executor.Producer.
 type SMSProducer struct {
-	ch chan<- SendSMSMessage
+	ch     chan<- SendSMSMessage
+	outbox *Outbox
 }
 
-func NewSMSProducer(ch chan<- SendSMSMessage) *SMSProducer {
-	return &SMSProducer{ch: ch}
+func NewSMSProducer(ch chan<- SendSMSMessage, outbox *Outbox) *SMSProducer {
+	return &SMSProducer{ch: ch, outbox: outbox}
 }
 
 func (p *SMSProducer) Publish(ctx context.Context, message interface{}) error {
@@ -23,10 +24,12 @@ func (p *SMSProducer) Publish(ctx context.Context, message interface{}) error {
 	if !ok {
 		return fmt.Errorf("SMSProducer: expected SendSMSMessage, got %T", message)
 	}
+	p.outbox.Add(msg.MsgID)
 	select {
 	case p.ch <- msg:
 		return nil
 	case <-ctx.Done():
+		p.outbox.Done(msg.MsgID)
 		return ctx.Err()
 	}
 }

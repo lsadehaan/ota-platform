@@ -43,6 +43,23 @@ func (s *GatewayCoordinationStore) FindMT(ctx context.Context, smppMsgID string)
 	return &rows[0], nil
 }
 
+// Outstanding returns the SMSC's ids of the message's SMS that have no receipt.
+func (s *GatewayCoordinationStore) Outstanding(ctx context.Context, msgID string) ([]string, error) {
+	id, err := uuid.Parse(msgID)
+	if err != nil {
+		return nil, fmt.Errorf("message id: %w", err)
+	}
+	var ids []string
+	if err := s.db.WithContext(ctx).Raw(`
+		SELECT a.smpp_message_id FROM message_events a
+		WHERE a.message_id = ? AND a.sent_at = ? AND a.event = ? AND a.smpp_message_id IS NOT NULL
+		AND NOT EXISTS (SELECT 1 FROM message_events r WHERE r.message_id = a.message_id AND r.sent_at = a.sent_at AND r.event = ? AND r.part = a.part)`,
+		id, msgid.Time(id), pipeline.EventAccepted, pipeline.EventPartReceipt).Scan(&ids).Error; err != nil {
+		return nil, fmt.Errorf("SMSC ids of the message: %w", err)
+	}
+	return ids, nil
+}
+
 // PartReceipts returns the receipts stored for the parts of a message.
 func (s *GatewayCoordinationStore) PartReceipts(ctx context.Context, msgID string) ([]execstate.PartReceipt, error) {
 	id, err := uuid.Parse(msgID)

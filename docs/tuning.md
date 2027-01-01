@@ -21,9 +21,10 @@ answer in an SMS of its own. Details:
 [benchmarks/2026-12-30-engine-storage.md](benchmarks/2026-12-30-engine-storage.md).
 
 That was with a fast answer from the SMSC. With go-smsc on the same server, a network that answers after 2 seconds and ten SMS
-per card, each with an answer, the limit is the CPU of the server: about 900 to 1,000 SMS per second. **Set a rate cap a little
-below what your chain can do.** Without one the SMS wait in the SMSC for longer than `ENGINE_RESPONSE_TIMEOUT_SEC`, and most cards
-end as unknown: [benchmarks/2027-01-01-sms-and-scp81.md](benchmarks/2027-01-01-sms-and-scp81.md).
+per card, each with an answer, the limit is the CPU of the server: about 900 to 1,000 SMS per second
+([benchmark](benchmarks/2027-01-01-sms-and-scp81.md)). The engine finds this speed by itself: go-smsc tells it how long SMS wait
+there, and above 3 seconds the engine holds the next ones ([design](design/load-control.md)). **With an SMSC that does not report
+its load you need a rate cap**: without one the engine sends nothing and the SMSC page says so.
 
 ## The engine and its database
 
@@ -75,10 +76,11 @@ Start each with the same database and the same `OTA_CLUSTER_KEY`, and tell it wh
 |---|---|---|---|---|---|
 | `SMPP_WINDOW_SIZE` | 100 | SMS in flight per connection. The engine has a sender for each | the SMSC page says "held back by the SMPP window" and the SMSC allows more | the link goes to an operator that allows less | those in flight at a crash of the engine have an unknown outcome |
 | `SMPP_CONNECTIONS` | 1 | SMPP sessions | one lost connection must not stop the sending, or an operator grants the rate per connection | the SMSC refuses binds | go-smsc before 0.6 keeps one session per `system_id` and closes the others |
+| `SMPP_VERSION` | 5.0 | | | the SMSC refuses 5.0 binds: 3.4 | with 3.4 the SMSC cannot report its load, so a rate cap is needed |
 | Rate cap (page SMSC link) | none | SMS per second of all campaigns. Each part of a long command counts. Where the cards of a campaign need different numbers of parts for a command, the most parts count for all | | the SMSC has an agreed rate | |
 | Throttle of a campaign | none | the same for one campaign | | other campaigns or the network need room | |
 | `SMPP_SUBMIT_TIMEOUT_SEC` | 60 | wait for a place in the window of a link that is up | | | |
-| `ENGINE_RESPONSE_TIMEOUT_SEC` | 120 | wait for the receipt or the card's answer | the network is slow, or phones answer late | | too short: cards end as unknown although the answer comes. go-smsc waits up to 120 s for one delivery and tries absent phones for a day |
+| `ENGINE_RESPONSE_TIMEOUT_SEC` | 120 | wait for the receipt or the card's answer. It does not run while the SMS still waits in the engine, or in go-smsc for its first attempt or for a phone that is off | the network is slow, or phones answer late | | too short: cards end as unknown although the answer comes. go-smsc waits up to 120 s for one delivery and tries absent phones for a day |
 | `DB_MAX_OPEN_CONNS` | 25 | connections to Postgres. They stay open: a new one costs Postgres more than most queries | they are all in use and Postgres has CPU left | Postgres has few cores | more connections than Postgres can work on make each query slower. In one measurement 80 instead of 25 changed nothing |
 | `ENGINE_ACTIVATE_WORKERS` | 192 | cards prepared at the same time. Each waits until its send is on disk | the disk is slow and there is CPU left | the time per card matters more than the campaign | more sends share one write to the disk, and each waits a little longer: 192 instead of 64 gave 20 per cent more cards per second, and half of the cards were done in 0.13 s instead of 0.09 s, or in 0.6 s instead of 0.25 s with two commands and answers |
 | `ENGINE_CHANNEL_BUFFER` | 2,000 | cards between the planner and the workers, and SMS between the workers and the SMSC link | | | with more, a new rate cap or throttle takes effect later: these cards have passed it already. 25,000 was not faster, 500 was 8 per cent slower |
@@ -111,7 +113,7 @@ engines. The engine deletes once an hour, whole days (UTC) at a time.
 
 ## What happens at a limit
 
-When the window, a throttle or the rate cap is reached, cards wait and the planner stops handing out new ones.
+When the window, a throttle or the rate cap is reached, or the SMSC is full, cards wait and the planner stops handing out new ones.
 
 If the SMSC answers `ESME_RTHROTTLED`, `ESME_RMSGQFUL` or `ESME_RSYSERR` (go-smsc does while it stops), or an SMS finds no
 place in the window for `SMPP_SUBMIT_TIMEOUT_SEC`, the card waits and tries again, after 1 second and then twice as long
@@ -124,7 +126,8 @@ answered when the link broke may have arrived: its card waits for the answer, an
 
 ## Find what holds a campaign back
 
-1. Page **SMSC link**, or `limited_by` of `GET /api/v1/smsc/link`: `window` or `rate` says which limit SMS wait for.
+1. Page **SMSC link**, or `limited_by` of `GET /api/v1/smsc/link`: `window`, `rate`, `smsc_load` (the SMSC is
+   full, look there) or `no_load_signal` (set a rate cap) says what SMS wait for.
 2. SMS wait at the engine and no limit is named: the SMSC link is switched off or not bound.
 3. Nothing waits at the engine and the campaign is slow: the engine or its database. Look at the CPU of Postgres and at
    the queues.
@@ -132,13 +135,20 @@ answered when the link broke may have arrived: its card waits for the answer, an
 
 `pipeline_stage_inflight / pipeline_stage_capacity` is the window in use, `pipeline_stage_queue_depth` the waiting SMS.
 
+## Phones that are switched off
+
+go-smsc keeps their SMS and sends them when the phone is back, for a day unless configured otherwise. The cards wait as long, without using up
+attempts and without slowing the others down. So a campaign is running until the last phone is back or go-smsc gives up. Its
+page shows how many cards wait for their phone. Abort it if you do not want to wait: these cards then get nothing more from the
+engine, but go-smsc still delivers what it has.
+
 ## Recipes
 
 **An operator's SMSC directly, 100 SMS per second with a window of 10.** `SMPP_CONNECTIONS=1`, `SMPP_WINDOW_SIZE=10`,
 and a rate cap of 100 on the page SMSC link. The cap is stored in the database and is empty in a new installation: set
 it before the first campaign. go-smsc in between has the advantage that it keeps messages and tries absent phones again.
 
-**A campaign as fast as possible.** No throttle and no rate cap, Postgres on its own server. Then look at the window of
+**A campaign as fast as possible.** No throttle and no rate cap, go-smsc as the SMSC, Postgres on its own server. Then look at the window of
 go-smsc towards the network.
 
 **Never overload the network.** `max_tps` on the pool in go-smsc: it counts every SMS, the parts of long commands and

@@ -15,6 +15,14 @@ func (fakeLink) Info() controlplane.SMSCLinkInfo {
 func (fakeLink) ActiveConnections() int { return 1 }
 func (fakeLink) WindowInUse() int64     { return 3 }
 func (fakeLink) WindowCapacity() int64  { return 20 }
+func (fakeLink) HeldBy() string         { return "" }
+
+type heldLink struct {
+	fullLink
+	by string
+}
+
+func (l heldLink) HeldBy() string { return l.by }
 
 type fullLink struct{ fakeLink }
 
@@ -45,6 +53,14 @@ func TestSMSCLinkLimitedBy(t *testing.T) {
 	throttle.Reserve("c", 1, 1) // a second away
 	if got := limit(fakeLink{}, 5); got != "rate" {
 		t.Errorf("an SMS waits for the throttle: %v", got)
+	}
+	for _, by := range []string{pipeline.HeldByLoad, pipeline.HeldByNoSignal} {
+		if got := limit(heldLink{by: by}, 5); got != by {
+			t.Errorf("held by %s: %v", by, got)
+		}
+	}
+	if got := limit(heldLink{by: pipeline.HeldByLoad}, 0); got != "window" {
+		t.Errorf("the SMSC is full and nothing waits for it: %v", got)
 	}
 }
 

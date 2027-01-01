@@ -281,6 +281,22 @@ function CampaignView({ id }: { id: string }) {
               because a new send could run the command twice. Read the changed file with a new campaign before you send again.
             </p>
           )}
+          {c.held_by === "no_load_signal" && (
+            <Notice>
+              No SMS are sent: the SMSC does not report its load. An admin can set a rate cap on the page{" "}
+              <Link href="/smsc/" className="text-primary hover:underline">
+                SMSC link
+              </Link>
+              .
+            </Notice>
+          )}
+          {c.held_by === "smsc_load" && <p className="text-xs text-muted-foreground">The SMSC is full. The next SMS go out as it delivers.</p>}
+          {!!c.waiting_for_phone && (
+            <p className="text-xs text-muted-foreground">
+              {c.waiting_for_phone.toLocaleString()} cards wait until their phone is switched on. The SMSC keeps their SMS for a while, usually a day.
+              The campaign runs until then.
+            </p>
+          )}
           <CampaignSettings campaign={c} />
           <DefinitionList
             items={[

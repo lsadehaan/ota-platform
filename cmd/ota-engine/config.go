@@ -99,6 +99,14 @@ func loadConfig() (engineConfig, error) {
 		CardStates:     e.Int("ENGINE_CARD_STATE_BUFFER", 50000),
 		StateWriters:   e.Int("ENGINE_STATE_WRITER_WORKERS", 4),
 	}
+	switch v := e.String("SMPP_VERSION", "5.0"); v {
+	case "5.0": // the SMSC can tell how full it is
+		cfg.smpp.InterfaceVersion = 0x50
+	case "3.4":
+		cfg.smpp.InterfaceVersion = 0x34
+	default:
+		e.Fail("SMPP_VERSION: %q, want 5.0 or 3.4", v)
+	}
 	if err := e.Err(); err != nil {
 		return cfg, err
 	}

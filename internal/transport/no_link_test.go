@@ -33,7 +33,7 @@ func TestCardsWaitForTheLink(t *testing.T) {
 			go bus.FollowUps.Run(ctx)
 			coord := newMemCoord()
 			worker := executor.NewCardWorker(nil, coord, nil, time.Hour, memKeys{}, nil,
-				pipeline.NewSMSProducer(bus.SendSMSCh), discard{}, bus.FollowUps, pipeline.NewThrottle(),
+				pipeline.NewSMSProducer(bus.SendSMSCh, bus.Outbox), discard{}, bus.FollowUps, pipeline.NewThrottle(),
 				memStates{}, &memCounters{n: map[string]int64{}}, nil, zap.NewNop())
 			gw := transport.NewInProcessGateway(
 				smpp.Config{Host: "127.0.0.1", Port: smsc.port, SystemID: "test", Password: "test", EnquireLinkSec: 30},

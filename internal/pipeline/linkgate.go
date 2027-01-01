@@ -5,8 +5,8 @@ import (
 	"sync"
 )
 
-// LinkGate holds new SMS while sending on the SMSC link is switched off, and
-// while there is no link. The planner waits at the gate before it hands a card
+// LinkGate holds new SMS while sending on the SMSC link is switched off,
+// while there is no link, and while the SMSC takes nothing (SendGate). The planner waits at the gate before it hands a card
 // to the executor, and the executor defers activations while it is closed. With
 // the switch off the SMPP bind stays up, so receipts and answers of SMS already
 // sent still come in.
@@ -14,6 +14,7 @@ type LinkGate struct {
 	mu     sync.Mutex
 	off    bool
 	down   bool
+	full   bool
 	opened chan struct{} // while the gate is closed: closed when it opens
 }
 
@@ -32,12 +33,19 @@ func (g *LinkGate) SetLink(up bool) {
 	g.change(func() { g.down = !up })
 }
 
+// SetFull says whether the SMSC takes nothing now.
+func (g *LinkGate) SetFull(full bool) {
+	g.change(func() { g.full = full })
+}
+
+func (g *LinkGate) closed() bool { return g.off || g.down || g.full }
+
 func (g *LinkGate) change(set func()) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	was := g.off || g.down
+	was := g.closed()
 	set()
-	switch closed := g.off || g.down; {
+	switch closed := g.closed(); {
 	case closed && !was:
 		g.opened = make(chan struct{})
 	case was && !closed:
@@ -45,14 +53,14 @@ func (g *LinkGate) change(set func()) {
 	}
 }
 
-// Closed says whether SMS have to wait: sending is off, or there is no link.
+// Closed says whether SMS have to wait.
 func (g *LinkGate) Closed() bool {
 	if g == nil {
 		return false
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return g.off || g.down
+	return g.closed()
 }
 
 // Off says whether sending is switched off.
@@ -71,7 +79,7 @@ func (g *LinkGate) Wait(ctx context.Context) error {
 		return nil
 	}
 	g.mu.Lock()
-	closed, opened := g.off || g.down, g.opened
+	closed, opened := g.closed(), g.opened
 	g.mu.Unlock()
 	if !closed {
 		return nil

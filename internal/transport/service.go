@@ -2,6 +2,7 @@ package transport
 
 import (
 	"context"
+	"time"
 
 	"github.com/idnteq/go-smsc/smpp"
 	"ota-platform/internal/execstate"
@@ -14,12 +15,29 @@ type CoordinationStore interface {
 	FindMT(ctx context.Context, smppMsgID string) (*execstate.SMPPMapping, error)
 	// PartReceipts returns the receipts stored for the parts of a message.
 	PartReceipts(ctx context.Context, msgID string) ([]execstate.PartReceipt, error)
+	// Outstanding returns the SMSC's ids of the message's SMS that have no
+	// receipt, from the message log.
+	Outstanding(ctx context.Context, msgID string) ([]string, error)
+	// GetCampaignStatus returns the campaign's status.
+	GetCampaignStatus(ctx context.Context, campaignID string) (string, error)
 	// ActiveCampaign returns the campaign that currently holds the card, or "".
 	ActiveCampaign(ctx context.Context, cardID string) (string, error)
 }
 
+// MessageRef names a message that was stored as sent.
+type MessageRef struct {
+	MsgID      string `json:"msg_id"`
+	CardID     string `json:"card_id"`
+	CampaignID string `json:"campaign_id"`
+}
+
 // Owners says which engine has a card.
 type Owners interface {
+	// Wanted says whether the engine that has the card now still waits for the
+	// message. It is true if that engine cannot be asked.
+	Wanted(ctx context.Context, msg MessageRef) bool
+	// Holds says whether another engine has the message and did not send it yet.
+	Holds(ctx context.Context, msgID string) bool
 	// Alone says that this engine has all cards.
 	Alone() bool
 	Mine(cardID string) bool
@@ -44,5 +62,9 @@ type SMPPClient interface {
 	// WindowUtilization is the share of the SMPP window in use, 0 to 1.
 	WindowUtilization() float64
 	Submit(req *smpp.SubmitRequest) (*smpp.SubmitResponse, error)
+	// QuerySM asks where a message is.
+	QuerySM(messageID string) (*smpp.QuerySMResponse, error)
+	Congestion() (state int, at time.Time)
+	EnquireLink(timeout time.Duration)
 	Close() error
 }

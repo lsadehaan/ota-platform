@@ -30,6 +30,8 @@ type SMSCLink interface {
 	ActiveConnections() int
 	WindowInUse() int64
 	WindowCapacity() int64
+	// HeldBy is why SMS wait for the SMSC: smsc_load, no_load_signal or "".
+	HeldBy() string
 }
 
 // SetSMSCLink gives the API the link and the gate that switches sending.
@@ -55,7 +57,7 @@ type smscLinkView struct {
 	WindowInUse       int64      `json:"window_in_use"`
 	WindowCapacity    int64      `json:"window_capacity"`
 	QueueDepth        int64      `json:"queue_depth"`
-	LimitedBy         string     `json:"limited_by"` // while SMS wait: window, rate or ""
+	LimitedBy         string     `json:"limited_by"` // while SMS wait: window, rate, smsc_load, no_load_signal or ""
 	Sending           bool       `json:"sending"`
 	Reason            string     `json:"reason"`
 	RateCapSMSPerSec  *int       `json:"rate_cap_sms_per_sec"`

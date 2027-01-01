@@ -158,7 +158,7 @@ func run(ctx context.Context, logger *zap.Logger) error {
 	msisdnResolver := pgstore.NewMSISDNResolver(database)
 
 	// 5. Channel producers.
-	smsProducer := pipeline.NewSMSProducer(bus.SendSMSCh)
+	smsProducer := pipeline.NewSMSProducer(bus.SendSMSCh, bus.Outbox)
 	logProducer := pipeline.NewLogProducer(bus.MessageLog, cfg.bus.MessageLogOff)
 	windows := pipeline.NewSendWindows()
 	stateWriter := pipeline.NewChannelCardStateWriter(bus.CardStates)
@@ -219,7 +219,6 @@ func run(ctx context.Context, logger *zap.Logger) error {
 	cardWorker.SetSendWindows(windows)
 	cardWorker.SetKeyRotator(keyrotation.New(keyStore, database, owner.Fence))
 	cardWorker.StartCacheSweeper(runCtx)
-	go cardWorker.RunSweeper(runCtx, cfg.sweepInterval)
 
 	// 8. Planner.
 	preloader := pgstore.NewBatchPreloader(database, counterStore, keyStore, cardWorker, logger.Named("preloader"))
@@ -248,9 +247,38 @@ func run(ctx context.Context, logger *zap.Logger) error {
 	}
 	peers.Handle("deliver", deliver(gateway.Deliver))
 	peers.Handle("deliver-own", deliver(gateway.DeliverOwn))
+	peers.Handle("holds", func(_ context.Context, in []byte) (any, error) {
+		var msgID string
+		if err := json.Unmarshal(in, &msgID); err != nil {
+			return nil, err
+		}
+		if !bus.Outbox.Has(msgID) {
+			return nil, cluster.ErrRefused
+		}
+		return nil, nil
+	})
+	peers.Handle("wants", func(ctx context.Context, in []byte) (any, error) {
+		var m transport.MessageRef
+		if err := json.Unmarshal(in, &m); err != nil {
+			return nil, err
+		}
+		state, err := owner.GetCardState(ctx, m.CampaignID, m.CardID)
+		if err != nil {
+			return nil, err
+		}
+		return state != nil && state.LastMsgID == m.MsgID, nil
+	})
 	// SMS wait at the gate while sending is switched off or there is no link.
 	linkGate := pipeline.NewLinkGate()
 	linkGate.SetLink(false)
+	sendGate := pipeline.NewSendGate(gateway.Load(), func() bool { return throttle.Cap() > 0 }, linkGate.SetFull, logger.Named("send-gate"))
+	if err := sendGate.RegisterMetrics(otel.Meter("ota-engine")); err != nil {
+		logger.Warn("send gate metrics", zap.Error(err))
+	}
+	gateway.SetPace(sendGate, throttle)
+	cardWorker.SetSMSLocator(gateway)
+	go cardWorker.RunSweeper(runCtx, cfg.sweepInterval)
+	go sendGate.Run(workersCtx) // the last SMS of a stop pass it too
 	go watchReady(runCtx, gateway.ActiveConnections, owner.SetReady, linkGate.SetLink, logger)
 
 	// The engine as a stage of the SMS chain: how full it is (pipeline_stage_*).
@@ -281,7 +309,8 @@ func run(ctx context.Context, logger *zap.Logger) error {
 	api.SetSendWindows(windows)
 	api.SetCounterEvicter(counterStore)
 	api.SetMetrics(metricsHandler)
-	api.SetSMSCLink(smscLink{gateway}, linkGate, queueDepth)
+	api.SetSMSCLink(smscLink{gateway, sendGate}, linkGate, queueDepth)
+	api.SetWaitingForPhone(cardWorker.WaitingForPhone)
 	api.SetDerivation(derivation)
 	if scpMgr != nil {
 		api.SetSCP81(scpMgr)
@@ -504,6 +533,21 @@ func (c cardOwners) PassOn(ctx context.Context, cardID string, d *smpp.Deliver) 
 	return c.peers.PassOn(ctx, cardID, "deliver", d)
 }
 
+func (c cardOwners) Wanted(ctx context.Context, m transport.MessageRef) bool {
+	e := c.Elsewhere(m.CardID)
+	if e == nil {
+		return true
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	wanted := false
+	return c.peers.Call(ctx, e.URL, "wants", m, &wanted) != nil || wanted
+}
+
+func (c cardOwners) Holds(ctx context.Context, msgID string) bool {
+	return c.peers.Offer(ctx, "holds", msgID)
+}
+
 func (c cardOwners) Offer(ctx context.Context, d *smpp.Deliver) bool {
 	return c.peers.Offer(ctx, "deliver-own", d)
 }
@@ -624,7 +668,10 @@ func watchRunningCampaigns(ctx context.Context, database *gorm.DB, throttle *pip
 }
 
 // smscLink reports the gateway's bind to the API.
-type smscLink struct{ g *transport.InProcessGateway }
+type smscLink struct {
+	g    *transport.InProcessGateway
+	gate *pipeline.SendGate
+}
 
 func (l smscLink) Info() controlplane.SMSCLinkInfo {
 	c := l.g.Link()
@@ -634,3 +681,4 @@ func (l smscLink) Info() controlplane.SMSCLinkInfo {
 func (l smscLink) ActiveConnections() int { return l.g.ActiveConnections() }
 func (l smscLink) WindowInUse() int64     { return l.g.WindowInUse() }
 func (l smscLink) WindowCapacity() int64  { return l.g.WindowCapacity() }
+func (l smscLink) HeldBy() string         { return l.gate.Reason() }

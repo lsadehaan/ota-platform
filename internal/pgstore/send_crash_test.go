@@ -182,7 +182,7 @@ func TestCrashAfterSendKeepsTheCounter(t *testing.T) {
 	case "pending":
 		second.handle(t, pipeline.CardEvent{Type: "card.activate", CampaignID: campaignID, CardID: cardID, Step: row.CurrentStep, RetryCount: row.RetryCount})
 	case "awaiting_dlr":
-		second.handle(t, pipeline.CardEvent{Type: "card.response_timeout", CampaignID: campaignID, CardID: cardID, MsgID: row.LastMsgID.String()})
+		second.handle(t, pipeline.CardEvent{Type: "card.response_timeout", CampaignID: campaignID, CardID: cardID, MsgID: row.LastMsgID.String(), Awaiting: row.Status})
 		for _, ev := range second.events.take() {
 			second.handle(t, ev)
 		}

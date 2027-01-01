@@ -145,6 +145,8 @@ const LIMIT = {
   "": "",
   window: ", held back by the SMPP window",
   rate: ", held back by a throttle or the rate cap",
+  smsc_load: ", held back because the SMSC is full",
+  no_load_signal: ", held back: the SMSC does not report its load. Set a rate cap.",
 }
 
 export default function SMSCLinkPage() {

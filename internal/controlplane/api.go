@@ -59,16 +59,17 @@ type API struct {
 	keyUseMu   sync.Mutex
 	keyUseSeen map[uuid.UUID]time.Time // last_used_at writes, at most once a minute per key
 
-	peers        *cluster.Peers // nil: tests without engines
-	channelStats ChannelStats
-	work         CardWork              // nil: the debug pages leave it out
-	throttle     *pipeline.Throttle    // nil: a changed throttle applies at the next read of the running campaigns
-	windows      *pipeline.SendWindows // nil: a changed send window applies at the next read of the running campaigns
-	counters     CounterEvicter        // nil: no counters cached in this process
-	smsc         SMSCLink              // nil: no link to report
-	linkGate     *pipeline.LinkGate    // nil: the switch applies at the next read by the engine
-	queueDepth   func() int64
-	metrics      http.Handler // nil: no /metrics
+	peers           *cluster.Peers // nil: tests without engines
+	channelStats    ChannelStats
+	work            CardWork              // nil: the debug pages leave it out
+	waitingForPhone func() map[string]int // cards by campaign, of this engine
+	throttle        *pipeline.Throttle    // nil: a changed throttle applies at the next read of the running campaigns
+	windows         *pipeline.SendWindows // nil: a changed send window applies at the next read of the running campaigns
+	counters        CounterEvicter        // nil: no counters cached in this process
+	smsc            SMSCLink              // nil: no link to report
+	linkGate        *pipeline.LinkGate    // nil: the switch applies at the next read by the engine
+	queueDepth      func() int64
+	metrics         http.Handler // nil: no /metrics
 }
 
 // NewAPI creates the API. It reads API_KEY, OTA_WEB_DIR, OTA_PRODUCT_NAME,
@@ -123,6 +124,10 @@ func (a *API) SetMetrics(h http.Handler) { a.metrics = h }
 func (a *API) SetChannelStats(cs ChannelStats) {
 	a.channelStats = cs
 }
+
+// SetWaitingForPhone lets the campaign page show how many cards the SMSC keeps
+// an SMS for because the phone could not be reached.
+func (a *API) SetWaitingForPhone(f func() map[string]int) { a.waitingForPhone = f }
 
 // SetWork lets the debug pages show the cards the engine has in memory.
 func (a *API) SetWork(w CardWork) { a.work = w }
