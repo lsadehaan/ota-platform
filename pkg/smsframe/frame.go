@@ -12,89 +12,55 @@ type ConcatInfo struct {
 	Part   byte
 }
 
-// FrameOTASMS wraps a 03.48 command packet into SMS TP-UD with proper UDH.
-// For single SMS: UDH = 02 70 00
-// For concatenated: UDH = 07 00 03 REF TOTAL PART 70 00
+// FrameOTASMS puts a command packet, or a part of one, behind its UDH
+// (TS 31.115 4.2 and 4.3):
+//
+//	one SMS:          02 70 00
+//	first of several: 07 00 03 REF TOTAL 01 70 00
+//	the others:       05 00 03 REF TOTAL PART
+//
+// Only the first SMS has the command packet identifier (70).
 func FrameOTASMS(packet []byte, concat *ConcatInfo) []byte {
-	if concat == nil {
-		// Single SMS: UDH length=0x02, IEI=0x70 (SIM toolkit security), IEI data len=0x00
-		udh := []byte{0x02, 0x70, 0x00}
-		result := make([]byte, 0, len(udh)+len(packet))
-		result = append(result, udh...)
-		result = append(result, packet...)
-		return result
-	}
-
-	// Concatenated SMS: UDH length=0x07
-	// IEI=0x00 (concatenation), len=0x03, REF, TOTAL, PART
-	// IEI=0x70 (SIM toolkit security), len=0x00
-	udh := []byte{
-		0x07,
-		0x00, 0x03, concat.RefNum, concat.Total, concat.Part,
-		0x70, 0x00,
-	}
-	result := make([]byte, 0, len(udh)+len(packet))
-	result = append(result, udh...)
-	result = append(result, packet...)
-	return result
+	return append(udh(concat), packet...)
 }
 
-// SplitForConcat splits a 03.48 packet into multiple SMS parts.
-// maxPartSize is the max TP-UD payload per part (excluding UDH).
-// maxParts is the maximum number of SMS parts allowed.
-// Returns the framed parts ready to send.
-// For single-part: uses 3-byte UDH (02 70 00), payload capacity = maxPartSize - 3
-// For multi-part: uses 8-byte UDH (07 00 03 XX YY ZZ 70 00), payload capacity = maxPartSize - 8
+func udh(concat *ConcatInfo) []byte {
+	switch {
+	case concat == nil:
+		return []byte{2, 0x70, 0}
+	case concat.Part == 1:
+		return []byte{7, 0, 3, concat.RefNum, concat.Total, 1, 0x70, 0}
+	default:
+		return []byte{5, 0, 3, concat.RefNum, concat.Total, concat.Part}
+	}
+}
+
+// SplitForConcat splits a command packet into SMS of at most maxPartSize bytes
+// (TP-UD with its UDH) and frames them. More than maxParts SMS are an error.
 func SplitForConcat(packet []byte, maxPartSize int, maxParts int) ([][]byte, error) {
-	singleUDHLen := 3
-	concatUDHLen := 8
-
-	// Check if packet fits in a single SMS
-	singleCapacity := maxPartSize - singleUDHLen
-	if singleCapacity <= 0 {
-		return nil, fmt.Errorf("maxPartSize %d is too small for even a single-part UDH", maxPartSize)
+	const single, first, other = 3, 8, 6 // length of the UDH
+	if maxPartSize <= first {
+		return nil, fmt.Errorf("maxPartSize %d is too small for a command packet", maxPartSize)
+	}
+	if len(packet) <= maxPartSize-single {
+		return [][]byte{FrameOTASMS(packet, nil)}, nil
+	}
+	rest := len(packet) - (maxPartSize - first)
+	total := 1 + (rest+maxPartSize-other-1)/(maxPartSize-other)
+	if total > maxParts {
+		return nil, fmt.Errorf("packet requires %d parts but maximum is %d", total, maxParts)
+	}
+	if total > 255 {
+		return nil, fmt.Errorf("packet requires %d parts but maximum for concatenation is 255", total)
 	}
 
-	if len(packet) <= singleCapacity {
-		framed := FrameOTASMS(packet, nil)
-		return [][]byte{framed}, nil
+	ref := byte(rand.Intn(256))
+	parts := make([][]byte, 0, total)
+	for i := 1; i <= total; i++ {
+		c := &ConcatInfo{RefNum: ref, Total: byte(total), Part: byte(i)}
+		n := min(len(packet), maxPartSize-len(udh(c)))
+		parts = append(parts, FrameOTASMS(packet[:n], c))
+		packet = packet[n:]
 	}
-
-	// Multi-part: calculate per-part capacity
-	perPartCapacity := maxPartSize - concatUDHLen
-	if perPartCapacity <= 0 {
-		return nil, fmt.Errorf("maxPartSize %d is too small for concatenated UDH", maxPartSize)
-	}
-
-	// Calculate total parts needed
-	totalParts := (len(packet) + perPartCapacity - 1) / perPartCapacity
-	if totalParts > maxParts {
-		return nil, fmt.Errorf("packet requires %d parts but maximum is %d", totalParts, maxParts)
-	}
-	if totalParts > 255 {
-		return nil, fmt.Errorf("packet requires %d parts but maximum for concatenation is 255", totalParts)
-	}
-
-	refNum := byte(rand.Intn(256))
-
-	parts := make([][]byte, 0, totalParts)
-	offset := 0
-	for i := 0; i < totalParts; i++ {
-		end := offset + perPartCapacity
-		if end > len(packet) {
-			end = len(packet)
-		}
-		chunk := packet[offset:end]
-
-		concat := &ConcatInfo{
-			RefNum: refNum,
-			Total:  byte(totalParts),
-			Part:   byte(i + 1),
-		}
-		framed := FrameOTASMS(chunk, concat)
-		parts = append(parts, framed)
-		offset = end
-	}
-
 	return parts, nil
 }
