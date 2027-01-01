@@ -48,7 +48,8 @@ def call(method, url, body=None, ctype="application/json", timeout=900, ok=()):
 
 
 def sql(a, q):
-    r = subprocess.run(a.psql.split() + ["-tA", "-c", q], capture_output=True, text=True)
+    # the statistics of a campaign that has just ended are old: no nested loops over a guess of a few rows
+    r = subprocess.run(a.psql.split() + ["-qtA", "-c", "SET enable_nestloop = off; " + q], capture_output=True, text=True)
     if r.returncode:
         sys.exit(f"psql: {r.stderr}")
     return r.stdout.strip()

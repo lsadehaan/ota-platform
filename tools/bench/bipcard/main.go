@@ -19,6 +19,7 @@ import (
 	"maps"
 	"math"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -97,7 +98,8 @@ func (c *cards) trigger(imsi string, counter uint64, t *trigger) {
 			run.ran[imsi] += s.apdus
 		}
 		if s.err != nil {
-			if run.errors[s.err.Error()]++; run.errors[s.err.Error()] == 1 {
+			what := addresses.ReplaceAllString(s.err.Error(), "")
+			if run.errors[what]++; run.errors[what] == 1 {
 				log.Printf("card %s: %v", imsi, s.err)
 			}
 			return
@@ -107,6 +109,9 @@ func (c *cards) trigger(imsi string, counter uint64, t *trigger) {
 		run.whole = append(run.whole, whole)
 	}()
 }
+
+// addresses are left out of an error, so that equal ones are counted together.
+var addresses = regexp.MustCompile(` tcp \S+->\S+:`)
 
 func percentiles(d []time.Duration) map[string]float64 {
 	if len(d) == 0 {
