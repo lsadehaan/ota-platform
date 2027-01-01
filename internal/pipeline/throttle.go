@@ -17,9 +17,10 @@ import (
 // the link as a whole stay at their rates.
 //
 // A command that does not fit in one SMS takes a slot for each of its SMS. How
-// many it has is known once the executor has read the campaign (SetParts); until
-// then it counts as one. Where cards differ, the longest counts for all of them, so the
-// rate is kept and not always reached.
+// many is estimated when the executor reads the campaign (ExpectParts) and known
+// when it builds the first one (SetParts); before, it counts as one. Where cards
+// differ, the longest counts for all of them, so the rate is kept and not always
+// reached.
 //
 // The rate of a campaign comes from Set (the engine reads the running
 // campaigns' throttles every few seconds, and the API sets a changed one at
@@ -32,10 +33,10 @@ import (
 type Throttle struct {
 	mu       sync.Mutex
 	part     float64
-	limiters map[string]*pace       // nil value: known to run without a throttle
-	parts    map[string]map[int]int // SMS of a step's command, when more than one, by campaign
-	link     *pace                  // nil: no cap on the link
-	changed  chan struct{}          // closed when a rate changes
+	limiters map[string]*pace             // nil value: known to run without a throttle
+	parts    map[string]map[int]stepParts // by campaign and step
+	link     *pace                        // nil: no cap on the link
+	changed  chan struct{}                // closed when a rate changes
 	queued   atomic.Int64
 }
 
@@ -69,7 +70,7 @@ func (p *pace) until(slot float64) time.Duration {
 
 // NewThrottle creates an empty Throttle.
 func NewThrottle() *Throttle {
-	return &Throttle{part: 1, limiters: make(map[string]*pace), parts: make(map[string]map[int]int), changed: make(chan struct{})}
+	return &Throttle{part: 1, limiters: make(map[string]*pace), parts: make(map[string]map[int]stepParts), changed: make(chan struct{})}
 }
 
 // set points p at perSec, creating it when nil; perSec <= 0 returns nil. The
@@ -139,17 +140,37 @@ func (t *Throttle) Cap() int {
 	return t.link.perSec
 }
 
+// stepParts is how many SMS the command of a step has.
+type stepParts struct {
+	n     int
+	built bool // false: an estimate
+}
+
+// ExpectParts gives an estimate of the SMS of a step's command, which counts
+// until the first one is built.
+func (t *Throttle) ExpectParts(campaignID string, step, n int) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if _, ok := t.parts[campaignID][step]; !ok {
+		t.setParts(campaignID, step, stepParts{n: n})
+	}
+}
+
 // SetParts says how many SMS the command of a campaign's step has for a card.
 func (t *Throttle) SetParts(campaignID string, step, n int) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if n <= max(1, t.parts[campaignID][step]) {
-		return
+	if p := t.parts[campaignID][step]; !p.built || n > p.n {
+		t.setParts(campaignID, step, stepParts{n: n, built: true})
 	}
+}
+
+// setParts is called with t.mu held.
+func (t *Throttle) setParts(campaignID string, step int, p stepParts) {
 	if t.parts[campaignID] == nil {
-		t.parts[campaignID] = map[int]int{}
+		t.parts[campaignID] = map[int]stepParts{}
 	}
-	t.parts[campaignID][step] = n
+	t.parts[campaignID][step] = p
 }
 
 // ticket is a slot in the campaign's rate and one in the link's.
@@ -169,7 +190,7 @@ func (t *Throttle) take(campaignID string, step, fallback int) ticket {
 		campaign = t.set(nil, fallback)
 		t.limiters[campaignID] = campaign
 	}
-	n := max(1, t.parts[campaignID][step])
+	n := max(1, t.parts[campaignID][step].n)
 	k := ticket{campaignID: campaignID, campaign: campaign, link: t.link}
 	if k.campaign != nil {
 		k.slot = k.campaign.next(n)
