@@ -8,9 +8,10 @@ bipcard plays the cards' data channel. Python standard library only.
   export API_KEY=...
   sms.py prepare --cards 100000 --groups 100000,5000
   sms.py prepare-bip --cards 100000
-  sms.py run --label ten --group 100000 --commands 10                # ten SMS, ten PoRs
-  sms.py run --label long --group 100000 --commands 1 --fill 10      # one command in ten SMS
-  sms.py run --label bip --group 100000 --commands 10 --bip          # the same ten commands by BIP
+  C=http://10.100.0.1:8710/cards                                     # the emulator
+  sms.py run --cards-url $C --label ten --group 100000 --commands 10                # ten SMS, ten PoRs
+  sms.py run --cards-url $C --label long --group 100000 --commands 1 --fill 10      # one command in ten SMS
+  sms.py run --cards-url $C --label bip --group 100000 --commands 10 --bip          # the same ten commands by BIP
 
 A command is SELECT EF and UPDATE BINARY and fills its SMS: 98 bytes in one. Every run writes <out>/<label>.json
 and prints it in short: SMS/s, cards/s, time per card, CPU per SMS, and what the cards say they ran.
@@ -166,8 +167,10 @@ def run(a):
         st = d["stats"]
         timeline.append([round(time.time() - t0, 1), st["completed"], st["failed"], st["unknown"], st["in_progress"]])
         most = max(most, st["in_progress"])
-        if d["status"] not in ("running", "scheduled", "draft") or time.time() - t0 > a.timeout:
+        if d["status"] not in ("running", "scheduled", "draft"):
             break
+        if time.time() - t0 > a.timeout:
+            sys.exit(f"campaign {cid} still runs after {a.timeout} s: {st}")
         time.sleep(1)
     cpu1, t1 = cpu(), time.time()
     time.sleep(8)  # the last rows are written and the last sessions closed
@@ -234,6 +237,8 @@ def main():
     a = ap.parse_args()
     if not KEY:
         sys.exit("API_KEY is not set")
+    if a.do == "run" and not a.cards_url:
+        ap.error("run needs --cards-url")
     {"prepare": prepare, "prepare-bip": prepare_bip, "run": run}[a.do](a)
 
 

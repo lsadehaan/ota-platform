@@ -72,8 +72,8 @@ API_KEY=... ./sms.py prepare --cards 100000 --groups 100000
 API_KEY=... ./sms.py run --label ten --commands 10 --cards-url http://emulator:port/cards
 ```
 
-**bipcard** plays the data channel of many cards. It gets the triggers that the cards took from their SMS (`POST /trigger`, IMSI
-and secured data), waits for the time a phone needs to open the channel (`-open`), connects to the address in the trigger, does a
+**bipcard** plays the data channel of many cards. It gets the triggers that the cards took from their SMS (`POST /trigger`, IMSI,
+counter and secured data), waits for the time a phone needs to open the channel (`-open`), connects to the address in the trigger, does a
 real TLS 1.2 handshake with PSK (AES-128-CBC, SHA-256, records of at most 512 bytes) and runs the HTTP admin session. It sends and
 reads at most the buffer size of the trigger at a time. `-never` is the share of the cards without a data connection. `GET /stats`
 says what every card ran. It does not model the time a card needs to run a command, nor the radio: give the path its delay with

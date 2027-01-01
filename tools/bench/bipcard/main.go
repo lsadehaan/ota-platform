@@ -12,6 +12,7 @@ package main
 import (
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"flag"
 	"hash/fnv"
 	"log"
@@ -31,7 +32,8 @@ type cards struct {
 	timeout time.Duration
 
 	mu     sync.Mutex
-	*stats // of this run: sessions that began before a reset write to the old one
+	last   map[string]uint64 // counter of the last trigger, by IMSI
+	*stats                   // of this run: sessions that began before a reset write to the old one
 }
 
 // stats is what happened since the last reset.
@@ -42,7 +44,7 @@ type stats struct {
 	errors                                  map[string]int
 	ran                                     map[string]int // commands run, by IMSI
 	connect, handshake, whole               []time.Duration
-	first, last                             time.Time
+	begin, end                              time.Time
 }
 
 // neverConnects picks the cards without a data connection, always the same.
@@ -52,11 +54,19 @@ func (c *cards) neverConnects(imsi string) bool {
 	return int(h.Sum32()%100) < c.never
 }
 
-func (c *cards) trigger(imsi string, t *trigger) {
+// trigger starts a session. The same trigger comes again when the answer to the
+// first one was lost: it is ignored.
+func (c *cards) trigger(imsi string, counter uint64, t *trigger) {
 	c.mu.Lock()
+	if c.last[imsi] == counter {
+		c.mu.Unlock()
+		return
+	}
+	c.last[imsi] = counter
 	c.triggers++
-	if c.first.IsZero() {
-		c.first = time.Now()
+	if c.begin.IsZero() {
+		c.begin = time.Now()
+		c.end = c.begin
 	}
 	if c.neverConnects(imsi) {
 		c.stats.never++
@@ -78,7 +88,7 @@ func (c *cards) trigger(imsi string, t *trigger) {
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		run.running--
-		run.last = time.Now()
+		run.end = time.Now()
 		run.scripts += s.scripts
 		run.bytes += s.script
 		run.down += s.down
@@ -124,7 +134,7 @@ func (c *cards) report() map[string]any {
 		"commands": commands, "command_bytes": c.bytes, "cards_by_commands": perCard,
 		"tcp_bytes_down": c.down, "tcp_bytes_up": c.up,
 		"connect_s": percentiles(c.connect), "handshake_s": percentiles(c.handshake), "session_s": percentiles(c.whole),
-		"seconds": c.last.Sub(c.first).Seconds(),
+		"seconds": c.end.Sub(c.begin).Seconds(),
 	}
 }
 
@@ -137,7 +147,7 @@ func (c *cards) reset() {
 func main() {
 	listen := flag.String("listen", "127.0.0.1:9081", "address for triggers and statistics")
 	psk := flag.String("psk", "", "PSK of all cards, hex")
-	c := &cards{}
+	c := &cards{last: map[string]uint64{}}
 	flag.DurationVar(&c.open, "open", 2*time.Second, "time from the trigger to the TCP connection: the phone opens the data channel")
 	flag.IntVar(&c.never, "never", 0, "percentage of the cards that never connect")
 	flag.DurationVar(&c.timeout, "timeout", 2*time.Minute, "a session that takes longer is given up")
@@ -154,7 +164,10 @@ func main() {
 func (c *cards) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /trigger", func(w http.ResponseWriter, r *http.Request) {
-		var in struct{ IMSI, Data string }
+		var in struct {
+			IMSI, Data string
+			Counter    uint64
+		}
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
@@ -164,11 +177,14 @@ func (c *cards) handler() http.Handler {
 		if err == nil {
 			t, err = parseTrigger(b)
 		}
+		if err == nil && in.Counter == 0 {
+			err = errors.New("no counter")
+		}
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		c.trigger(in.IMSI, t)
+		c.trigger(in.IMSI, in.Counter, t)
 		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("GET /stats", func(w http.ResponseWriter, _ *http.Request) {
