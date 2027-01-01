@@ -32,9 +32,10 @@ type cards struct {
 	never   int
 	timeout time.Duration
 
-	mu     sync.Mutex
-	last   map[string]uint64 // counter of the last trigger, by IMSI
-	*stats                   // of this run: sessions that began before a reset write to the old one
+	mu       sync.Mutex
+	last     map[string]uint64 // counter of the last trigger, by IMSI
+	channels sync.Map          // one *sync.Mutex per IMSI
+	*stats                     // of this run: sessions that began before a reset write to the old one
 }
 
 // stats is what happened since the last reset.
@@ -76,7 +77,11 @@ func (c *cards) trigger(imsi string, counter uint64, t *trigger) {
 	}
 	run := c.stats
 	c.mu.Unlock()
+	channel, _ := c.channels.LoadOrStore(imsi, new(sync.Mutex))
 	go func() {
+		// a card has one channel: a later trigger waits until the session is over
+		channel.(*sync.Mutex).Lock()
+		defer channel.(*sync.Mutex).Unlock()
 		time.Sleep(c.open)
 		c.mu.Lock()
 		run.started++

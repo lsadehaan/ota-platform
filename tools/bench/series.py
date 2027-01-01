@@ -18,6 +18,8 @@ import urllib.parse
 import urllib.request
 
 MB = 1e6
+DISK = "sd[a-z]+|vd[a-z]+|xvd[a-z]+|nvme[0-9]+n[0-9]+"  # whole disks, no partitions
+NET = "e(n|th).*"  # network cards, no tunnels or bridges
 
 
 def ranges(a, q, t0, t1):
@@ -67,10 +69,10 @@ def columns(a, t0, t1):
                 (f"iowait_{name}", f'sum(rate(node_cpu_seconds_total{{{i},mode="iowait"}}[45s]))', 1),
                 (f"steal_{name}", f'sum(rate(node_cpu_seconds_total{{{i},mode="steal"}}[45s]))', 1),
                 (f"mem_used_mb_{name}", f"node_memory_MemTotal_bytes{{{i}}} - node_memory_MemAvailable_bytes{{{i}}}", MB),
-                (f"disk_write_mb_s_{name}", f'sum(rate(node_disk_written_bytes_total{{{i},device="sda"}}[45s]))', MB),
-                (f"disk_busy_{name}", f'rate(node_disk_io_time_seconds_total{{{i},device="sda"}}[45s])', 1),
-                (f"net_out_mb_s_{name}", f'rate(node_network_transmit_bytes_total{{{i},device="eth0"}}[45s])', MB),
-                (f"net_in_mb_s_{name}", f'rate(node_network_receive_bytes_total{{{i},device="eth0"}}[45s])', MB)):
+                (f"disk_write_mb_s_{name}", f'sum(rate(node_disk_written_bytes_total{{{i},device=~"{DISK}"}}[45s]))', MB),
+                (f"disk_busy_{name}", f'max(rate(node_disk_io_time_seconds_total{{{i},device=~"{DISK}"}}[45s]))', 1),
+                (f"net_out_mb_s_{name}", f'sum(rate(node_network_transmit_bytes_total{{{i},device=~"{NET}"}}[45s]))', MB),
+                (f"net_in_mb_s_{name}", f'sum(rate(node_network_receive_bytes_total{{{i},device=~"{NET}"}}[45s]))', MB)):
             c[col] = {t: v / unit for t, v in added(ranges(a, q, t0, t1)).items()}
     d = f'datname="{a.database}"'
     c["db_size_mb"] = {t: v / MB for t, v in added(ranges(a, f"pg_database_size_bytes{{{d}}}", t0, t1)).items()}

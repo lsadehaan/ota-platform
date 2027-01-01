@@ -137,7 +137,7 @@ def cpu():
     with open("/proc/stat", encoding="ascii") as f:
         v = [int(x) for x in f.readline().split()[1:9]]
     hz = os.sysconf("SC_CLK_TCK")
-    out["host"] = (sum(v) - v[3] - v[4]) / hz
+    out["host"] = (sum(v) - v[3] - v[4] - v[7]) / hz  # without idle, iowait and steal
     return out
 
 
