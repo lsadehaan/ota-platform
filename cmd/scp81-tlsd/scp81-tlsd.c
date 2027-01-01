@@ -72,6 +72,7 @@ struct conn {
 	char ident[2 * 64 + 8]; /* printable identity for logs */
 	char ticket[TICKET_LEN + 1];
 	int known;
+	int64_t deadline; /* of the handshake */
 };
 
 static void logf_(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
@@ -177,11 +178,9 @@ static int unix_connect(const char *path, int timeout_ms)
 }
 
 /* One request/reply on key.sock; reply up to the first newline (kept). */
-static int keysvc(const char *req, size_t reqlen, char *resp, size_t respsz)
+static int keysvc(const char *req, size_t reqlen, char *resp, size_t respsz, int timeout_ms)
 {
-	/* when many cards connect, lookups wait for each other in the engine: a
-	 * handshake may take all its time for that */
-	int fd = unix_connect(cfg.key_sock, cfg.handshake_ms);
+	int fd = unix_connect(cfg.key_sock, timeout_ms);
 	if (fd < 0)
 		return -1;
 	size_t got = 0;
@@ -223,7 +222,10 @@ static unsigned int psk_cb(SSL *ssl, const char *identity, unsigned char *psk, u
 
 	char resp[3 + TICKET_LEN + 1 + 2 * MAX_PSK + 8];
 	unsigned int ret = 0;
-	int n = keysvc(req, reqlen, resp, sizeof resp);
+	/* when many cards connect, lookups wait for each other in the engine: this
+	 * one may take what is left of the handshake's time */
+	int64_t left = c->deadline - now_ms();
+	int n = keysvc(req, reqlen, resp, sizeof resp, left > 1 ? (int)left : 1);
 	if (n < 0) {
 		logf_("peer=%s identity=%s handshake refused: key service unavailable", c->peer, c->ident);
 		goto out;
@@ -277,9 +279,8 @@ static void reason_token(char *out, size_t outsz, unsigned long e)
 	out[j] = 0;
 }
 
-static int do_handshake(SSL *ssl, int fd)
+static int do_handshake(SSL *ssl, int fd, int64_t deadline)
 {
-	int64_t deadline = now_ms() + cfg.handshake_ms;
 	int fl = fcntl(fd, F_GETFL);
 	fcntl(fd, F_SETFL, fl | O_NONBLOCK);
 	int ok = 0;
@@ -407,7 +408,8 @@ static void *serve(void *arg)
 	int adm = -1;
 	if (!ssl || !SSL_set_ex_data(ssl, conn_idx, c) || !SSL_set_fd(ssl, c->fd))
 		goto done;
-	if (!do_handshake(ssl, c->fd)) {
+	c->deadline = now_ms() + cfg.handshake_ms;
+	if (!do_handshake(ssl, c->fd, c->deadline)) {
 		unsigned long e = ERR_peek_last_error();
 		char reason[80];
 		reason_token(reason, sizeof reason, e);
@@ -418,7 +420,7 @@ static void *serve(void *arg)
 			char req[8 + TICKET_LEN + 80];
 			int n = snprintf(req, sizeof req, "FAIL %s %s\n", c->ticket, reason);
 			char resp[16];
-			keysvc(req, (size_t)n, resp, sizeof resp);
+			keysvc(req, (size_t)n, resp, sizeof resp, 3000);
 		}
 		goto done;
 	}
@@ -445,7 +447,7 @@ static void *serve(void *arg)
 		char req[8 + TICKET_LEN + 80];
 		int n = snprintf(req, sizeof req, "END %s %s\n", c->ticket, why);
 		char resp[16];
-		if (n <= 0 || (size_t)n >= sizeof req || keysvc(req, (size_t)n, resp, sizeof resp) < 0 || strncmp(resp, "OK", 2) != 0)
+		if (n <= 0 || (size_t)n >= sizeof req || keysvc(req, (size_t)n, resp, sizeof resp, 3000) < 0 || strncmp(resp, "OK", 2) != 0)
 			logf_("peer=%s identity=%s TLS failure NOT reported to the engine: the session waits for a resume", c->peer, c->ident);
 		break;
 	}
