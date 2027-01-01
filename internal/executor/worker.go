@@ -192,6 +192,9 @@ type SCP81Hook interface {
 	// parameters for the card and expects its connection; msgID is the
 	// trigger MT, attempt counts from 0.
 	PrepareTrigger(ctx context.Context, campaignID, cardID, msgID string, attempt int) ([]byte, error)
+	// Admit takes a place for the card of a card.activate event, until done.
+	// If there is none, the hook raises the event again when there is.
+	Admit(ev pipeline.CardEvent) (done func(), ok bool)
 	// Release drops the card's pending or open session of the campaign.
 	Release(campaignID, cardID string)
 }
@@ -549,6 +552,13 @@ func (w *CardWorker) handleActivate(ctx context.Context, event *pipeline.CardEve
 	// refuses it (TS 102 225 5.1.4) instead of running the command twice. An
 	// SCP81 trigger only makes the card connect, and each one is new.
 	campaignParams := campaignCtx.params
+	if campaignParams.CampaignType == "scp81" && w.scp81 != nil {
+		done, ok := w.scp81.Admit(*event)
+		if !ok {
+			return nil, nil // it waits, nothing stored and no counter used
+		}
+		defer done()
+	}
 	var counterVal int64
 	var mayHaveRun []string
 	if campaignParams.CampaignType != "scp81" {

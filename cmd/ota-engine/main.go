@@ -210,6 +210,9 @@ func run(ctx context.Context, logger *zap.Logger) error {
 	preloader := pgstore.NewBatchPreloader(database, counterStore, keyStore, cardWorker, logger.Named("preloader"))
 	plannerSvc := planner.NewService(owner, pipeline.NewPlannerPublisher(bus.ActivateCh), preloader, throttle, cfg.plannerPoll, logger.Named("planner"))
 	plannerSvc.SetSendWindows(windows)
+	if scpMgr != nil {
+		plannerSvc.SetSessions(scpMgr)
+	}
 
 	// 9. In-process SMPP gateway.
 	gateway := transport.NewInProcessGateway(cfg.smpp, cfg.pool, bus, gwCoordination, cardOwners{owner, peers}, msisdnResolver, logger.Named("gateway"))

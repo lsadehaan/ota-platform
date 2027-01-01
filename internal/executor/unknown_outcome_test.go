@@ -265,6 +265,8 @@ func TestSCP81Trigger(t *testing.T) {
 
 type fakeSCP81 struct{}
 
+func (fakeSCP81) Admit(pipeline.CardEvent) (func(), bool) { return func() {}, true }
+
 func (fakeSCP81) PrepareTrigger(context.Context, string, string, string, int) ([]byte, error) {
 	return []byte{0x81, 0x00}, nil
 }

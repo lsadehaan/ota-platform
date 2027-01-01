@@ -59,7 +59,8 @@ type Config struct {
 	// ResumeWindow is how long an interrupted session waits for the card to
 	// come back with X-Admin-Resume (Amendment B 3.5).
 	ResumeWindow time.Duration
-	// MaxSessions caps sessions (connected or interrupted) at a time.
+	// MaxSessions is how many cards at a time may have been sent a trigger and
+	// not connected yet, or have a session. The others wait.
 	MaxSessions int
 	// RFMAID is the default RFM application AID for the scp81_rfm_*
 	// templates (X-Admin-Targeted-Application).

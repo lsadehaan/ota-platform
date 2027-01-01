@@ -53,6 +53,7 @@ type Service struct {
 	throttle     *pipeline.Throttle
 	link         *pipeline.LinkGate    // nil: always open
 	windows      *pipeline.SendWindows // nil: campaigns send at any time
+	sessions     Sessions              // nil: no SCP81
 	logger       *zap.Logger
 	pollInterval time.Duration
 
@@ -95,6 +96,16 @@ func (s *Service) SetLinkGate(g *pipeline.LinkGate) { s.link = g }
 // SetSendWindows makes the planner hold a campaign's cards outside its send
 // window. The planner names a campaign's window when it starts dispatching it.
 func (s *Service) SetSendWindows(w *pipeline.SendWindows) { s.windows = w }
+
+// Sessions is the SCP81 server, which has room for a number of cards at a time.
+type Sessions interface {
+	// WaitLine blocks while cards of the campaign wait for room.
+	WaitLine(ctx context.Context, campaignID string) error
+}
+
+// SetSessions makes the planner hold a campaign's cards while others of it
+// wait for an SCP81 session.
+func (s *Service) SetSessions(x Sessions) { s.sessions = x }
 
 // Run starts dispatchers for running campaigns with cards to send until ctx
 // ends, then waits for them to stop.
@@ -183,6 +194,9 @@ func (s *Service) publish(ctx context.Context, campaignID string, cards []pipeli
 		err := s.link.Wait(ctx)
 		if err == nil {
 			err = s.windows.Wait(ctx, campaignID)
+		}
+		if err == nil && s.sessions != nil {
+			err = s.sessions.WaitLine(ctx, campaignID)
 		}
 		if err == nil {
 			err = s.throttle.Wait(ctx, campaignID, perSec)

@@ -99,7 +99,7 @@ SCP81 is on when `SCP81_SOCKET_DIR` is set.
 | `SCP81_BEARER`, `SCP81_BUFFER_SIZE`, `SCP81_APN` | OPEN CHANNEL parameters |
 | `SCP81_RETRY` | `<counter>/<delay s>` retry policy ('86') |
 | `SCP81_SESSION_TIMEOUT_SEC`, `SCP81_RESUME_WINDOW_SEC` | session deadline, resume window |
-| `SCP81_MAX_SESSIONS` | sessions at a time |
+| `SCP81_MAX_SESSIONS` | cards at a time, per engine, that were sent a trigger and have not connected yet or have a session open. The other cards of a campaign wait; none fails for it |
 | `SCP81_RFM_AID` | default RFM application AID for the templates |
 | `SCP81_AGENT_ID` | `on` (default); `off` drops the SGP.02 Agent ID ('8B') |
 
