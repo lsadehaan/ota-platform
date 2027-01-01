@@ -193,6 +193,7 @@ func run(ctx context.Context, logger *zap.Logger) error {
 		}
 		scpMgr = scp81.NewManager(scpCfg, database, keyStore, psk, bus.FollowUps, logger.Named("scp81"))
 		scpMgr.SetPeers(peers)
+		forget = append(forget, scpMgr.ForgetCards)
 		scpMgr.SetRunning(func(ctx context.Context, campaignID string) bool {
 			status, err := owner.GetCampaignStatus(ctx, campaignID)
 			return err != nil || status == "running"

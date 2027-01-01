@@ -137,7 +137,9 @@ func TestLineOfStoppedCampaign(t *testing.T) {
 			}
 		}
 	}
+	m.Admit(pipeline.CardEvent{CampaignID: "running", CardID: "moved"})
 	m.Admit(pipeline.CardEvent{CampaignID: "running", CardID: "next"})
+	m.ForgetCards(func(id string) bool { return id == "moved" })
 	if len(m.line) != 101 || m.line[0].ev.RetryCount != 1 {
 		t.Fatalf("%d cards in the line", len(m.line))
 	}

@@ -132,6 +132,15 @@ func (m *Manager) dropStopped(ctx context.Context) {
 	maps.DeleteFunc(m.called, func(_ string, c calledCard) bool { return stopped[c.campaignID] && c.at.Before(asOf) })
 }
 
+// ForgetCards takes the cards that gone names out of the line: another engine has
+// them now. Cards with a trigger or session stay until those end (Busy).
+func (m *Manager) ForgetCards(gone func(cardID string) bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.line = slices.DeleteFunc(m.line, func(w waitingCard) bool { return gone(w.ev.CardID) })
+	maps.DeleteFunc(m.called, func(id string, _ calledCard) bool { return gone(id) })
+}
+
 // KeepCampaigns drops the triggers of campaigns that were not among the running
 // and paused ones read after asOf: nobody waits for the answer of an aborted
 // campaign's card. Open sessions end by themselves.
