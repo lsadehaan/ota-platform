@@ -1,0 +1,30 @@
+[
+  {
+    "name": "32-byte PSK",
+    "identity": "0b544553542d484d41432d3189999012345678901234567890123456b7c3abb61eb2417a",
+    "eid": "89999012345678901234567890123456",
+    "kvn": 64,
+    "kid": 1,
+    "keys": {
+      "TEST-HMAC-1": {
+        "algorithm": "hmac",
+        "value": "f0b69ac708bce3a2bbd727ce142f42b38c12d9291a5e08f3de7bee8cf3dc8834"
+      }
+    },
+    "psk": "58930b31449019c69c9f0ff9ade3aa1d2d98cb79e5681070210faabf1d2f62d8"
+  },
+  {
+    "name": "wrong check value",
+    "identity": "0b544553542d484d41432d3189999012345678901234567890123456b7c3abb61eb2417b",
+    "eid": "89999012345678901234567890123456",
+    "kvn": 64,
+    "kid": 1,
+    "keys": {
+      "TEST-HMAC-1": {
+        "algorithm": "hmac",
+        "value": "f0b69ac708bce3a2bbd727ce142f42b38c12d9291a5e08f3de7bee8cf3dc8834"
+      }
+    },
+    "error": "check value"
+  }
+]

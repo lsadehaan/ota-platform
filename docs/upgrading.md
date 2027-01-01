@@ -42,3 +42,13 @@ UPDATE engine_settings SET card_state_retention_days = 0, card_state_retention_f
 The rate cap of the SMSC link and the throttle of a campaign now count each SMS of a long command. Before, a command in three
 SMS counted once. If you set the cap to the SMSC rate divided by the parts of your longest command, set it to the full rate
 after the upgrade. Otherwise long commands go out too slowly. Commands that fit in one SMS are sent as before.
+
+## Migration 022: derivation methods are scripts
+
+A PSK that is computed from a master key now comes from a script stored in the database
+([key-derivation.md](key-derivation.md)). The Go interface for it (`keystore.RegisterDeriver`) is gone, and so are the card
+fields `psk_deriver` and `psk_master_key_ref`; the API has `psk_method` and `psk_master_keys`.
+
+Nothing to do unless you built an engine with a deriver of your own. Then the migration stops as long as cards use it. Write
+the method as a script with test vectors, note the settings of these cards, set them to `psk_source` `stored` before the
+upgrade, and to the new method after it. Between the two they cannot open a session.

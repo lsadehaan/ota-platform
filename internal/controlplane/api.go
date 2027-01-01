@@ -26,6 +26,7 @@ import (
 
 	"ota-platform/internal/cluster"
 	"ota-platform/internal/db"
+	"ota-platform/internal/derive"
 	"ota-platform/internal/geo"
 	"ota-platform/internal/integration"
 	"ota-platform/internal/keystore"
@@ -41,7 +42,8 @@ type API struct {
 	query       QueryStore
 	keys        *keystore.Store
 	scp81       *scp81.Manager // nil: SCP81 disabled
-	geo         *geo.Service   // nil: no campaign globe
+	derive      *derive.Service
+	geo         *geo.Service // nil: no campaign globe
 	counterRead CounterReader
 	wsHub       *WSHub
 	logger      *zap.Logger
@@ -212,6 +214,7 @@ func (a *API) SetupRouter() *gin.Engine {
 		v1.GET("/cards/:id/keys", read, a.getCardKeys)
 		v1.GET("/cards/:id/scp81", read, a.getCardSCP81)
 		v1.PUT("/cards/:id/scp81", keys, a.putCardSCP81)
+		v1.POST("/cards/:id/scp81/check-psk", keys, a.checkCardPSK)
 		v1.POST("/cards/:id/check-keys", keys, a.checkCardKeys)
 		v1.PUT("/card-groups/:id/scp81-endpoint", operate, a.putGroupSCP81Endpoint)
 		v1.DELETE("/card-groups/:id/scp81-endpoint", operate, a.deleteGroupSCP81Endpoint)
@@ -280,6 +283,7 @@ func (a *API) SetupRouter() *gin.Engine {
 		v1.PUT("/settings", admin, a.putSettings)
 
 		a.registerGlobeRoutes(v1, read, operate, admin)
+		a.registerDerivationRoutes(v1, admin)
 
 		v1.GET("/debug/card/:id", admin, a.getDebugCard)
 		v1.GET("/debug/campaign/:id", admin, a.getDebugCampaign)

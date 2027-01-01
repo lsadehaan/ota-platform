@@ -315,29 +315,17 @@ not necessarily the SGP.02 format): it looks the identity up.
 
 - `stored` (default): the `scp81_psk` row of the identity's key set, active or
   pending, unwrapped from the key store.
-- `derived`: computed on each handshake by a `keystore.PSKDeriver` named in
-  `psk_deriver`, given `psk_master_key_ref`, the exact identity bytes the card
-  sent, the card (ID, ICCID, IMSI, EID) and the key reference:
+- `derived`: computed on each handshake from a master key, by the script of the card's
+  method (`psk_method`). `psk_master_keys` lists the master keys the card may use; the label
+  in its identity selects one of them, and the lookup is refused for any other label. The
+  identity must be registered for the card as with a stored PSK: an unknown one is refused
+  before any script runs. Methods, master keys and limits:
+  [key-derivation.md](key-derivation.md).
 
-```go
-type PSKDeriver interface {
-	DerivePSK(ctx context.Context, req DeriveRequest) ([]byte, error) // 16-64 bytes
-}
-type DeriveRequest struct {
-	MasterKeyRef string
-	Identity     []byte
-	Card         DeriveCard // {ID, ICCID, IMSI, EID}
-	Ref          KeyRef     // {CardID, KVN, KID}
-}
-func RegisterDeriver(name string, f DeriverFactory)
-```
-
-Only the interface and the registry are in this repository. A derivation method
-(for example an operator's PSKs derived from a master key and a label) is a
-backend registered under its name, typically next to the HSM that holds the
-master key; none is implemented or assumed here. A card set to `derived` with
-an unknown deriver fails the handshake (the key service answers NO and logs the
-reason).
+A derivation that fails (script error, unknown or forbidden label, HSM not reachable) fails
+the handshake: the key service answers NO and logs the reason. There is no fallback to a
+stored PSK. `POST /api/v1/cards/:id/scp81/check-psk` tells whether a card's PSK resolves
+and gives its check value.
 
 Derived PSKs cannot be rotated with PUT KEY from stored values (the server would go
 on deriving the old PSK): a put_key script for such a card fails before anything is

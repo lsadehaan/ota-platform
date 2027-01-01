@@ -1,0 +1,387 @@
+[
+  {
+    "name": "aes-128-ecb",
+    "algorithm": "aes",
+    "key": "62d15598138e8e582ca9ae511b9ebb31",
+    "expr": "crypto.aesEcb(m, bytes.fromHex(\"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f\"))",
+    "out": "a8d8c833bc6381590ee1a7138129354fc571a214675da24d678c55b7e1d47002"
+  },
+  {
+    "name": "aes-128-cbc",
+    "algorithm": "aes",
+    "key": "62d15598138e8e582ca9ae511b9ebb31",
+    "expr": "crypto.aesCbc(m, bytes.fromHex(\"abb99e45c8b9c7e1dd754ee25fbc1b29\"), bytes.fromHex(\"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f\"))",
+    "out": "61e9b68d4e7004b93634b8f673d258c4a2dd52330957795dde56364fcd724217a5296d4a882ee33c82d153fe5a0d3965"
+  },
+  {
+    "name": "aes-128-cmac-0",
+    "algorithm": "aes",
+    "key": "62d15598138e8e582ca9ae511b9ebb31",
+    "expr": "crypto.aesCmac(m, bytes.fromHex(\"\"))",
+    "out": "531cfbbfcdee985e7ec5b613fac79062"
+  },
+  {
+    "name": "aes-128-cmac-1",
+    "algorithm": "aes",
+    "key": "62d15598138e8e582ca9ae511b9ebb31",
+    "expr": "crypto.aesCmac(m, bytes.fromHex(\"00\"))",
+    "out": "a0a76827f7edba04540bd7d090402da1"
+  },
+  {
+    "name": "aes-128-cmac-15",
+    "algorithm": "aes",
+    "key": "62d15598138e8e582ca9ae511b9ebb31",
+    "expr": "crypto.aesCmac(m, bytes.fromHex(\"000102030405060708090a0b0c0d0e\"))",
+    "out": "c1a27e8c375acf59b34f7f44e8b3895f"
+  },
+  {
+    "name": "aes-128-cmac-16",
+    "algorithm": "aes",
+    "key": "62d15598138e8e582ca9ae511b9ebb31",
+    "expr": "crypto.aesCmac(m, bytes.fromHex(\"000102030405060708090a0b0c0d0e0f\"))",
+    "out": "08938c211d38ee92edb62e34df41fea5"
+  },
+  {
+    "name": "aes-128-cmac-17",
+    "algorithm": "aes",
+    "key": "62d15598138e8e582ca9ae511b9ebb31",
+    "expr": "crypto.aesCmac(m, bytes.fromHex(\"000102030405060708090a0b0c0d0e0f10\"))",
+    "out": "b6b7d11c3ed20a0703377e66ab91c818"
+  },
+  {
+    "name": "aes-128-cmac-32",
+    "algorithm": "aes",
+    "key": "62d15598138e8e582ca9ae511b9ebb31",
+    "expr": "crypto.aesCmac(m, bytes.fromHex(\"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f\"))",
+    "out": "2bffc2dfd2536afe7b8f9a678e901afe"
+  },
+  {
+    "name": "aes-128-cmac-40",
+    "algorithm": "aes",
+    "key": "62d15598138e8e582ca9ae511b9ebb31",
+    "expr": "crypto.aesCmac(m, bytes.fromHex(\"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324252627\"))",
+    "out": "ea1c0178ccd1b6db2b178a0945cb87d2"
+  },
+  {
+    "name": "aes-128-cmac-64",
+    "algorithm": "aes",
+    "key": "62d15598138e8e582ca9ae511b9ebb31",
+    "expr": "crypto.aesCmac(m, bytes.fromHex(\"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f\"))",
+    "out": "984da7ee8457214be8ffc873ca463bdc"
+  },
+  {
+    "name": "kdf-cmac-128-r8",
+    "algorithm": "aes",
+    "key": "62d15598138e8e582ca9ae511b9ebb31",
+    "expr": "crypto.kdfCounter(\"aes-cmac\", m, bytes.fromHex(\"6c62\"), bytes.fromHex(\"0102030405\"), 48, 8)",
+    "out": "103133f343b65b890b688c5ade2fcb5e4004b4a313c28005435472fc851116f743b41720d87cb9e03b92c7016432d332"
+  },
+  {
+    "name": "kdf-cmac-128-r16",
+    "algorithm": "aes",
+    "key": "62d15598138e8e582ca9ae511b9ebb31",
+    "expr": "crypto.kdfCounter(\"aes-cmac\", m, bytes.fromHex(\"6c62\"), bytes.fromHex(\"0102030405\"), 48, 16)",
+    "out": "2c96b317c91bf3ae47369bd88843863c71598ab0d6ec1be56c00537c120ad6fe6636ae91df4d3188b453771ccc962a9e"
+  },
+  {
+    "name": "kdf-cmac-128-r32",
+    "algorithm": "aes",
+    "key": "62d15598138e8e582ca9ae511b9ebb31",
+    "expr": "crypto.kdfCounter(\"aes-cmac\", m, bytes.fromHex(\"6c62\"), bytes.fromHex(\"0102030405\"), 48, 32)",
+    "out": "08e113fa628caf5786d76f91e499dd706655625e0bd837d613bcc04c3182cd00468546a98b7ec08145c00000a73f17d7"
+  },
+  {
+    "name": "aes-192-ecb",
+    "algorithm": "aes",
+    "key": "557860e333b62b6bc8bc890bf72c83682a368a6b71a4e980",
+    "expr": "crypto.aesEcb(m, bytes.fromHex(\"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f\"))",
+    "out": "1cbe0eebb15d76b562a5e239483cb77b5de1391b6d8dbd556f2577435fb104c9"
+  },
+  {
+    "name": "aes-192-cbc",
+    "algorithm": "aes",
+    "key": "557860e333b62b6bc8bc890bf72c83682a368a6b71a4e980",
+    "expr": "crypto.aesCbc(m, bytes.fromHex(\"abb99e45c8b9c7e1dd754ee25fbc1b29\"), bytes.fromHex(\"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f\"))",
+    "out": "69f6b2f68f613ed06098a5459f96ba67fd9781ebc2673c3d211f213200b74b3e767739ccdcff7c4aa7810f7dffc5945b"
+  },
+  {
+    "name": "aes-192-cmac-0",
+    "algorithm": "aes",
+    "key": "557860e333b62b6bc8bc890bf72c83682a368a6b71a4e980",
+    "expr": "crypto.aesCmac(m, bytes.fromHex(\"\"))",
+    "out": "7e3b7fc4e209371f02203ad93d187d4f"
+  },
+  {
+    "name": "aes-192-cmac-1",
+    "algorithm": "aes",
+    "key": "557860e333b62b6bc8bc890bf72c83682a368a6b71a4e980",
+    "expr": "crypto.aesCmac(m, bytes.fromHex(\"00\"))",
+    "out": "d841277447bcd1b2b294a5943354947f"
+  },
+  {
+    "name": "aes-192-cmac-15",
+    "algorithm": "aes",
+    "key": "557860e333b62b6bc8bc890bf72c83682a368a6b71a4e980",
+    "expr": "crypto.aesCmac(m, bytes.fromHex(\"000102030405060708090a0b0c0d0e\"))",
+    "out": "0e6a731f101d2108ead1307969bb6fde"
+  },
+  {
+    "name": "aes-192-cmac-16",
+    "algorithm": "aes",
+    "key": "557860e333b62b6bc8bc890bf72c83682a368a6b71a4e980",
+    "expr": "crypto.aesCmac(m, bytes.fromHex(\"000102030405060708090a0b0c0d0e0f\"))",
+    "out": "b0de0ebe60c1812a2d05048041c3e6cd"
+  },
+  {
+    "name": "aes-192-cmac-17",
+    "algorithm": "aes",
+    "key": "557860e333b62b6bc8bc890bf72c83682a368a6b71a4e980",
+    "expr": "crypto.aesCmac(m, bytes.fromHex(\"000102030405060708090a0b0c0d0e0f10\"))",
+    "out": "72b4da66f939f6f1fc846bf638b0b148"
+  },
+  {
+    "name": "aes-192-cmac-32",
+    "algorithm": "aes",
+    "key": "557860e333b62b6bc8bc890bf72c83682a368a6b71a4e980",
+    "expr": "crypto.aesCmac(m, bytes.fromHex(\"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f\"))",
+    "out": "8c390f453f887721a2173e757eee2491"
+  },
+  {
+    "name": "aes-192-cmac-40",
+    "algorithm": "aes",
+    "key": "557860e333b62b6bc8bc890bf72c83682a368a6b71a4e980",
+    "expr": "crypto.aesCmac(m, bytes.fromHex(\"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324252627\"))",
+    "out": "fc84e8e9732ceccd1813b8566b4fdab2"
+  },
+  {
+    "name": "aes-192-cmac-64",
+    "algorithm": "aes",
+    "key": "557860e333b62b6bc8bc890bf72c83682a368a6b71a4e980",
+    "expr": "crypto.aesCmac(m, bytes.fromHex(\"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f\"))",
+    "out": "27fbb54cf215d3f6aa5e2f7fd0560cdc"
+  },
+  {
+    "name": "kdf-cmac-192-r8",
+    "algorithm": "aes",
+    "key": "557860e333b62b6bc8bc890bf72c83682a368a6b71a4e980",
+    "expr": "crypto.kdfCounter(\"aes-cmac\", m, bytes.fromHex(\"6c62\"), bytes.fromHex(\"0102030405\"), 48, 8)",
+    "out": "2494145a914601e25b665155a25943df1c6de24b543c941658b164bbc8be3ff8b215c4133f629a1053aeb18c9c98bc7c"
+  },
+  {
+    "name": "kdf-cmac-192-r16",
+    "algorithm": "aes",
+    "key": "557860e333b62b6bc8bc890bf72c83682a368a6b71a4e980",
+    "expr": "crypto.kdfCounter(\"aes-cmac\", m, bytes.fromHex(\"6c62\"), bytes.fromHex(\"0102030405\"), 48, 16)",
+    "out": "85ba709ab9c3dca074cd71c11fa3bda2aba802af1d7348f8352912829ff8c273510a3561bf276a7937db4257d33a2746"
+  },
+  {
+    "name": "kdf-cmac-192-r32",
+    "algorithm": "aes",
+    "key": "557860e333b62b6bc8bc890bf72c83682a368a6b71a4e980",
+    "expr": "crypto.kdfCounter(\"aes-cmac\", m, bytes.fromHex(\"6c62\"), bytes.fromHex(\"0102030405\"), 48, 32)",
+    "out": "725df209a2a6bddc6dcfe4862293588e6fef51fcfd141e6e1703692cdab495df157ed8426ff7a520aa141d23adc2d019"
+  },
+  {
+    "name": "aes-256-ecb",
+    "algorithm": "aes",
+    "key": "c9c03e2c469ba4c89be1d6733d2831025aba3d8edb2aa0083da553e68f2d55de",
+    "expr": "crypto.aesEcb(m, bytes.fromHex(\"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f\"))",
+    "out": "b4631fc92f03997a38cf7ecd06c4a091798f0f406df9fa612d7208ea500be8ac"
+  },
+  {
+    "name": "aes-256-cbc",
+    "algorithm": "aes",
+    "key": "c9c03e2c469ba4c89be1d6733d2831025aba3d8edb2aa0083da553e68f2d55de",
+    "expr": "crypto.aesCbc(m, bytes.fromHex(\"abb99e45c8b9c7e1dd754ee25fbc1b29\"), bytes.fromHex(\"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f\"))",
+    "out": "81cf981d081885dad9fa54ff90bdca5a0208d484ea82d2a8edbc0e43a7dcffb8f75db1a5ff955b1ae0ac32422aa89b3e"
+  },
+  {
+    "name": "aes-256-cmac-0",
+    "algorithm": "aes",
+    "key": "c9c03e2c469ba4c89be1d6733d2831025aba3d8edb2aa0083da553e68f2d55de",
+    "expr": "crypto.aesCmac(m, bytes.fromHex(\"\"))",
+    "out": "389bc00d8e049a892c3415beb2a21368"
+  },
+  {
+    "name": "aes-256-cmac-1",
+    "algorithm": "aes",
+    "key": "c9c03e2c469ba4c89be1d6733d2831025aba3d8edb2aa0083da553e68f2d55de",
+    "expr": "crypto.aesCmac(m, bytes.fromHex(\"00\"))",
+    "out": "1d2c3adeab523433073c357357dc0803"
+  },
+  {
+    "name": "aes-256-cmac-15",
+    "algorithm": "aes",
+    "key": "c9c03e2c469ba4c89be1d6733d2831025aba3d8edb2aa0083da553e68f2d55de",
+    "expr": "crypto.aesCmac(m, bytes.fromHex(\"000102030405060708090a0b0c0d0e\"))",
+    "out": "01536b47bed014b623abd6a61e50a6ce"
+  },
+  {
+    "name": "aes-256-cmac-16",
+    "algorithm": "aes",
+    "key": "c9c03e2c469ba4c89be1d6733d2831025aba3d8edb2aa0083da553e68f2d55de",
+    "expr": "crypto.aesCmac(m, bytes.fromHex(\"000102030405060708090a0b0c0d0e0f\"))",
+    "out": "f684e703ef5c64e42b48bb5b8b4f4ec8"
+  },
+  {
+    "name": "aes-256-cmac-17",
+    "algorithm": "aes",
+    "key": "c9c03e2c469ba4c89be1d6733d2831025aba3d8edb2aa0083da553e68f2d55de",
+    "expr": "crypto.aesCmac(m, bytes.fromHex(\"000102030405060708090a0b0c0d0e0f10\"))",
+    "out": "59f7e3188f5f3df9d83aed7eced42f3f"
+  },
+  {
+    "name": "aes-256-cmac-32",
+    "algorithm": "aes",
+    "key": "c9c03e2c469ba4c89be1d6733d2831025aba3d8edb2aa0083da553e68f2d55de",
+    "expr": "crypto.aesCmac(m, bytes.fromHex(\"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f\"))",
+    "out": "1c92900464a2c50c4bb87a15abaa96fe"
+  },
+  {
+    "name": "aes-256-cmac-40",
+    "algorithm": "aes",
+    "key": "c9c03e2c469ba4c89be1d6733d2831025aba3d8edb2aa0083da553e68f2d55de",
+    "expr": "crypto.aesCmac(m, bytes.fromHex(\"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324252627\"))",
+    "out": "27b5fdfffb83bcd9afa2ebf066f44241"
+  },
+  {
+    "name": "aes-256-cmac-64",
+    "algorithm": "aes",
+    "key": "c9c03e2c469ba4c89be1d6733d2831025aba3d8edb2aa0083da553e68f2d55de",
+    "expr": "crypto.aesCmac(m, bytes.fromHex(\"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f\"))",
+    "out": "7efd91a5779964979823e8e324d962c4"
+  },
+  {
+    "name": "kdf-cmac-256-r8",
+    "algorithm": "aes",
+    "key": "c9c03e2c469ba4c89be1d6733d2831025aba3d8edb2aa0083da553e68f2d55de",
+    "expr": "crypto.kdfCounter(\"aes-cmac\", m, bytes.fromHex(\"6c62\"), bytes.fromHex(\"0102030405\"), 48, 8)",
+    "out": "92573f36226b3d1e5d6aa63337a9e711e630e351436bf25dd96f6d0ad063dd9f7bc8900c8ea38d48fd3473a4add2e8d6"
+  },
+  {
+    "name": "kdf-cmac-256-r16",
+    "algorithm": "aes",
+    "key": "c9c03e2c469ba4c89be1d6733d2831025aba3d8edb2aa0083da553e68f2d55de",
+    "expr": "crypto.kdfCounter(\"aes-cmac\", m, bytes.fromHex(\"6c62\"), bytes.fromHex(\"0102030405\"), 48, 16)",
+    "out": "995237a48b4a449b27af843d55f3157ad31a46d640b8183805790400461c1b20e487f11b92822a5da1f40e6dbaf09c23"
+  },
+  {
+    "name": "kdf-cmac-256-r32",
+    "algorithm": "aes",
+    "key": "c9c03e2c469ba4c89be1d6733d2831025aba3d8edb2aa0083da553e68f2d55de",
+    "expr": "crypto.kdfCounter(\"aes-cmac\", m, bytes.fromHex(\"6c62\"), bytes.fromHex(\"0102030405\"), 48, 32)",
+    "out": "dd9387ef3125551275589f2473c15e73b1402caffe3baf4fdd4f7b2088996604cdef1f113a9d06d0dad18c55571e804c"
+  },
+  {
+    "name": "3des-16-ecb",
+    "algorithm": "des",
+    "key": "a760f3a58f584639959845da0d63ac8e",
+    "expr": "crypto.des3Ecb(m, bytes.fromHex(\"000102030405060708090a0b0c0d0e0f1011121314151617\"))",
+    "out": "a30cf835628813ea77d8cc884e4d761173558000ebfa7a57"
+  },
+  {
+    "name": "3des-16-cbc",
+    "algorithm": "des",
+    "key": "a760f3a58f584639959845da0d63ac8e",
+    "expr": "crypto.des3Cbc(m, bytes.fromHex(\"abb99e45c8b9c7e1\"), bytes.fromHex(\"000102030405060708090a0b0c0d0e0f1011121314151617\"))",
+    "out": "56696215ff7ef3bc3cf66e6622eb5a04471c5d27d6392565"
+  },
+  {
+    "name": "3des-24-ecb",
+    "algorithm": "des",
+    "key": "6ff3632e5968a9be81109c8707523e1d31bf158167a8ea24",
+    "expr": "crypto.des3Ecb(m, bytes.fromHex(\"000102030405060708090a0b0c0d0e0f1011121314151617\"))",
+    "out": "8ad4e075279457a6092c7da20158eabad61cdef97cb39488"
+  },
+  {
+    "name": "3des-24-cbc",
+    "algorithm": "des",
+    "key": "6ff3632e5968a9be81109c8707523e1d31bf158167a8ea24",
+    "expr": "crypto.des3Cbc(m, bytes.fromHex(\"abb99e45c8b9c7e1\"), bytes.fromHex(\"000102030405060708090a0b0c0d0e0f1011121314151617\"))",
+    "out": "0fce5dfa72a9c8f1150d7be0907bb1351119236d67f37a81"
+  },
+  {
+    "name": "hmac-sha256",
+    "algorithm": "hmac",
+    "key": "c44b3c92dcda4545d8dcdb02400ba6e87f5e7b3dfe4de93078fd43dd5128e16a1125c75660ce61e4c91d7dd2dff53a76",
+    "expr": "crypto.hmac(\"sha256\", m, bytes.fromHex(\"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f\"))",
+    "out": "0c3228e7a9d55b9835abf1244a02025cd668b8e0fba5bc036669578834faa5e3"
+  },
+  {
+    "name": "kdf-hmac-sha256",
+    "algorithm": "hmac",
+    "key": "c44b3c92dcda4545d8dcdb02400ba6e87f5e7b3dfe4de93078fd43dd5128e16a1125c75660ce61e4c91d7dd2dff53a76",
+    "expr": "crypto.kdfCounter(\"hmac-sha256\", m, bytes.fromHex(\"6c62\"), bytes.fromHex(\"0a0b\"), 64)",
+    "out": "17b2407dff28567c6a93462c557f79777906a64658b89e10d3e25b8db8013503691f1aa70b32f139f3c1525baba2487a9e7f8478ecd9ee8a9f90f21fcb9974d5"
+  },
+  {
+    "name": "hkdf-sha256",
+    "algorithm": "hmac",
+    "key": "c44b3c92dcda4545d8dcdb02400ba6e87f5e7b3dfe4de93078fd43dd5128e16a1125c75660ce61e4c91d7dd2dff53a76",
+    "expr": "crypto.hkdf(\"sha256\", m, bytes.fromHex(\"5a5a\"), bytes.fromHex(\"0102\"), 64)",
+    "out": "e8ca251da9bfb51ca34a99c3572fc938b7ed70ce876433ee684acaf377a24897b8b3fed4df4d073d5cb0d5f5f6a39cef01a527a5ed9d3dcc885f66fce454846b"
+  },
+  {
+    "name": "hkdf-nosalt-sha256",
+    "algorithm": "hmac",
+    "key": "c44b3c92dcda4545d8dcdb02400ba6e87f5e7b3dfe4de93078fd43dd5128e16a1125c75660ce61e4c91d7dd2dff53a76",
+    "expr": "crypto.hkdf(\"sha256\", m, bytes.fromHex(\"\"), bytes.fromHex(\"\"), 42)",
+    "out": "c80b9a88b8914092a019ac9d8af2880fac470c1a54ba8e15acce1216e41bab6161bd47ad45df0a0f5a92"
+  },
+  {
+    "name": "hkdf-expand-sha256",
+    "algorithm": "hmac",
+    "key": "c44b3c92dcda4545d8dcdb02400ba6e87f5e7b3dfe4de93078fd43dd5128e16a1125c75660ce61e4c91d7dd2dff53a76",
+    "expr": "crypto.hkdfExpand(\"sha256\", m, bytes.fromHex(\"0102\"), 64)",
+    "out": "80cde43fbb1467e5a7e64e0d2dc47e2bc180a75f9c83ff7abb0825376cfdabd2e8db8e9c0e93730c25be1e9b7d701b9a80377c8ce2106b3a5e2d22d57c295ee6"
+  },
+  {
+    "name": "hash-of-handle-sha256",
+    "algorithm": "hmac",
+    "key": "c44b3c92dcda4545d8dcdb02400ba6e87f5e7b3dfe4de93078fd43dd5128e16a1125c75660ce61e4c91d7dd2dff53a76",
+    "expr": "crypto.hash(\"sha256\", crypto.hmac(\"sha256\", m, bytes.fromHex(\"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f\")))",
+    "out": "37c130f780e4b5d0c9642ee67277f298a200bf85c17d1ca404a58a6477ab942b"
+  },
+  {
+    "name": "hmac-sha384",
+    "algorithm": "hmac",
+    "key": "27df627c60f103ad607c8c5e4dcc1f8475c166ea23cb5fd503d7c7fd83750b17af5235cdbf086778b8fa391434143228",
+    "expr": "crypto.hmac(\"sha384\", m, bytes.fromHex(\"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f\"))",
+    "out": "5aeb735dec9054f450493c3862e7bff0e86244250527c2569c9d33c9bd55a26d1ff11405c50154f2538fb6ae09fe5998"
+  },
+  {
+    "name": "kdf-hmac-sha384",
+    "algorithm": "hmac",
+    "key": "27df627c60f103ad607c8c5e4dcc1f8475c166ea23cb5fd503d7c7fd83750b17af5235cdbf086778b8fa391434143228",
+    "expr": "crypto.kdfCounter(\"hmac-sha384\", m, bytes.fromHex(\"6c62\"), bytes.fromHex(\"0a0b\"), 64)",
+    "out": "2dcdb4ef9dac8d7e4fa938eb7a6db508592c18b06a7b5010809cd66c3b4ab43155a154c971ae31a98534752acbf18ce56d861d83619864b438cd9ecf35760be8"
+  },
+  {
+    "name": "hkdf-sha384",
+    "algorithm": "hmac",
+    "key": "27df627c60f103ad607c8c5e4dcc1f8475c166ea23cb5fd503d7c7fd83750b17af5235cdbf086778b8fa391434143228",
+    "expr": "crypto.hkdf(\"sha384\", m, bytes.fromHex(\"5a5a\"), bytes.fromHex(\"0102\"), 64)",
+    "out": "75a6d99b35c8ded2742f9731dc969e893b71ddb80f5e36649268da130aab1bf035d8dee29acc2de3985648228ce6d507079aecf95657f73c984c9161bab92188"
+  },
+  {
+    "name": "hkdf-nosalt-sha384",
+    "algorithm": "hmac",
+    "key": "27df627c60f103ad607c8c5e4dcc1f8475c166ea23cb5fd503d7c7fd83750b17af5235cdbf086778b8fa391434143228",
+    "expr": "crypto.hkdf(\"sha384\", m, bytes.fromHex(\"\"), bytes.fromHex(\"\"), 42)",
+    "out": "78f67a3673f73e597f65ef1d1b287333711b6e1a83cf82fc0a5722c34fd208bcc2e4aa6e2969cc2a6c2d"
+  },
+  {
+    "name": "hkdf-expand-sha384",
+    "algorithm": "hmac",
+    "key": "27df627c60f103ad607c8c5e4dcc1f8475c166ea23cb5fd503d7c7fd83750b17af5235cdbf086778b8fa391434143228",
+    "expr": "crypto.hkdfExpand(\"sha384\", m, bytes.fromHex(\"0102\"), 64)",
+    "out": "ba86a6cfeef8307112ef78a7c476d1b63791c0fd3dda73bd2fa7e107439de1d1c0d0d0ced02b8f6eb173478308b0a3d88c6aef600cf1394e784765e2f399b817"
+  },
+  {
+    "name": "hash-of-handle-sha384",
+    "algorithm": "hmac",
+    "key": "27df627c60f103ad607c8c5e4dcc1f8475c166ea23cb5fd503d7c7fd83750b17af5235cdbf086778b8fa391434143228",
+    "expr": "crypto.hash(\"sha384\", crypto.hmac(\"sha384\", m, bytes.fromHex(\"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f\")))",
+    "out": "332df84428dcacf6e321bb3a59753ffc7ed594d6a297346c4145cf1b29759af95a4bcd266d514130a140e7cc5cc0e6d1"
+  }
+]

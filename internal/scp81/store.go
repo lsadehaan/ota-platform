@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -51,10 +52,11 @@ type CardConfig struct {
 	OpaqueIdentity []byte
 	KVN            byte
 	PSKKID         byte
-	// PSKSource is stored (card_keys) or derived (PSKDeriver/PSKMasterKeyRef).
-	PSKSource       string
-	PSKDeriver      string
-	PSKMasterKeyRef string
+	// PSKSource is stored (card_keys) or derived: by method PSKMethod, from one
+	// of PSKMasterKeys.
+	PSKSource     string
+	PSKMethod     string
+	PSKMasterKeys []string
 	// Endpoint for triggers: the card's own, else its group's (Source says
 	// which), else the deployment default.
 	Endpoint Endpoint
@@ -85,8 +87,8 @@ type cardRow struct {
 	ConnectPort    *int
 	HTTPHost       *string `gorm:"column:http_host"`
 	PSKSource      string  `gorm:"column:psk_source"`
-	PSKDeriver     *string `gorm:"column:psk_deriver"`
-	PSKMasterKey   *string `gorm:"column:psk_master_key_ref"`
+	PSKMethod      *string `gorm:"column:psk_method"`
+	PSKMasterKeys  *string `gorm:"column:psk_master_keys"`
 	GroupIP        *string
 	GroupPort      *int
 	GroupHost      *string
@@ -98,7 +100,8 @@ func (s *Store) CardConfig(ctx context.Context, cardID string) (*CardConfig, err
 	res := s.db.WithContext(ctx).Raw(`
 		SELECT c.card_id::text AS card_id, c.sd_aid, c.eid, c.identity_format, c.opaque_identity, c.kvn, c.psk_kid,
 		       host(c.connect_ip) AS connect_ip, c.connect_port, c.http_host,
-		       c.psk_source, c.psk_deriver, c.psk_master_key_ref,
+		       c.psk_source, (SELECT d.name FROM derivation_methods d WHERE d.id = c.psk_method_id) AS psk_method,
+		       array_to_string(c.psk_master_keys, ',') AS psk_master_keys,
 		       host(g.connect_ip) AS group_ip, g.connect_port AS group_port, g.http_host AS group_host
 		FROM scp81_cards c
 		LEFT JOIN LATERAL (
@@ -115,11 +118,11 @@ func (s *Store) CardConfig(ctx context.Context, cardID string) (*CardConfig, err
 	}
 	c := &CardConfig{CardID: r.CardID, SDAID: r.SDAID, IdentityFormat: r.IdentityFormat, OpaqueIdentity: r.OpaqueIdentity,
 		KVN: byte(r.KVN), PSKKID: byte(r.PSKKID), PSKSource: r.PSKSource}
-	if r.PSKDeriver != nil {
-		c.PSKDeriver = *r.PSKDeriver
+	if r.PSKMethod != nil {
+		c.PSKMethod = *r.PSKMethod
 	}
-	if r.PSKMasterKey != nil {
-		c.PSKMasterKeyRef = *r.PSKMasterKey
+	if r.PSKMasterKeys != nil {
+		c.PSKMasterKeys = strings.Split(*r.PSKMasterKeys, ",")
 	}
 	if r.EID != nil {
 		c.EID = *r.EID
@@ -160,11 +163,12 @@ type CardSettings struct {
 	ConnectIP      netip.Addr
 	ConnectPort    uint16
 	HTTPHost       string
-	// PSKSource "stored" (default) or "derived"; a derived PSK names the
-	// registered deriver and the master key reference it is given.
-	PSKSource       string
-	PSKDeriver      string
-	PSKMasterKeyRef string
+	// PSKSource "stored" (default) or "derived"; a derived PSK names its
+	// method and the labels of the master keys the card may use. The label in
+	// the card's identity can select one of these, no other.
+	PSKSource     string
+	PSKMethod     string
+	PSKMasterKeys []string
 }
 
 // PutCardSettings creates or replaces a card's settings and rebuilds its
@@ -187,14 +191,15 @@ func (s *Store) PutCardSettings(ctx context.Context, cardID string, in CardSetti
 		if src == "" {
 			src = keystore.PSKStored
 		}
-		var deriver, mkRef any
+		var method, masterKeys any
 		switch src {
 		case keystore.PSKStored:
 		case keystore.PSKDerived:
-			if in.PSKDeriver == "" || in.PSKMasterKeyRef == "" {
-				return fmt.Errorf("scp81: a derived PSK needs a deriver and a master key reference")
+			id, err := derivedSettings(tx, &in)
+			if err != nil {
+				return err
 			}
-			deriver, mkRef = in.PSKDeriver, in.PSKMasterKeyRef
+			method, masterKeys = id, "{"+strings.Join(in.PSKMasterKeys, ",")+"}" // a label needs no quoting
 		default:
 			return fmt.Errorf("scp81: psk_source must be stored or derived")
 		}
@@ -218,19 +223,57 @@ func (s *Store) PutCardSettings(ctx context.Context, cardID string, in CardSetti
 		}
 		if err := tx.Exec(`
 			INSERT INTO scp81_cards (card_id, sd_aid, eid, identity_format, opaque_identity, kvn, psk_kid, connect_ip, connect_port, http_host,
-				psk_source, psk_deriver, psk_master_key_ref, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, now())
+				psk_source, psk_method_id, psk_master_keys, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::text[], now())
 			ON CONFLICT (card_id) DO UPDATE SET sd_aid = EXCLUDED.sd_aid, eid = EXCLUDED.eid,
 				identity_format = EXCLUDED.identity_format, opaque_identity = EXCLUDED.opaque_identity,
 				kvn = EXCLUDED.kvn, psk_kid = EXCLUDED.psk_kid, connect_ip = EXCLUDED.connect_ip,
 				connect_port = EXCLUDED.connect_port, http_host = EXCLUDED.http_host, psk_source = EXCLUDED.psk_source,
-				psk_deriver = EXCLUDED.psk_deriver, psk_master_key_ref = EXCLUDED.psk_master_key_ref, updated_at = now()`,
+				psk_method_id = EXCLUDED.psk_method_id, psk_master_keys = EXCLUDED.psk_master_keys, updated_at = now()`,
 			cardID, in.SDAID, eid, in.IdentityFormat, nilIfEmpty(in.OpaqueIdentity), int(in.KVN), int(in.PSKKID), ip, port, host,
-			src, deriver, mkRef).Error; err != nil {
+			src, method, masterKeys).Error; err != nil {
 			return fmt.Errorf("scp81: save card settings: %w", err)
 		}
 		return rebuildIdentities(ctx, tx, cardID)
 	})
+}
+
+// derivedSettings checks the method and the master keys of a derived PSK and
+// returns the method's ID. The rows stay locked until the card is stored, so
+// neither can be deleted meanwhile.
+func derivedSettings(tx *gorm.DB, in *CardSettings) (string, error) {
+	if in.PSKMethod == "" || len(in.PSKMasterKeys) == 0 || len(in.PSKMasterKeys) > 8 {
+		return "", fmt.Errorf("scp81: a derived PSK needs a method and 1 to 8 master keys")
+	}
+	var m struct {
+		ID            string
+		ActiveVersion *int
+	}
+	res := tx.Raw(`SELECT id::text AS id, active_version FROM derivation_methods WHERE name = ? FOR KEY SHARE`, in.PSKMethod).Scan(&m)
+	if res.Error != nil {
+		return "", res.Error
+	}
+	if res.RowsAffected == 0 {
+		return "", fmt.Errorf("scp81: there is no derivation method %q", in.PSKMethod)
+	}
+	if m.ActiveVersion == nil {
+		return "", fmt.Errorf("scp81: derivation method %q has no active version", in.PSKMethod)
+	}
+	seen := map[string]bool{}
+	for _, l := range in.PSKMasterKeys {
+		if seen[l] {
+			return "", fmt.Errorf("scp81: master key %q is named twice", l)
+		}
+		seen[l] = true
+		var found []string
+		if err := tx.Raw(`SELECT label FROM master_keys WHERE label = ? FOR KEY SHARE`, l).Scan(&found).Error; err != nil {
+			return "", err
+		}
+		if len(found) == 0 {
+			return "", fmt.Errorf("scp81: there is no master key %q", l)
+		}
+	}
+	return m.ID, nil
 }
 
 func nilIfEmpty(b []byte) any {

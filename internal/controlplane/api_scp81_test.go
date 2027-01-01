@@ -10,6 +10,7 @@ import (
 	"go.uber.org/zap"
 
 	"ota-platform/internal/controlplane"
+	"ota-platform/internal/derive"
 	"ota-platform/internal/keystore"
 	"ota-platform/internal/pgstore"
 	"ota-platform/internal/scp81"
@@ -27,13 +28,15 @@ func newSCP81Env(t *testing.T) *env {
 	ks := keystore.NewStore(e.db, testWrapper(t), nil)
 	cfg := &scp81.Config{SocketDir: t.TempDir(), AdminPath: "/scp81/admin", BearerType: 3, BufferSize: 1400,
 		Endpoint: scp81.Endpoint{IP: netip.MustParseAddr("192.0.2.10"), Port: 8443, Host: "ras.lab"}}
-	m := scp81.NewManager(cfg, e.db, ks, keystore.NewSoftwarePSKStore(keystore.Config{}, ks, log), nil, log)
+	svc81 := derive.NewService(e.db, ks, nil, log)
+	m := scp81.NewManager(cfg, e.db, ks, keystore.NewSoftwarePSKStore(ks, svc81, log), nil, log)
 	svc := controlplane.NewCampaignService(e.db, noEngine{}, qs, hub, log)
 	api, err := controlplane.NewAPI(e.db, svc, qs, ks, pgstore.NewCardCounterReader(e.db, log), hub, log)
 	if err != nil {
 		t.Fatal(err)
 	}
 	api.SetSCP81(m)
+	api.SetDerivation(svc81)
 	e.svc, e.router = svc, api.SetupRouter()
 	return e
 }
@@ -54,9 +57,9 @@ func TestSCP81API(t *testing.T) {
 	if r := e.admin("PUT", "/api/v1/cards/"+id+"/scp81", bad); r.Status != http.StatusUnprocessableEntity || !strings.Contains(r.errText(), "DNS") {
 		t.Fatalf("hostname endpoint: %d %s", r.Status, r.Raw)
 	}
-	bad["psk_source"], bad["psk_deriver"], bad["psk_master_key_ref"], bad["connect_ip"] = "derived", "nope", "m1", ""
-	if r := e.admin("PUT", "/api/v1/cards/"+id+"/scp81", bad); r.Status != http.StatusUnprocessableEntity {
-		t.Fatalf("unknown deriver: %d", r.Status)
+	bad["psk_source"], bad["psk_method"], bad["psk_master_keys"], bad["connect_ip"] = "derived", "nope", []string{"m1"}, ""
+	if r := e.admin("PUT", "/api/v1/cards/"+id+"/scp81", bad); r.Status != http.StatusUnprocessableEntity || !strings.Contains(r.errText(), "no derivation method") {
+		t.Fatalf("unknown method: %d %s", r.Status, r.Raw)
 	}
 	ok := map[string]any{"sd_aid": "a000000151000000", "identity_format": "opaque", "opaque_identity": ident, "kvn": 64}
 	v := e.must(200, "PUT", "/api/v1/cards/"+id+"/scp81", ok).data()

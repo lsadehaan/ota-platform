@@ -1,0 +1,72 @@
+[
+  {
+    "name": "AES-128, 20 digits",
+    "identity": "800a544553542d4145532d31810a89999012345678901234",
+    "iccid": "89999012345678901234",
+    "kvn": 64,
+    "kid": 1,
+    "keys": {
+      "TEST-AES-1": {
+        "algorithm": "aes",
+        "value": "b76a790c3bcaa073866dff21999d5c6b"
+      }
+    },
+    "psk": "a7c2c6230fb2a09bcd87f4c25952a665"
+  },
+  {
+    "name": "AES-256, another card and key set",
+    "identity": "800a544553542d4145532d32810a89999098765432109876",
+    "iccid": "89999098765432109876",
+    "kvn": 65,
+    "kid": 3,
+    "keys": {
+      "TEST-AES-2": {
+        "algorithm": "aes",
+        "value": "3b8755e9ecb5d74e9480fccacc0a9e1ee11c4b97160e4ce062728efc3fa407e1"
+      }
+    },
+    "psk": "c3a44303226d7caa10f4a7889ee010dc"
+  },
+  {
+    "name": "19 digits with a filler",
+    "identity": "800a544553542d4145532d31810a8999901234567890123f",
+    "iccid": "8999901234567890123F",
+    "kvn": 64,
+    "kid": 1,
+    "keys": {
+      "TEST-AES-1": {
+        "algorithm": "aes",
+        "value": "b76a790c3bcaa073866dff21999d5c6b"
+      }
+    },
+    "psk": "55b12bb6af090246ec29b387e096b8fc"
+  },
+  {
+    "name": "identity of another card",
+    "identity": "800a544553542d4145532d31810a89999012345678901234",
+    "iccid": "89999000000000000000",
+    "kvn": 64,
+    "kid": 1,
+    "keys": {
+      "TEST-AES-1": {
+        "algorithm": "aes",
+        "value": "b76a790c3bcaa073866dff21999d5c6b"
+      }
+    },
+    "error": "not the card's ICCID"
+  },
+  {
+    "name": "truncated identity",
+    "identity": "800a544553542d4145532d31810a899990123456789012",
+    "iccid": "89999012345678901234",
+    "kvn": 64,
+    "kid": 1,
+    "keys": {
+      "TEST-AES-1": {
+        "algorithm": "aes",
+        "value": "b76a790c3bcaa073866dff21999d5c6b"
+      }
+    },
+    "error": "TLV"
+  }
+]

@@ -1,0 +1,44 @@
+[
+  {
+    "name": "two keys",
+    "identity": "544553542d4445532d322f303031303130303030303030303031",
+    "imsi": "001010000000001",
+    "kvn": 64,
+    "kid": 1,
+    "keys": {
+      "TEST-DES-2": {
+        "algorithm": "des",
+        "value": "35bcddc6007a5cd0fc5690136bef20c3"
+      }
+    },
+    "psk": "4eafd2db44d20ccefbc1327864d6b74e"
+  },
+  {
+    "name": "three keys",
+    "identity": "544553542d4445532d332f393939393930313233343536373839",
+    "imsi": "999990123456789",
+    "kvn": 64,
+    "kid": 1,
+    "keys": {
+      "TEST-DES-3": {
+        "algorithm": "des",
+        "value": "282a796f802d743016b3b0e00d0490474a6439758a3feab8"
+      }
+    },
+    "psk": "1e171313082c3673c7697e41ffd5bb8c"
+  },
+  {
+    "name": "no label",
+    "identity": "303031303130303030303030303031",
+    "imsi": "001010000000001",
+    "kvn": 64,
+    "kid": 1,
+    "keys": {
+      "TEST-DES-2": {
+        "algorithm": "des",
+        "value": "35bcddc6007a5cd0fc5690136bef20c3"
+      }
+    },
+    "error": "not <label>/<IMSI>"
+  }
+]

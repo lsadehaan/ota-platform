@@ -107,7 +107,7 @@ export function CardSCP81({ id }: { id: string }) {
                 ),
               ],
               ["Key set", `KVN ${s.kvn}, PSK key ${s.psk_kid}`],
-              ["PSK", s.psk_source === "derived" ? `derived (${s.psk_deriver}, ${s.psk_master_key_ref})` : "stored"],
+              ["PSK", s.psk_source === "derived" ? `derived (${s.psk_method}, master key ${s.psk_master_keys?.join(", ")})` : "stored"],
               [
                 "Connects to",
                 s.connect_ip ? `${s.connect_ip}:${s.connect_port}${s.http_host ? ` (Host ${s.http_host})` : ""} — from ${s.endpoint_source}` : "not set",

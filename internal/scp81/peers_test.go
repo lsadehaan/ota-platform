@@ -14,6 +14,7 @@ import (
 
 	"ota-platform/internal/cardgroup"
 	"ota-platform/internal/cluster"
+	"ota-platform/internal/derive"
 	"ota-platform/internal/keystore"
 	"ota-platform/pkg/expanded"
 	"ota-platform/pkg/scp81"
@@ -57,7 +58,7 @@ func newFront(t *testing.T) (owner, front *env) {
 	cfg := *owner.m.cfg
 	cfg.SocketDir = dir
 	ks := owner.m.store.keys
-	m := NewManager(&cfg, owner.db, ks, keystore.NewSoftwarePSKStore(keystore.Config{}, ks, zap.NewNop()), &recorder{}, testLogger(t))
+	m := NewManager(&cfg, owner.db, ks, keystore.NewSoftwarePSKStore(ks, derive.NewService(owner.db, ks, nil, zap.NewNop()), zap.NewNop()), &recorder{}, testLogger(t))
 	m.SetPeers(peers(uuid.New()))
 	serve(t, m, dir)
 	f := *owner

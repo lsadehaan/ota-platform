@@ -557,7 +557,7 @@ func (m *Manager) materialize(ctx context.Context, s *session, step *Step) ([]by
 	if cc.PSKSource == keystore.PSKDerived {
 		// The server would go on deriving the old PSK: rotating a derived
 		// PSK is a change of the derivation settings, not a PUT KEY.
-		return nil, fmt.Errorf("the card's PSK is derived (%s): PUT KEY of stored keys does not apply", cc.PSKDeriver)
+		return nil, fmt.Errorf("the card's PSK is derived (%s): PUT KEY of stored keys does not apply", cc.PSKMethod)
 	}
 	kvn := byte(step.RotateKVN)
 	keys, revision, err := m.store.PendingKeyset(ctx, s.p.cardID, kvn)

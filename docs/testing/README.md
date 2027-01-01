@@ -52,6 +52,16 @@ The output is deterministic. If Go and pySim disagree after a change, check
 the spec (TS 102 225, TS 31.115) before changing either side; the generator
 header lists the pySim gaps it works around.
 
+## Key derivation vectors
+
+`internal/derive/examples/*.json` and `internal/derive/testdata/primitives.json` are computed by Python `cryptography`, never
+by the Go code:
+
+    python3 tools/gen_derive_vectors.py
+
+The SCP81 tests also compute a derived PSK with the `openssl` command, and the interop job runs TLS 1.2 handshakes with a
+derived PSK through `scp81-tlsd`.
+
 ## Fuzzing
 
 Fuzz targets: `FuzzParseResponsePacket` (never panics; never reports a PoR
