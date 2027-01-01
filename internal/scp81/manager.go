@@ -60,7 +60,7 @@ type Manager struct {
 	called   map[string]calledCard // called from the line, a place is kept, by card ID
 	running  func(ctx context.Context, campaignID string) bool
 	waited   func(ctx context.Context, cardID string) *Waited
-	recalls  map[string]bool // being looked up (recall), false: the executor ended the wait
+	released released // the executor ended the wait, its new state may not be stored yet
 	enter    func(cardID string) (leave func(), ok bool)
 }
 
@@ -83,9 +83,9 @@ func NewManager(cfg *Config, db *gorm.DB, keys *keystore.Store, psk keystore.PSK
 	return &Manager{cfg: cfg, store: NewStore(db, keys), psk: psk, events: events, logger: logger,
 		waiting: newWaiting(), sessions: map[string]*session{}, ending: map[string]int{}, plans: map[string]*planEntry{},
 		admitted: map[string]struct{}{}, called: map[string]calledCard{},
-		running: func(context.Context, string) bool { return true },
-		waited:  func(context.Context, string) *Waited { return nil },
-		recalls: map[string]bool{}, enter: func(string) (func(), bool) { return func() {}, true }}
+		running:  func(context.Context, string) bool { return true },
+		waited:   func(context.Context, string) *Waited { return nil },
+		released: newReleased(), enter: func(string) (func(), bool) { return func() {}, true }}
 }
 
 // Store returns the manager's store (for the API).
@@ -226,6 +226,7 @@ func (m *Manager) PrepareTrigger(ctx context.Context, campaignID, cardID, msgID 
 	m.mu.Lock()
 	old := m.sessions[cardID]
 	delete(m.sessions, cardID)
+	m.released.drop(cardID)
 	m.waiting.add(&pending{campaignID: campaignID, cardID: cardID, msgID: msgID, attempt: attempt + 1, plan: plan, created: time.Now()})
 	m.mu.Unlock()
 	if old != nil {
@@ -238,9 +239,7 @@ func (m *Manager) PrepareTrigger(ctx context.Context, campaignID, cardID, msgID 
 // campaign or gets another trigger, so its pending or open session goes.
 func (m *Manager) Release(campaignID, cardID string) {
 	m.mu.Lock()
-	if m.recalls[cardID] {
-		m.recalls[cardID] = false
-	}
+	m.released.add(cardID)
 	if p := m.waiting.byCard[cardID]; p != nil && p.campaignID == campaignID {
 		m.waiting.drop(cardID)
 	}

@@ -121,7 +121,13 @@ func TestTriggerOfBefore(t *testing.T) {
 	if r := post(); r.status != 204 {
 		t.Fatalf("a trigger that was given up: %d", r.status)
 	}
-	asked, here = func() {}, false
+	asked = func() {}
+	e.m.released.age(time.Now().Add(time.Minute))
+	if r := post(); r.status != 204 {
+		t.Fatalf("a trigger that was given up before, and that is not stored yet: %d", r.status)
+	}
+	e.m.released.age(time.Now().Add(2 * time.Minute))
+	here = false
 	tk, _ := e.handshake(e.identity(0x40))
 	if r, err := e.connect(tk).post("/scp81/admin", nil, nil); err == nil {
 		t.Fatalf("another engine takes the card over: %d", r.status)
@@ -130,10 +136,14 @@ func TestTriggerOfBefore(t *testing.T) {
 	if r := post(); r.status != 200 {
 		t.Fatalf("a trigger of before: %d", r.status)
 	}
+	if len(e.m.waiting.times) != 0 {
+		t.Fatal("the age of a trigger of before counts as time to connect")
+	}
 	if ev := e.ev.wait(t, EventSessionStarted); ev.MsgID != msgID || ev.CampaignID != e.campID {
 		t.Fatalf("started %+v", ev)
 	}
 	e.m.Release(e.campID, e.cardID)
+	e.m.released.drop(e.cardID)
 	if r := post(); r.status != 204 { // the executor has not noted the end yet
 		t.Fatalf("a second session for the same trigger: %d", r.status)
 	}

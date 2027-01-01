@@ -143,6 +143,7 @@ func (m *Manager) ForgetCards(gone func(cardID string) bool) {
 	defer m.mu.Unlock()
 	m.line = slices.DeleteFunc(m.line, func(w waitingCard) bool { return gone(w.ev.CardID) })
 	maps.DeleteFunc(m.called, func(id string, _ calledCard) bool { return gone(id) })
+	m.released.forget(gone)
 	for id := range m.waiting.byCard {
 		if gone(id) {
 			m.waiting.drop(id)
@@ -177,6 +178,7 @@ func (m *Manager) callLine(ctx context.Context) {
 		m.dropStopped(ctx)
 		m.mu.Lock()
 		now := time.Now()
+		m.released.age(now)
 		n := 0
 		if len(m.line) > 0 {
 			n = min(len(m.line), max(0, m.free(now)))

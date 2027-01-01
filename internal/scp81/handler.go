@@ -343,20 +343,15 @@ func (m *Manager) begin(ctx context.Context, ci *ConnInfo, r *adminRequest) (*se
 	defer m.mu.Unlock()
 	p := m.waiting.byCard[card]
 	if p == nil {
-		// The executor can end the wait while the database is read.
-		m.recalls[card] = true
 		m.mu.Unlock()
 		found, err := m.recall(ctx, card)
 		m.mu.Lock()
-		still := m.recalls[card]
-		delete(m.recalls, card)
 		if err != nil {
 			return nil, err
 		}
-		if p = m.waiting.byCard[card]; p == nil && found != nil && still {
+		// The executor can have ended the wait meanwhile, or sent another trigger.
+		if p = m.waiting.byCard[card]; p == nil && !m.released.has(card) {
 			p = found
-			m.waiting.add(p)
-			m.waiting.age(time.Now(), m.cfg.AnswerTimeout)
 		}
 	}
 	if p == nil {

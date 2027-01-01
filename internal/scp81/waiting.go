@@ -3,6 +3,7 @@ package scp81
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"time"
 
@@ -70,10 +71,11 @@ func (w *waiting) drop(cardID string) {
 
 // connected ends the waiting of a card that connected.
 func (w *waiting) connected(p *pending, now time.Time) {
-	wasOverdue := p.stage == overdue
+	// The time says nothing when its phone was off, or may have been (recall).
+	counts := w.byCard[p.cardID] == p && p.stage != overdue
 	w.drop(p.cardID)
-	if wasOverdue {
-		return // that was the time its phone was off
+	if !counts {
+		return
 	}
 	if len(w.times) < connectSamples {
 		w.times = append(w.times, 0)
@@ -107,6 +109,40 @@ func (w *waiting) age(now time.Time, limit time.Duration) {
 		if w.queue[from] = q[i:]; i == len(q) {
 			w.queue[from] = nil
 		}
+	}
+}
+
+// released has the cards whose wait the executor ended in the last one to two
+// minutes: until it has stored that, recall finds the old trigger.
+type released struct {
+	now, before map[string]struct{}
+	turned      time.Time
+}
+
+func newReleased() released { return released{now: map[string]struct{}{}, turned: time.Now()} }
+
+func (r *released) add(cardID string) { r.now[cardID] = struct{}{} }
+
+func (r *released) has(cardID string) bool {
+	_, a := r.now[cardID]
+	_, b := r.before[cardID]
+	return a || b
+}
+
+func (r *released) drop(cardID string) {
+	delete(r.now, cardID)
+	delete(r.before, cardID)
+}
+
+func (r *released) forget(gone func(cardID string) bool) {
+	for _, m := range []map[string]struct{}{r.now, r.before} {
+		maps.DeleteFunc(m, func(id string, _ struct{}) bool { return gone(id) })
+	}
+}
+
+func (r *released) age(now time.Time) {
+	if now.Sub(r.turned) >= time.Minute {
+		r.before, r.now, r.turned = r.now, map[string]struct{}{}, now
 	}
 }
 
