@@ -40,7 +40,7 @@ def cgroup(a, metric, sel, t0, t1, rate):
     born = {(m["id"], t): b for m, v in ranges(a, f"container_start_time_seconds{sel}", t0, t1) for t, b in v.items()}
     best = {}
     for m, vals in ranges(a, q, t0, t1):
-        key = (m.get("instance"), m.get("name") or m["id"])
+        key = (m.get("instance"), m.get("name") or m["id"], m.get("cpu"))
         for t, v in vals.items():
             b = born.get((m["id"], t), 0)
             if b >= best.get((key, t), (-1, 0))[0]:
