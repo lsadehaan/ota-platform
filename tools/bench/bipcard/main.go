@@ -85,6 +85,10 @@ func (c *cards) trigger(imsi string, counter uint64, t *trigger) {
 		defer channel.(*sync.Mutex).Unlock()
 		time.Sleep(c.open)
 		c.mu.Lock()
+		if c.stats != run { // reset: this one belongs to an earlier campaign
+			c.mu.Unlock()
+			return
+		}
 		run.started++
 		run.running++
 		run.most = max(run.most, run.running)
