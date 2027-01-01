@@ -63,19 +63,49 @@ func TestPlaces(t *testing.T) {
 		t.Fatalf("called without a free place: %v", ev)
 	}
 
+	// One place is free: card3 is called and the place is kept for it.
+	called := func(n int) []pipeline.CardEvent {
+		t.Helper()
+		for range 100 {
+			if ev := published(); len(ev) >= n {
+				time.Sleep(2 * placeCheck)
+				break
+			}
+			time.Sleep(placeCheck)
+		}
+		ev := published()
+		if len(ev) != n || ev[n-1].CardID != fmt.Sprint("card", n+2) || !ev[n-1].Held {
+			t.Fatalf("called %+v, want %d cards in order", ev, n)
+		}
+		return ev
+	}
 	done[1]()
+	called(1)
+	if _, ok := m.Admit(act(6)); ok {
+		t.Fatal("card6 passed the line")
+	}
+	d, ok := m.Admit(act(3))
+	if !ok {
+		t.Fatal("the place was not kept for card3")
+	}
+	d()
+	called(2)
+	// card4 comes too late and another card took its place: it is the next.
+	m.mu.Lock()
+	m.called["card4"] = time.Now().Add(-placeKept)
+	m.pending["card2"] = &pending{}
+	m.mu.Unlock()
+	if _, ok := m.Admit(act(4)); ok {
+		t.Fatal("card4 got a place too many")
+	}
+	m.mu.Lock()
+	if len(m.line) != 3 || m.line[0].CardID != "card4" || m.inLine["camp"] != 3 {
+		t.Fatalf("line %+v", m.line)
+	}
+	m.cfg.MaxSessions = 10
+	m.mu.Unlock()
 	if err := m.WaitLine(ctx, "camp"); err != nil {
 		t.Fatal(err)
-	}
-	time.Sleep(2 * placeCheck)
-	ev := published()
-	if len(ev) != 3 {
-		t.Fatalf("%d cards called, want 3", len(ev))
-	}
-	for i, e := range ev {
-		if e.CardID != fmt.Sprint("card", i+3) || !e.Held {
-			t.Fatalf("call %d: %+v", i, e)
-		}
 	}
 }
 

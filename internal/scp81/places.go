@@ -2,6 +2,7 @@ package scp81
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"ota-platform/internal/pipeline"
@@ -16,17 +17,31 @@ import (
 // placeCheck is how often the line is looked at.
 const placeCheck = 50 * time.Millisecond
 
+// A place is kept this long for a card that was called from the line. Its event
+// takes that long only behind a low rate, or never comes (its campaign stopped).
+const (
+	placeKept   = 10 * time.Second
+	calledKnown = 10 * time.Minute // it goes to the front of the line if it comes too late
+)
+
 // Admit takes a place for the card of a card.activate event; done gives it
 // back unless PrepareTrigger used it. Without a free place the event waits
 // here and is published again, and ok is false.
 func (m *Manager) Admit(ev pipeline.CardEvent) (done func(), ok bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if !m.holds(ev.CardID) && m.used() >= m.cfg.MaxSessions {
+	_, called := m.called[ev.CardID]
+	delete(m.called, ev.CardID)
+	// Nobody passes those in the line.
+	if !m.holds(ev.CardID) && (m.used(time.Now()) >= m.cfg.MaxSessions || !called && len(m.line) > 0) {
 		// It is later than its slot in the campaign's rate by then: Held gets
 		// it a new one.
 		ev.Taken, ev.Held = nil, true
-		m.line = append(m.line, ev)
+		if called {
+			m.line = slices.Insert(m.line, 0, ev)
+		} else {
+			m.line = append(m.line, ev)
+		}
 		m.inLine[ev.CampaignID]++
 		return nil, false
 	}
@@ -43,7 +58,18 @@ func (m *Manager) holds(cardID string) bool {
 	return m.pending[cardID] != nil || m.sessions[cardID] != nil
 }
 
-func (m *Manager) used() int { return len(m.pending) + len(m.sessions) + len(m.admitted) }
+func (m *Manager) used(now time.Time) int {
+	n := len(m.pending) + len(m.sessions) + len(m.admitted)
+	for id, at := range m.called {
+		switch age := now.Sub(at); {
+		case age < placeKept:
+			n++
+		case age > calledKnown:
+			delete(m.called, id)
+		}
+	}
+	return n
+}
 
 // WaitLine blocks while cards of the campaign wait for a place (the planner).
 func (m *Manager) WaitLine(ctx context.Context, campaignID string) error {
@@ -76,8 +102,7 @@ func (m *Manager) KeepCampaigns(live map[string]bool, asOf time.Time) {
 }
 
 // callLine publishes as many waiting events as there are places, first come
-// first served, until ctx ends. An event whose campaign stopped meanwhile takes
-// no place, so the next round goes on with those behind it.
+// first served, until ctx ends, and keeps the places for them.
 func (m *Manager) callLine(ctx context.Context) {
 	t := time.NewTicker(placeCheck)
 	defer t.Stop()
@@ -88,12 +113,17 @@ func (m *Manager) callLine(ctx context.Context) {
 		case <-t.C:
 		}
 		m.mu.Lock()
-		n := min(len(m.line), max(0, m.cfg.MaxSessions-m.used()))
+		now := time.Now()
+		n := 0
+		if len(m.line) > 0 {
+			n = min(len(m.line), max(0, m.cfg.MaxSessions-m.used(now)))
+		}
 		called := m.line[:n:n]
 		if m.line = m.line[n:]; len(m.line) == 0 {
 			m.line = nil
 		}
 		for _, ev := range called {
+			m.called[ev.CardID] = now
 			if m.inLine[ev.CampaignID]--; m.inLine[ev.CampaignID] == 0 {
 				delete(m.inLine, ev.CampaignID)
 			}
