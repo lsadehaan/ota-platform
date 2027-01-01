@@ -60,7 +60,7 @@ func TestSession(t *testing.T) {
 	addr, in, out := server(t)
 	host, port, _ := net.SplitHostPort(addr)
 	var p int
-	fmt.Sscan(port, &p)
+	_, _ = fmt.Sscan(port, &p)
 	ip := net.ParseIP(host).To4()
 	conn := append([]byte{0x35, 1, 3, 0x39, 2, 0x05, 0x78, 0x3c, 3, 2, byte(p >> 8), byte(p), 0x3e, 5, 0x21}, ip...)
 	tlv := func(tag byte, v ...[]byte) []byte {
@@ -131,7 +131,7 @@ func TestSession(t *testing.T) {
 func TestWrongPSK(t *testing.T) {
 	addr, _, _ := server(t)
 	c := dial(t, addr)
-	defer c.Close()
+	defer func() { _ = c.Close() }()
 	if _, err := handshake(c, []byte("card-1"), make([]byte, 16)); err == nil {
 		t.Fatal("a wrong PSK was accepted")
 	}
