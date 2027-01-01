@@ -569,27 +569,14 @@ func listen(addr string) (net.Listener, error) {
 // worker, from first (nil: none) before ch. They stop when ctx ends; the event
 // in hand is finished with a context that is not cancelled.
 func startWorkerPool(ctx context.Context, wg *sync.WaitGroup, first *pipeline.EventQueue, ch <-chan pipeline.CardEvent, handle func(context.Context, *pipeline.CardEvent) error, n int, logger *zap.Logger) {
-	var next <-chan pipeline.CardEvent
-	if first != nil {
-		next = first.C()
-	}
 	for i := 0; i < n; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for {
-				var event pipeline.CardEvent
-				due := false
-				if first != nil && ctx.Err() == nil {
-					event, due = first.Due()
-				}
-				if !due {
-					select {
-					case event = <-next:
-					case event = <-ch:
-					case <-ctx.Done():
-						return
-					}
+				event, ok := first.Take(ctx, ch)
+				if !ok {
+					return
 				}
 				if err := handle(context.WithoutCancel(ctx), &event); err != nil {
 					logger.Warn("worker error",

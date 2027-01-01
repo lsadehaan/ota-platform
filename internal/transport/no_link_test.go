@@ -44,20 +44,21 @@ func TestCardsWaitForTheLink(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() { _ = gw.Close() }()
-			for _, ch := range []<-chan pipeline.CardEvent{bus.ActivateCh, bus.FollowUps.C(), bus.DLRCh} {
+			pool := func(first *pipeline.EventQueue, ch <-chan pipeline.CardEvent) {
 				for range 4 {
 					go func() {
 						for {
-							select {
-							case ev := <-ch:
-								_ = worker.HandleCardEvent(context.WithoutCancel(ctx), &ev)
-							case <-ctx.Done():
+							ev, ok := first.Take(ctx, ch)
+							if !ok {
 								return
 							}
+							_ = worker.HandleCardEvent(context.WithoutCancel(ctx), &ev)
 						}
 					}()
 				}
 			}
+			pool(bus.FollowUps, bus.ActivateCh)
+			pool(nil, bus.DLRCh)
 			for range 4 {
 				go func() {
 					for {

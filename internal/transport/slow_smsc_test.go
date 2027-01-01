@@ -65,15 +65,12 @@ func TestSlowSMSCDoesNotDeadlock(t *testing.T) {
 	defer func() { _ = gw.Close() }()
 
 	// The engine's worker pools, as cmd/ota-engine runs them.
-	pool := func(n int, first, ch <-chan pipeline.CardEvent) {
+	pool := func(n int, first *pipeline.EventQueue, ch <-chan pipeline.CardEvent) {
 		for range n {
 			go func() {
 				for {
-					var ev pipeline.CardEvent
-					select {
-					case ev = <-first:
-					case ev = <-ch:
-					case <-ctx.Done():
+					ev, ok := first.Take(ctx, ch)
+					if !ok {
 						return
 					}
 					_ = worker.HandleCardEvent(context.WithoutCancel(ctx), &ev)
@@ -81,7 +78,7 @@ func TestSlowSMSCDoesNotDeadlock(t *testing.T) {
 			}()
 		}
 	}
-	pool(4, bus.FollowUps.C(), bus.ActivateCh)
+	pool(4, bus.FollowUps, bus.ActivateCh)
 	pool(2, nil, bus.DLRCh)
 	go func() {
 		for {

@@ -53,7 +53,7 @@ The load is looked at again when an SMS had to wait for its turn. A campaign wit
 while a second's worth of its messages could not leave (`Throttle.Wait`). So after a hold that much goes faster than its
 rate, and with it the cards that were handed out before and are still being prepared, a few hundred at most.
 
-Cards that have begun go before new ones (`EventQueue.Due`). Otherwise the cards of a campaign without a rate would all begin
+Cards that have begun go before new ones (`EventQueue.Take`). Otherwise the cards of a campaign without a rate would all begin
 before the first ones end.
 
 An SMS that waited is not sent if its campaign was aborted, or if its card is with another engine that has given up on it.

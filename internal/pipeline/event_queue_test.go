@@ -8,13 +8,13 @@ import (
 
 func take(t *testing.T, q *EventQueue, within time.Duration) CardEvent {
 	t.Helper()
-	select {
-	case ev := <-q.C():
-		return ev
-	case <-time.After(within):
+	ctx, cancel := context.WithTimeout(context.Background(), within)
+	defer cancel()
+	ev, ok := q.Take(ctx, nil)
+	if !ok {
 		t.Fatal("no event delivered")
-		return CardEvent{}
 	}
+	return ev
 }
 
 // Events come out by due time, and in push order when due together; one due
@@ -36,10 +36,15 @@ func TestEventQueueOrder(t *testing.T) {
 			t.Fatalf("got %s, want %s", got, want)
 		}
 	}
-	select {
-	case ev := <-q.C():
+	soon, stop := context.WithTimeout(ctx, 50*time.Millisecond)
+	defer stop()
+	if ev, ok := q.Take(soon, nil); ok {
 		t.Fatalf("%s delivered before it was due", ev.EventID)
-	case <-time.After(50 * time.Millisecond):
+	}
+	ch := make(chan CardEvent, 1)
+	ch <- CardEvent{EventID: "new card"}
+	if ev, ok := q.Take(ctx, ch); !ok || ev.EventID != "new card" {
+		t.Fatalf("got %+v, want the new card while nothing is due", ev)
 	}
 	if got := take(t, q, time.Second).EventID; got != "later" {
 		t.Fatalf("got %s, want later", got)
