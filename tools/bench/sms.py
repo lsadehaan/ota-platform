@@ -118,12 +118,12 @@ def prepare_bip(a):
     print(f"{len(rows)} PSKs in {time.time() - t:.0f} s")
     t = time.time()
 
-    def put(x):
-        n, (card, _) = x
+    def put(row):
+        card, iccid = row
         call("PUT", f"{a.api}/api/v1/cards/{card}/scp81", {"sd_aid": SD_AID, "identity_format": "sgp02",
-                                                           "eid": f"8999901{n:025d}", "kvn": 64, "psk_kid": 1, "psk_source": "stored"})
+                                                           "eid": "8999901" + iccid.zfill(25), "kvn": 64, "psk_kid": 1, "psk_source": "stored"})
     with concurrent.futures.ThreadPoolExecutor(32) as ex:
-        list(ex.map(put, enumerate(rows)))
+        list(ex.map(put, rows))
     print(f"{len(rows)} settings in {time.time() - t:.0f} s")
 
 

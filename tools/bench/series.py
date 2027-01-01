@@ -14,6 +14,7 @@ import argparse
 import csv
 import glob
 import json
+import os
 import urllib.parse
 import urllib.request
 
@@ -123,6 +124,7 @@ def main():
             done = next((x for x in reversed(r["timeline"]) if x[0] <= t - t0), [0, 0, 0, 0, 0])
             series.append({"run": r["label"], "t_s": round(t - t0), "completed": done[1], "failed": done[2], "unknown": done[3], "in_progress": done[4],
                            **{col: round(vals[t], 3) for col, vals in sorted(cols.items()) if t in vals}})
+    os.makedirs(a.out, exist_ok=True)
     for name, rows in (("runs", runs), ("series", series)):
         head = list(dict.fromkeys(k for r in rows for k in r))
         with open(f"{a.out}/{name}.csv", "w", encoding="utf-8", newline="") as f:
