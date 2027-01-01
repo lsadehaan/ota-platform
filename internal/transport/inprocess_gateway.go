@@ -255,6 +255,8 @@ func (g *InProcessGateway) pass(ctx context.Context, msg *pipeline.SendSMSMessag
 			slow = true
 		} else if g.gate == nil || g.gate.Open() {
 			return nil
+		} else {
+			known = time.Time{} // it can take long until the gate opens
 		}
 	}
 }
