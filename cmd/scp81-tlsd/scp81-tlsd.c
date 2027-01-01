@@ -553,10 +553,10 @@ int main(int argc, char **argv)
 		fprintf(stderr, "scp81-tlsd: socket directory path too long\n");
 		return 2;
 	}
-	/* a connection has at most two descriptors: the card's socket, and the
-	 * key service or the admin server */
+	/* a connection has at most three descriptors: the card's socket, the
+	 * admin server, and the key service */
 	struct rlimit rl;
-	rlim_t need = 2 * (rlim_t)cfg.max_conns + 32;
+	rlim_t need = 3 * (rlim_t)cfg.max_conns + 32;
 	if (getrlimit(RLIMIT_NOFILE, &rl) < 0 || (rl.rlim_cur < need && (rl.rlim_cur = need, setrlimit(RLIMIT_NOFILE, &rl) < 0))) {
 		fprintf(stderr, "scp81-tlsd: %d connections need a limit of %llu open files: %s\n", cfg.max_conns,
 			(unsigned long long)need, strerror(errno));
