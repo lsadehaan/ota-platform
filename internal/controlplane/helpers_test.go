@@ -40,7 +40,7 @@ func truncateAll(t *testing.T, db *gorm.DB) {
 	err := db.Exec(`TRUNCATE profiles, applications, cards, card_counters, campaigns, campaign_commands,
 		campaign_targets, cap_files, scripts, card_groups, card_group_members,
 		card_states, message_events, api_keys, key_import_batches,
-		users, user_sessions CASCADE`).Error
+		users, user_sessions, derivation_methods, master_keys CASCADE`).Error
 	if err != nil {
 		t.Fatalf("truncate: %v", err)
 	}

@@ -602,7 +602,7 @@ export interface SCP81Status {
   connect_port?: number
   http_host?: string
   rfm_aid?: string
-  psk_derivers: string[]
+  psk_methods: string[]
 }
 
 export interface CardSCP81 {
@@ -613,8 +613,8 @@ export interface CardSCP81 {
   kvn: number
   psk_kid: number
   psk_source: "stored" | "derived"
-  psk_deriver?: string
-  psk_master_key_ref?: string
+  psk_method?: string
+  psk_master_keys?: string[]
   connect_ip: string | null
   connect_port: number | null
   http_host?: string

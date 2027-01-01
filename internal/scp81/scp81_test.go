@@ -4,9 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/hmac"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -27,6 +25,7 @@ import (
 	"gorm.io/gorm"
 
 	"ota-platform/internal/cluster"
+	"ota-platform/internal/derive"
 	"ota-platform/internal/keystore"
 	"ota-platform/internal/pipeline"
 	"ota-platform/internal/testdb"
@@ -85,7 +84,7 @@ func (r *recorder) wait(t *testing.T, typ string) pipeline.CardEvent {
 }
 
 type env struct {
-	t      *testing.T
+	t      testing.TB
 	db     *gorm.DB
 	m      *Manager
 	ev     *recorder
@@ -97,20 +96,20 @@ type env struct {
 
 var cardSeq int
 
-func newEnv(t *testing.T, plan *Plan) *env {
+func newEnv(t testing.TB, plan *Plan) *env {
 	t.Helper()
 	return newEnvEID(t, plan, fmt.Sprintf("8999901000000000000%013d", time.Now().UnixNano()%1e13))
 }
 
 // newEnvEID: a card with SGP.02 identity for eid, key set 40, a running
 // campaign with plan, and the manager serving its sockets.
-func newEnvEID(t *testing.T, plan *Plan, eid string) *env {
+func newEnvEID(t testing.TB, plan *Plan, eid string) *env {
 	t.Helper()
 	return newEnvPeers(t, plan, eid, nil)
 }
 
 // newEnvPeers is newEnvEID for an engine beside others.
-func newEnvPeers(t *testing.T, plan *Plan, eid string, peers func(cardID string) *cluster.Peers) *env {
+func newEnvPeers(t testing.TB, plan *Plan, eid string, peers func(cardID string) *cluster.Peers) *env {
 	t.Helper()
 	db := testdb.DB(t)
 	dir, err := os.MkdirTemp("", "scp81")
@@ -131,7 +130,7 @@ func newEnvPeers(t *testing.T, plan *Plan, eid string, peers func(cardID string)
 	cfg := &Config{SocketDir: dir, SidecarUID: -1, AdminPath: "/scp81/admin", BearerType: 3, BufferSize: 1400,
 		SessionTimeout: 30 * time.Second, ResumeWindow: time.Second, MaxSessions: 8, SendAgentID: true}
 	ks := keystore.NewStore(db, testWrapper(t), nil)
-	m := NewManager(cfg, db, ks, keystore.NewSoftwarePSKStore(keystore.Config{}, ks, zap.NewNop()), ev, testLogger(t))
+	m := NewManager(cfg, db, ks, keystore.NewSoftwarePSKStore(ks, derive.NewService(db, ks, nil, zap.NewNop()), zap.NewNop()), ev, testLogger(t))
 	st := m.Store()
 	ctx := context.Background()
 	must(t, st.PutCardSettings(ctx, cardID, CardSettings{SDAID: labISD, EID: eid, IdentityFormat: "sgp02", KVN: 0x40, PSKKID: 1}))
@@ -144,7 +143,7 @@ func newEnvPeers(t *testing.T, plan *Plan, eid string, peers func(cardID string)
 }
 
 // serve runs the manager until the test ends.
-func serve(t *testing.T, m *Manager, dir string) {
+func serve(t testing.TB, m *Manager, dir string) {
 	runCtx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { _ = m.Run(runCtx); close(done) }()
@@ -157,7 +156,7 @@ func serve(t *testing.T, m *Manager, dir string) {
 	}
 }
 
-func must(t *testing.T, err error) {
+func must(t testing.TB, err error) {
 	t.Helper()
 	if err != nil {
 		t.Fatal(err)
@@ -197,7 +196,7 @@ func (e *env) handshake(identity []byte) (ticket string, psk []byte) {
 
 // card is one TLS connection as seen behind the terminator.
 type card struct {
-	t  *testing.T
+	t  testing.TB
 	c  net.Conn
 	br *bufio.Reader
 }
@@ -265,7 +264,7 @@ func results(ct string, rapdus ...expanded.RAPDU) (map[string]string, []byte) {
 		expanded.EncodeResponse(&expanded.Response{Coding: expanded.Indefinite, RAPDUs: rapdus})
 }
 
-func twoStepPlan(t *testing.T) *Plan {
+func twoStepPlan(t testing.TB) *Plan {
 	p1, _, err := BuildPlan("scp81_get_data", map[string]any{"tag": "00E0"}, nil)
 	must(t, err)
 	p2, _, err := BuildPlan("scp81_rfm_read_file", map[string]any{"fid": "6F07", "length": 9.0}, mustHex("A0000000871002FF33FF018900000100"))
@@ -604,53 +603,6 @@ func syntheticIdentity(e *env, n int) []byte {
 	return b
 }
 
-// testDeriver stands in for an operator PSK derivation backend: an HMAC
-// over the reference, the identity and the ICCID. Test only; it is not any
-// real method.
-type testDeriver struct{}
-
-func (testDeriver) DerivePSK(_ context.Context, r keystore.DeriveRequest) ([]byte, error) {
-	h := hmac.New(sha256.New, []byte(r.MasterKeyRef))
-	h.Write(r.Identity)
-	h.Write([]byte(r.Card.ICCID))
-	return h.Sum(nil)[:16], nil
-}
-
-func init() {
-	keystore.RegisterDeriver("test-hmac", func(keystore.Config, *zap.Logger) (keystore.PSKDeriver, error) { return testDeriver{}, nil })
-}
-
-func TestDerivedPSKWithLongOpaqueIdentity(t *testing.T) {
-	e := newEnv(t, twoStepPlan(t))
-	ctx := context.Background()
-	id := syntheticIdentity(e, 74)
-	must(t, e.m.store.PutCardSettings(ctx, e.cardID, CardSettings{SDAID: labISD, IdentityFormat: "opaque", OpaqueIdentity: id,
-		KVN: 0x40, PSKKID: 1, PSKSource: keystore.PSKDerived, PSKDeriver: "test-hmac", PSKMasterKeyRef: "lab-master-1"}))
-	var iccid string
-	must(t, e.db.Raw(`SELECT iccid FROM cards WHERE id = ?`, e.cardID).Scan(&iccid).Error)
-	want, _ := testDeriver{}.DerivePSK(ctx, keystore.DeriveRequest{MasterKeyRef: "lab-master-1", Identity: id, Card: keystore.DeriveCard{ICCID: iccid}})
-	e.trigger("dddddddd-dddd-dddd-dddd-dddddddddddd")
-	tk, psk := e.handshake(id)
-	if !bytes.Equal(psk, want) {
-		t.Fatal("derived PSK not handed to the terminator")
-	}
-	c := e.connect(tk)
-	if r := c.mustPost("/scp81/admin", nil, nil); r.status != 200 {
-		t.Fatalf("%d", r.status)
-	}
-	// Exact match only: one byte changed is unknown.
-	other := append([]byte(nil), id...)
-	other[40] ^= 0x01
-	if r := e.keyReq("PSK " + hex.EncodeToString(other) + "\n"); r != "NO" {
-		t.Fatal("near-identical identity accepted")
-	}
-	// A derived card needs a deriver and a reference.
-	if err := e.m.store.PutCardSettings(ctx, e.cardID, CardSettings{SDAID: labISD, IdentityFormat: "opaque", OpaqueIdentity: id,
-		KVN: 0x40, PSKKID: 1, PSKSource: keystore.PSKDerived}); err == nil {
-		t.Fatal("derived PSK without a deriver accepted")
-	}
-}
-
 func TestStoredPSKWith128ByteIdentity(t *testing.T) {
 	e := newEnv(t, twoStepPlan(t))
 	ctx := context.Background()
@@ -693,7 +645,7 @@ func labKeyset(psk, dek []byte) []keystore.KeyValue {
 	}
 }
 
-func testWrapper(t *testing.T) *keystore.SoftwareWrapper {
+func testWrapper(t testing.TB) *keystore.SoftwareWrapper {
 	t.Helper()
 	k := make([]byte, 32)
 	if _, err := rand.Read(k); err != nil {
@@ -705,7 +657,7 @@ func testWrapper(t *testing.T) *keystore.SoftwareWrapper {
 }
 
 // testLogger logs to the test with SCP81_TEST_LOG=1, else nowhere.
-func testLogger(t *testing.T) *zap.Logger {
+func testLogger(t testing.TB) *zap.Logger {
 	if os.Getenv("SCP81_TEST_LOG") == "" {
 		return zap.NewNop()
 	}

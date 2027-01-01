@@ -15,6 +15,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -30,7 +31,10 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"go.uber.org/zap"
 
+	"ota-platform/internal/derive"
+	"ota-platform/internal/keystore"
 	"ota-platform/pkg/expanded"
 	"ota-platform/pkg/scp81"
 )
@@ -99,7 +103,7 @@ func startTLSD(t *testing.T, e *env, addr string, extra ...string) {
 				t.Errorf("scp81-tlsd %s: sanitizer report:\n%s", addr, out)
 			}
 		}
-		for _, psk := range [][]byte{labPSK40, wrongPSK} {
+		for _, psk := range neverLogged {
 			if strings.Contains(strings.ToLower(out), hex.EncodeToString(psk)) {
 				t.Errorf("scp81-tlsd logged a PSK")
 			}
@@ -121,6 +125,9 @@ func startTLSD(t *testing.T, e *env, addr string, extra ...string) {
 }
 
 var wrongPSK = mustHex("00112233445566778899aabbccddeeff")
+
+// neverLogged are the PSKs the terminator's log must not hold.
+var neverLogged = [][]byte{labPSK40, wrongPSK}
 
 // labEnv: the card of the vectors (lab EID, ISD, KVN 40) behind a terminator.
 func labEnv(t *testing.T) (*env, string, string) {
@@ -294,6 +301,101 @@ func run(t *testing.T, stdin string, name string, args ...string) (string, error
 
 func opensslArgs(addr, identity, psk string, extra ...string) []string {
 	return append([]string{"s_client", "-connect", addr, "-psk_identity", identity, "-psk", psk, "-nocommands"}, extra...)
+}
+
+// desMethod makes the card's PSK a derived one by examples/text-des3.js (its
+// identity is text, as the TLS clients want it) and returns the identity, the
+// master key and the PSK as the openssl command computes it.
+func desMethod(t *testing.T, e *env, openssl string) (identity, psk string) {
+	t.Helper()
+	ctx := context.Background()
+	s := derive.NewService(e.db, e.m.store.keys, nil, zap.NewNop())
+	src, err := os.ReadFile("../derive/examples/text-des3.js")
+	must(t, err)
+	vec, err := os.ReadFile("../derive/examples/text-des3.json")
+	must(t, err)
+	vs, err := derive.ParseVectors(string(vec))
+	must(t, err)
+	m, err := s.CreateMethod(ctx, "text-des3-"+e.cardID[:8], "", &derive.Draft{Source: string(src), Vectors: vs}, "test")
+	must(t, err)
+	if res, ok, err := s.Activate(ctx, m.ID, 1); err != nil || !ok {
+		t.Fatal(res, err)
+	}
+	master := make([]byte, 16)
+	_, _ = rand.Read(master)
+	kcv, err := keystore.KCV(keystore.KCVDESZero, master)
+	must(t, err)
+	label := "DES-" + e.cardID[:8]
+	_, err = s.AddMasterKey(ctx, derive.NewMasterKey{Label: label, Algorithm: derive.AlgDES, Provider: derive.ProviderSoftware,
+		Value: bytes.Clone(master), KCV: kcv}, "test")
+	must(t, err)
+	const imsi = "001010123456789"
+	must(t, e.db.Exec(`UPDATE cards SET imsi = ? WHERE id = ?`, imsi, e.cardID).Error)
+	identity = label + "/" + imsi
+	must(t, e.m.store.PutCardSettings(ctx, e.cardID, CardSettings{SDAID: labISD, IdentityFormat: "opaque", OpaqueIdentity: []byte(identity),
+		KVN: 0x40, PSKKID: 1, PSKSource: keystore.PSKDerived, PSKMethod: m.Name, PSKMasterKeys: []string{label}}))
+	block := mustHex(imsi + "f")
+	for i := range 8 {
+		block = append(block, block[i]^0xFF)
+	}
+	cmd := exec.Command(openssl, "enc", "-des-ede", "-K", hex.EncodeToString(master), "-nopad")
+	cmd.Stdin = bytes.NewReader(block)
+	out, err := cmd.Output()
+	if err != nil || len(out) != 16 {
+		t.Fatalf("openssl enc: %v, %d bytes", err, len(out))
+	}
+	neverLogged = append(neverLogged, out, master)
+	return identity, hex.EncodeToString(out)
+}
+
+// A card whose PSK the server does not have but computes: full TLS 1.2 PSK
+// handshakes and sessions through scp81-tlsd.
+func TestInteropDerivedPSK(t *testing.T) {
+	openssl := requireTool(t, "OPENSSL", "openssl")
+	gnutls := requireTool(t, "GNUTLS_CLI", "gnutls-cli")
+	python := requireTool(t, "SCP81_PYTHON", "python3.13")
+	e, addr, _ := labEnv(t)
+	stored, storedPSK := labIdentity(), hex.EncodeToString(labPSK40)
+	timing := func(name, identity, psk string) {
+		out, err := run(t, "", python, filepath.Join("..", "..", "cmd", "scp81-tlsd", "interop", "handshake_time.py"),
+			"--connect", addr, "--identity", identity, "--psk", psk, "--count", envOrDefault("SCP81_HANDSHAKES", "300"))
+		if err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		t.Logf("TLS handshakes, %s PSK: %s", name, strings.TrimSpace(out))
+	}
+	timing("stored", stored, storedPSK)
+
+	ident, psk := desMethod(t, e, openssl)
+	host, port, _ := net.SplitHostPort(addr)
+	for _, cipher := range []string{"PSK-AES128-CBC-SHA256", "PSK-AES128-GCM-SHA256"} {
+		t.Run("openssl/"+cipher, func(t *testing.T) {
+			camp := e.arm(twoStepPlan(t))
+			p := startPipe(t, openssl, opensslArgs(addr, ident, psk, "-tls1_2", "-cipher", cipher, "-maxfraglen", "512", "-quiet")...)
+			runSession(t, e, p, camp, cipher, 512)
+		})
+	}
+	t.Run("gnutls", func(t *testing.T) {
+		camp := e.arm(twoStepPlan(t))
+		p := startPipe(t, gnutls, "--pskusername", ident, "--pskkey", psk, "--port", port, "--logfile", "/dev/null",
+			"--priority", "NONE:+VERS-TLS1.2:+PSK:+COMP-NULL:+SIGN-ALL:+AES-128-GCM:+AEAD", host)
+		runSession(t, e, p, camp, "PSK-AES128-GCM-SHA256", 0)
+	})
+	t.Run("wrong-psk", func(t *testing.T) {
+		out, err := run(t, "", openssl, opensslArgs(addr, ident, hex.EncodeToString(wrongPSK), "-tls1_2")...)
+		if err == nil || (!strings.Contains(out, "decrypt error") && !strings.Contains(out, "bad record mac")) {
+			t.Fatalf("wrong PSK: err %v\n%s", err, out)
+		}
+	})
+	t.Run("unregistered-identity", func(t *testing.T) {
+		// Well formed, with a label that exists: still unknown.
+		id := ident[:len(ident)-1] + "0"
+		out, err := run(t, "", openssl, opensslArgs(addr, id, psk, "-tls1_2")...)
+		if err == nil || !strings.Contains(out, "SSL alert number 115") {
+			t.Fatalf("err %v\n%s", err, out)
+		}
+	})
+	timing("derived", ident, psk)
 }
 
 func TestInterop(t *testing.T) {

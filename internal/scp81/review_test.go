@@ -263,11 +263,10 @@ func TestPutKeyRefusedForUnusableSets(t *testing.T) {
 	})
 	t.Run("derived psk", func(t *testing.T) {
 		e := newEnv(t, rotatePlan(t))
-		must(t, e.m.store.PutCardSettings(ctx, e.cardID, CardSettings{SDAID: labISD, EID: e.eid, IdentityFormat: "sgp02", KVN: 0x40, PSKKID: 1,
-			PSKSource: keystore.PSKDerived, PSKDeriver: "test-hmac", PSKMasterKeyRef: "lab-master-1"}))
+		id, _ := deriveCard(t, e)
 		must(t, e.m.store.PutKeyset(ctx, e.cardID, 0x41, "pending", labKeyset(labPSK41, labDEK40)))
 		e.trigger("18181818-1818-1818-1818-181818181818")
-		tk, _ := e.handshake(e.identity(0x40))
+		tk, _ := e.handshake(id)
 		if r := e.connect(tk).mustPost("/scp81/admin", nil, nil); r.status != 204 {
 			t.Fatalf("%d", r.status)
 		}

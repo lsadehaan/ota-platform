@@ -230,9 +230,10 @@ Present when the engine runs with SCP81 (`SCP81_SOCKET_DIR`); otherwise these re
 
 | Method | Path | Permission | |
 |---|---|---|---|
-| GET | `/scp81` | read | `{enabled, admin_path, connect_ip, connect_port, http_host, rfm_aid, psk_derivers}` |
+| GET | `/scp81` | read | `{enabled, admin_path, connect_ip, connect_port, http_host, rfm_aid, psk_methods}` (names of the derivation methods with an active version) |
 | GET | `/cards/:id/scp81` | read | the card's settings and the endpoint in force (404 if none) |
 | PUT | `/cards/:id/scp81` | keys | create or replace the settings |
+| POST | `/cards/:id/scp81/check-psk` | keys | resolve the card's PSK as in a handshake → `[{kvn, kid, ok, kcv, error}]` (`kcv` method `sha1`; the PSK is never returned) |
 | PUT | `/card-groups/:id/scp81-endpoint` | operate | `{connect_ip, connect_port, http_host}` for the group's cards |
 | DELETE | `/card-groups/:id/scp81-endpoint` | operate | remove it |
 | GET | `/scp81/sessions` | read | `?card_id=&campaign_id=&status=&limit=` (status `connected`, `interrupted`, `completed`, `failed`; limit 1–500, default 100), newest first; each session with the card's `iccid` and the campaign's `campaign_name` |
@@ -248,12 +249,32 @@ Present when the engine runs with SCP81 (`SCP81_SOCKET_DIR`); otherwise these re
 - `identity_format` `sgp02` (the identity is built from `eid`, SGP.02 2.4.4) or `opaque`
   (the exact bytes the card sends; unique across cards, 409 if another card has it).
 - `psk_source` `stored` (the PSK is key `psk_kid` of key set `kvn` in the key store) or
-  `derived` (`psk_deriver`, one of the registered derivers, and `psk_master_key_ref`).
+  `derived` (`psk_method`, the name of a derivation method with an active version, and
+  `psk_master_keys`, the labels of 1 to 8 master keys the card may use).
 - `connect_ip` must be an IP address; a host name needs the Amendment B v1.2 DNS tags
   (not supported).
 
 Card statuses of SCP81 campaigns add `awaiting_session` (trigger delivered, waiting for
 the card to connect) and `in_session` (admin session running).
+
+### Key derivation (admin)
+
+Methods that compute card keys from master keys, see [key-derivation.md](key-derivation.md).
+
+| Method and path | Body / result |
+|---|---|
+| `GET /derivation-methods` | `[{id, name, description, active_version, latest_version, created_by, created_at, updated_at}]` |
+| `POST /derivation-methods` | `{name, description, source, vectors}` → 201 with version 1, not active. 409 if the name exists; 422 if the script does not compile or a vector is malformed |
+| `GET /derivation-methods/:id` | one |
+| `DELETE /derivation-methods/:id` | 409 while cards use it |
+| `GET /derivation-methods/:id/versions` | newest first: `[{version, active, sha256, created_by, created_at}]` |
+| `POST /derivation-methods/:id/versions` | `{source, vectors}` → 201 with the next version, not active |
+| `GET /derivation-methods/:id/versions/:version` | with `source` and `vectors` |
+| `POST /derivation-methods/:id/versions/:version/activate` | runs the vectors; 200 `{method, results}`, or 422 with the results in `details` and nothing changed. An older version can be activated again |
+| `POST /derivation-methods/dry-run` | `{source, vectors}` → `[{name, ok, psk, error}]`. Stores nothing, uses only the test keys in the vectors. Without `psk` and `error` in a vector the result is just shown |
+| `GET /master-keys` | `[{label, algorithm, provider, length, hsm_label, kcv, kcv_method, created_by, created_at}]` |
+| `POST /master-keys` | `{label, algorithm, kcv, kcv_method?}` with `value` (clear hex; lab and test keys) or `wrapped` as in key imports. In an HSM: `provider` and `hsm_label` instead of a value → 201. A label is never overwritten (409) |
+| `DELETE /master-keys/:label` | 409 while a card may use it |
 
 ## Files and templates
 

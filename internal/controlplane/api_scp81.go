@@ -37,11 +37,16 @@ type scp81StatusView struct {
 	Port      int      `json:"connect_port,omitempty"`
 	HTTPHost  string   `json:"http_host,omitempty"`
 	RFMAID    string   `json:"rfm_aid,omitempty"`
-	Derivers  []string `json:"psk_derivers"`
+	Methods   []string `json:"psk_methods"` // with an active version
 }
 
 func (a *API) getSCP81(c *gin.Context) {
-	v := scp81StatusView{Derivers: keystore.Derivers()}
+	v := scp81StatusView{Methods: []string{}}
+	if err := a.db.WithContext(c.Request.Context()).Raw(
+		`SELECT name FROM derivation_methods WHERE active_version IS NOT NULL ORDER BY name`).Scan(&v.Methods).Error; err != nil {
+		a.fail(c, err)
+		return
+	}
 	if a.scp81 != nil {
 		cfg := a.scp81.Config()
 		v.Enabled, v.AdminPath, v.HTTPHost, v.RFMAID = true, cfg.AdminPath, cfg.Endpoint.Host, hex.EncodeToString(cfg.RFMAID)
@@ -54,19 +59,19 @@ func (a *API) getSCP81(c *gin.Context) {
 
 // scp81CardView is a card's SCP81 settings and the trigger endpoint in force.
 type scp81CardView struct {
-	SDAID           string  `json:"sd_aid"`
-	EID             string  `json:"eid,omitempty"`
-	IdentityFormat  string  `json:"identity_format"`
-	OpaqueIdentity  string  `json:"opaque_identity,omitempty"`
-	KVN             int     `json:"kvn"`
-	PSKKID          int     `json:"psk_kid"`
-	PSKSource       string  `json:"psk_source"`
-	PSKDeriver      string  `json:"psk_deriver,omitempty"`
-	PSKMasterKeyRef string  `json:"psk_master_key_ref,omitempty"`
-	ConnectIP       *string `json:"connect_ip"`
-	ConnectPort     *int    `json:"connect_port"`
-	HTTPHost        string  `json:"http_host,omitempty"`
-	EndpointSource  string  `json:"endpoint_source"` // card, group or deployment
+	SDAID          string   `json:"sd_aid"`
+	EID            string   `json:"eid,omitempty"`
+	IdentityFormat string   `json:"identity_format"`
+	OpaqueIdentity string   `json:"opaque_identity,omitempty"`
+	KVN            int      `json:"kvn"`
+	PSKKID         int      `json:"psk_kid"`
+	PSKSource      string   `json:"psk_source"`
+	PSKMethod      string   `json:"psk_method,omitempty"`
+	PSKMasterKeys  []string `json:"psk_master_keys,omitempty"`
+	ConnectIP      *string  `json:"connect_ip"`
+	ConnectPort    *int     `json:"connect_port"`
+	HTTPHost       string   `json:"http_host,omitempty"`
+	EndpointSource string   `json:"endpoint_source"` // card, group or deployment
 }
 
 func (a *API) getCardSCP81(c *gin.Context) {
@@ -99,7 +104,7 @@ func (a *API) getCardSCP81(c *gin.Context) {
 func (a *API) scp81CardView(cfg *scp81.CardConfig) scp81CardView {
 	v := scp81CardView{SDAID: hex.EncodeToString(cfg.SDAID), EID: cfg.EID, IdentityFormat: cfg.IdentityFormat,
 		OpaqueIdentity: hex.EncodeToString(cfg.OpaqueIdentity), KVN: int(cfg.KVN), PSKKID: int(cfg.PSKKID),
-		PSKSource: cfg.PSKSource, PSKDeriver: cfg.PSKDeriver, PSKMasterKeyRef: cfg.PSKMasterKeyRef,
+		PSKSource: cfg.PSKSource, PSKMethod: cfg.PSKMethod, PSKMasterKeys: cfg.PSKMasterKeys,
 		HTTPHost: cfg.Endpoint.Host, EndpointSource: cfg.Source}
 	ep := cfg.Endpoint
 	if !ep.IP.IsValid() {
@@ -120,18 +125,18 @@ func (a *API) scp81CardView(cfg *scp81.CardConfig) scp81CardView {
 }
 
 type scp81CardRequest struct {
-	SDAID           string `json:"sd_aid"`
-	EID             string `json:"eid"`
-	IdentityFormat  string `json:"identity_format"`
-	OpaqueIdentity  string `json:"opaque_identity"`
-	KVN             int    `json:"kvn"`
-	PSKKID          *int   `json:"psk_kid"`
-	PSKSource       string `json:"psk_source"`
-	PSKDeriver      string `json:"psk_deriver"`
-	PSKMasterKeyRef string `json:"psk_master_key_ref"`
-	ConnectIP       string `json:"connect_ip"`
-	ConnectPort     int    `json:"connect_port"`
-	HTTPHost        string `json:"http_host"`
+	SDAID          string   `json:"sd_aid"`
+	EID            string   `json:"eid"`
+	IdentityFormat string   `json:"identity_format"`
+	OpaqueIdentity string   `json:"opaque_identity"`
+	KVN            int      `json:"kvn"`
+	PSKKID         *int     `json:"psk_kid"`
+	PSKSource      string   `json:"psk_source"`
+	PSKMethod      string   `json:"psk_method"`
+	PSKMasterKeys  []string `json:"psk_master_keys"`
+	ConnectIP      string   `json:"connect_ip"`
+	ConnectPort    int      `json:"connect_port"`
+	HTTPHost       string   `json:"http_host"`
 }
 
 // putCardSCP81 creates or replaces a card's SCP81 settings (admin: they
@@ -157,7 +162,7 @@ func (a *API) putCardSCP81(c *gin.Context) {
 		return
 	}
 	in := scp81.CardSettings{EID: strings.TrimSpace(req.EID), IdentityFormat: req.IdentityFormat, HTTPHost: strings.TrimSpace(req.HTTPHost),
-		PSKSource: req.PSKSource, PSKDeriver: strings.TrimSpace(req.PSKDeriver), PSKMasterKeyRef: strings.TrimSpace(req.PSKMasterKeyRef)}
+		PSKSource: req.PSKSource, PSKMethod: req.PSKMethod, PSKMasterKeys: req.PSKMasterKeys}
 	if in.SDAID, err = parseHex(req.SDAID); err != nil || len(in.SDAID) < 5 || len(in.SDAID) > 16 {
 		a.fail(c, errInvalid("sd_aid must be 5–16 bytes of hex (the Security Domain AID, e.g. a000000151000000)."))
 		return
@@ -189,8 +194,8 @@ func (a *API) putCardSCP81(c *gin.Context) {
 		}
 		in.PSKKID = byte(*req.PSKKID)
 	}
-	if req.PSKSource == keystore.PSKDerived && !contains(keystore.Derivers(), in.PSKDeriver) {
-		a.fail(c, errInvalid("psk_deriver %q is not registered on this engine.", in.PSKDeriver))
+	if req.PSKSource != keystore.PSKDerived && (req.PSKMethod != "" || len(req.PSKMasterKeys) > 0) {
+		a.fail(c, errInvalid("psk_method and psk_master_keys need psk_source derived."))
 		return
 	}
 	if req.ConnectIP != "" {
@@ -219,15 +224,6 @@ func (a *API) putCardSCP81(c *gin.Context) {
 		return
 	}
 	single(c, http.StatusOK, a.scp81CardView(cfg))
-}
-
-func contains(ss []string, s string) bool {
-	for _, x := range ss {
-		if x == s {
-			return true
-		}
-	}
-	return false
 }
 
 type scp81EndpointRequest struct {

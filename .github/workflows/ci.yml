@@ -28,8 +28,14 @@ jobs:
           version: v2.11.3
 
   test:
-    name: Test (race, Postgres)
-    runs-on: ubuntu-latest
+    name: Test (race, Postgres) ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: amd64, runner: ubuntu-latest}
+          - {arch: arm64, runner: ubuntu-24.04-arm}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
     services:
       postgres:
@@ -59,8 +65,14 @@ jobs:
           go run ./tools/testreport -allow .github/test-skips.txt test-report.json
 
   scp81-interop:
-    name: SCP81 terminator + interop
-    runs-on: ubuntu-24.04
+    name: SCP81 terminator + interop ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: amd64, runner: ubuntu-24.04}
+          - {arch: arm64, runner: ubuntu-24.04-arm}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
     services:
       postgres:
@@ -94,7 +106,7 @@ jobs:
         id: mbedtls
         with:
           path: ~/mbedtls-bin
-          key: mbedtls-ssl_client2-${{ env.MBEDTLS_VERSION }}-ubuntu-24.04
+          key: mbedtls-ssl_client2-${{ env.MBEDTLS_VERSION }}-ubuntu-24.04-${{ matrix.arch }}
       - name: Build Mbed TLS ssl_client2
         if: steps.mbedtls.outputs.cache-hit != 'true'
         run: |

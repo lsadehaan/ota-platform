@@ -26,6 +26,7 @@ import (
 	"ota-platform/internal/cluster"
 	"ota-platform/internal/controlplane"
 	"ota-platform/internal/db"
+	"ota-platform/internal/derive"
 	"ota-platform/internal/executor"
 	"ota-platform/internal/geo"
 	"ota-platform/internal/integration"
@@ -180,6 +181,15 @@ func run(ctx context.Context, logger *zap.Logger) error {
 		&wsHubAdapter{hub: wsHub},
 		logger.Named("executor"),
 	)
+	// Keys computed from master keys (docs/key-derivation.md).
+	hsm, err := derive.ProviderFromEnv(logger.Named("hsm"))
+	if err != nil {
+		logger.Fatal("HSM for master keys", zap.Error(err))
+	}
+	if hsm != nil {
+		defer func() { _ = hsm.Close() }()
+	}
+	derivation := derive.NewService(database, keyStore, hsm, logger.Named("derive"))
 	// SCP81 (enabled by SCP81_SOCKET_DIR): the admin server behind the
 	// scp81-tlsd terminator; triggers go out as the command of scp81 campaigns.
 	scpCfg, err := scp81.ConfigFromEnv()
@@ -187,7 +197,7 @@ func run(ctx context.Context, logger *zap.Logger) error {
 		logger.Fatal("SCP81 configuration", zap.Error(err))
 	}
 	if scpCfg != nil {
-		psk, err := keystore.BuildPSK(ksCfg, keyStore, logger.Named("psk"))
+		psk, err := keystore.BuildPSK(ksCfg, keyStore, derivation, logger.Named("psk"))
 		if err != nil {
 			logger.Fatal("SCP81 PSK provider", zap.Error(err))
 		}
@@ -272,6 +282,7 @@ func run(ctx context.Context, logger *zap.Logger) error {
 	api.SetCounterEvicter(counterStore)
 	api.SetMetrics(metricsHandler)
 	api.SetSMSCLink(smscLink{gateway}, linkGate, queueDepth)
+	api.SetDerivation(derivation)
 	if scpMgr != nil {
 		api.SetSCP81(scpMgr)
 	}
