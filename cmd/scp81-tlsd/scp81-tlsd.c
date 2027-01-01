@@ -179,7 +179,9 @@ static int unix_connect(const char *path, int timeout_ms)
 /* One request/reply on key.sock; reply up to the first newline (kept). */
 static int keysvc(const char *req, size_t reqlen, char *resp, size_t respsz)
 {
-	int fd = unix_connect(cfg.key_sock, 3000);
+	/* when many cards connect, lookups wait for each other in the engine: a
+	 * handshake may take all its time for that */
+	int fd = unix_connect(cfg.key_sock, cfg.handshake_ms);
 	if (fd < 0)
 		return -1;
 	size_t got = 0;
