@@ -63,8 +63,8 @@ github.com/gorilla/websocket v1.5.3 h1:saDtZ6Pbx/0u+bgYQ3q96pZgCzfhKXGPqt7kZ72aN
 github.com/gorilla/websocket v1.5.3/go.mod h1:YR8l580nyteQvAITg2hZ9XVh4b55+EU/adAjf1fMHhE=
 github.com/grpc-ecosystem/grpc-gateway/v2 v2.34.0 h1:vzlTzzi4tHLa/JQdIE5LeXw6SEX5EVVhq/VPqKHnKOk=
 github.com/grpc-ecosystem/grpc-gateway/v2 v2.34.0/go.mod h1:FHXQZnW5pA0txiMr3jApv9uNJzZ+7mYZd+u+PPenCFU=
-github.com/idnteq/go-smsc v0.5.1-0.20270101203323-944133f7a662 h1:N4ISW8UVY+/35yC2ehQy7WC0bvhVPnAz6tux0tXXJzw=
-github.com/idnteq/go-smsc v0.5.1-0.20270101203323-944133f7a662/go.mod h1:AQujnyRD+UIPvmHDLmGv1QHhCkqE+LlOYK6W53J2Fbk=
+github.com/idnteq/go-smsc v0.5.1-0.20270101210354-9c8402571f3d h1:z2TXcN1m07rBeuVozhTrrHDL32CzTPfD2CviQP2Qs90=
+github.com/idnteq/go-smsc v0.5.1-0.20270101210354-9c8402571f3d/go.mod h1:AQujnyRD+UIPvmHDLmGv1QHhCkqE+LlOYK6W53J2Fbk=
 github.com/jackc/pgpassfile v1.0.0 h1:/6Hmqy13Ss2zCq62VdNG8tM1wchn8zjSGOBJ6icpsIM=
 github.com/jackc/pgpassfile v1.0.0/go.mod h1:CEx0iS5ambNFdcRtxPj5JhEz+xB6uRky5eyVu/W2HEg=
 github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761 h1:iCEnooe7UlwOQYpKFhBabPMi4aNAfoODPEFNiAnClxo=

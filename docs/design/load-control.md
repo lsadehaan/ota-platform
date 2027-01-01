@@ -50,8 +50,11 @@ SMPP window too many goes out per engine. Several engines see the same value and
 
 SMS that waited leave at the rate cap, not all at once (`Throttle.WaitWire`): their cards had passed the cap long before.
 The load is looked at again when an SMS had to wait for its turn. A campaign with a rate of its own gets no new cards
-while a second's worth of its messages could not leave (`Throttle.Wait`), so after a hold at most about that much goes
-faster than its rate.
+while a second's worth of its messages could not leave (`Throttle.Wait`). So after a hold that much goes faster than its
+rate, and with it the cards that were handed out before and are still being prepared, a few hundred at most.
+
+Cards that have begun go before new ones (`EventQueue.Due`). Otherwise the cards of a campaign without a rate would all begin
+before the first ones end.
 
 An SMS that waited is not sent if its campaign was aborted, or if its card is with another engine that has given up on it.
 

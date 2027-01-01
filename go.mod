@@ -11,7 +11,7 @@ require (
 	github.com/golang/geo v0.0.0-20261211231113-b8a198b3c317
 	github.com/google/uuid v1.6.0
 	github.com/gorilla/websocket v1.5.3
-	github.com/idnteq/go-smsc v0.5.1-0.20270101203323-944133f7a662
+	github.com/idnteq/go-smsc v0.5.1-0.20270101210354-9c8402571f3d
 	github.com/jackc/pgx/v5 v5.14.1
 	github.com/miekg/pkcs11 v1.1.2
 	github.com/prometheus/client_golang v1.25.0
