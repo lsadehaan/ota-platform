@@ -1,0 +1,181 @@
+// Command bipcard plays the BIP side of many cards: it gets the SCP81 triggers
+// that the cards received by SMS, and for each opens a TCP connection to the
+// address in the trigger, does a TLS 1.2 PSK handshake and runs the HTTP admin
+// session, with code of its own, not the engine's. It notes what every card ran.
+//
+//	bipcard -psk <hex> -open 2s -never 10
+//
+// POST /trigger {"imsi": "...", "data": "<hex>"} is a trigger. GET /stats says what
+// happened since the start or the last POST /reset.
+package main
+
+import (
+	"encoding/hex"
+	"encoding/json"
+	"flag"
+	"hash/fnv"
+	"log"
+	"math"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+)
+
+type cards struct {
+	psk     []byte
+	open    time.Duration
+	never   int
+	timeout time.Duration
+
+	mu sync.Mutex
+	stats
+}
+
+// stats is what happened since the last reset.
+type stats struct {
+	triggers, never, started, running, most int
+	scripts, bytes                          int
+	down, up                                int64
+	errors                                  map[string]int
+	ran                                     map[string]int // commands run, by IMSI
+	connect, handshake, whole               []time.Duration
+	first, last                             time.Time
+}
+
+// neverConnects picks the cards without a data connection, always the same.
+func (c *cards) neverConnects(imsi string) bool {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(imsi))
+	return int(h.Sum32()%100) < c.never
+}
+
+func (c *cards) trigger(imsi string, t *trigger) {
+	c.mu.Lock()
+	c.triggers++
+	if c.first.IsZero() {
+		c.first = time.Now()
+	}
+	if c.neverConnects(imsi) {
+		c.stats.never++
+		c.mu.Unlock()
+		return
+	}
+	c.mu.Unlock()
+	go func() {
+		time.Sleep(c.open)
+		c.mu.Lock()
+		c.started++
+		c.running++
+		c.most = max(c.most, c.running)
+		c.mu.Unlock()
+		start := time.Now()
+		s := t.run(c.psk, c.timeout)
+		whole := time.Since(start)
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.running--
+		c.last = time.Now()
+		c.scripts += s.scripts
+		c.bytes += s.script
+		c.down += s.down
+		c.up += s.up
+		if s.apdus > 0 {
+			c.ran[imsi] += s.apdus
+		}
+		if s.err != nil {
+			if c.errors[s.err.Error()]++; c.errors[s.err.Error()] == 1 {
+				log.Printf("card %s: %v", imsi, s.err)
+			}
+			return
+		}
+		c.connect = append(c.connect, s.connect)
+		c.handshake = append(c.handshake, s.handshake)
+		c.whole = append(c.whole, whole)
+	}()
+}
+
+func percentiles(d []time.Duration) map[string]float64 {
+	if len(d) == 0 {
+		return nil
+	}
+	d = slices.Clone(d)
+	slices.Sort(d)
+	at := func(p float64) float64 {
+		return d[max(0, int(math.Ceil(p*float64(len(d))))-1)].Seconds()
+	}
+	return map[string]float64{"p50": at(.5), "p95": at(.95), "p99": at(.99), "max": at(1)}
+}
+
+func (c *cards) report() map[string]any {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	commands, perCard := 0, map[int]int{}
+	for _, n := range c.ran {
+		commands += n
+		perCard[n]++
+	}
+	return map[string]any{
+		"triggers": c.triggers, "never_connect": c.stats.never, "sessions": c.started, "open": c.running, "most_open": c.most,
+		"completed": len(c.whole), "errors": c.errors, "cards_ran": len(c.ran), "scripts": c.scripts,
+		"commands": commands, "command_bytes": c.bytes, "cards_by_commands": perCard,
+		"tcp_bytes_down": c.down, "tcp_bytes_up": c.up,
+		"connect_s": percentiles(c.connect), "handshake_s": percentiles(c.handshake), "session_s": percentiles(c.whole),
+		"seconds": c.last.Sub(c.first).Seconds(),
+	}
+}
+
+func (c *cards) reset() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.stats = stats{running: c.running, most: c.running, errors: map[string]int{}, ran: map[string]int{}}
+}
+
+func main() {
+	listen := flag.String("listen", "127.0.0.1:9081", "address for triggers and statistics")
+	psk := flag.String("psk", "", "PSK of all cards, hex")
+	c := &cards{}
+	flag.DurationVar(&c.open, "open", 2*time.Second, "time from the trigger to the TCP connection: the phone opens the data channel")
+	flag.IntVar(&c.never, "never", 0, "percentage of the cards that never connect")
+	flag.DurationVar(&c.timeout, "timeout", 2*time.Minute, "a session that takes longer is given up")
+	flag.Parse()
+	var err error
+	if c.psk, err = hex.DecodeString(*psk); err != nil || len(c.psk) < 16 {
+		log.Fatal("-psk: at least 16 bytes of hex")
+	}
+	c.reset()
+	log.Printf("listening on %s", *listen)
+	log.Fatal(http.ListenAndServe(*listen, c.handler()))
+}
+
+func (c *cards) handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /trigger", func(w http.ResponseWriter, r *http.Request) {
+		var in struct{ IMSI, Data string }
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		b, err := hex.DecodeString(strings.TrimSpace(in.Data))
+		var t *trigger
+		if err == nil {
+			t, err = parseTrigger(b)
+		}
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		c.trigger(in.IMSI, t)
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("GET /stats", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(c.report())
+	})
+	mux.HandleFunc("POST /reset", func(w http.ResponseWriter, _ *http.Request) {
+		c.reset()
+		w.WriteHeader(http.StatusNoContent)
+	})
+	return mux
+}

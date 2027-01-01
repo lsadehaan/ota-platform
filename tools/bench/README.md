@@ -60,6 +60,26 @@ sudo ./big.py --bin bin --imported --only takeover     # again, with the cards t
 
 Results: [docs/benchmarks/2026-12-31-five-million-cards.md](../../docs/benchmarks/2026-12-31-five-million-cards.md).
 
+**sms.py and bipcard** measure what a customer runs through a whole SMS chain (engine, go-smsc, ss7-gateway and an emulated
+network whose cards check every command): several commands per card, a long command in several SMS, and the same commands by
+SCP81 (BIP). The result has SMS per second and cards per second, the time of the campaign and per card, CPU per SMS, and what the
+cards ran.
+
+```sh
+go build -o bipcard ./tools/bench/bipcard
+./bipcard -listen 127.0.0.1:9081 -psk <hex> -open 2s -never 10     # beside the emulator
+API_KEY=... ./sms.py prepare --cards 100000 --groups 100000
+API_KEY=... ./sms.py run --label ten --commands 10 --cards-url http://emulator:port/cards
+```
+
+**bipcard** plays the data channel of many cards. It gets the triggers that the cards took from their SMS (`POST /trigger`, IMSI
+and secured data), waits for the time a phone needs to open the channel (`-open`), connects to the address in the trigger, does a
+real TLS 1.2 handshake with PSK (AES-128-CBC, SHA-256, records of at most 512 bytes) and runs the HTTP admin session. It sends and
+reads at most the buffer size of the trigger at a time. `-never` is the share of the cards without a data connection. `GET /stats`
+says what every card ran. It does not model the time a card needs to run a command, nor the radio: give the path its delay with
+`tc qdisc ... netem`. One address has only so many ports towards one server; for more than about 400 sessions a second set
+`net.ipv4.tcp_tw_reuse=1` and `net.ipv4.ip_local_port_range="1024 65535"`.
+
 bench.py and faults.py: every run starts from a fresh copy of the snapshot. `migrate` brings a snapshot to the schema of a newer build.
 
 Results of the engine's storage work: [docs/benchmarks/2026-12-30-engine-storage.md](../../docs/benchmarks/2026-12-30-engine-storage.md).
