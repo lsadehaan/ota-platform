@@ -1104,7 +1104,7 @@ func (r *run) tlvEncode(c goja.FunctionCall) goja.Value {
 		out = append(out, 0x82, byte(n>>8), byte(n))
 	}
 	out = append(out, v...)
-	if items, err := readTLVs(out); err != nil || len(items) != 1 {
+	if items, err := readTLVs(out); err != nil || len(items) != 1 || !strings.EqualFold(items[0].tag, hex.EncodeToString(tag)) {
 		r.stopf("the tag is not a TLV tag")
 	}
 	return r.bytes(out)

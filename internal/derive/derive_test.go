@@ -624,6 +624,16 @@ func TestArrayMethods(t *testing.T) {
 	}
 }
 
+// A tag is exactly one BER tag: 80 01 would become tag 80 with a value of 1 byte.
+func TestEncodeTag(t *testing.T) {
+	for tag, want := range map[string]string{"80": "=8000", "5f20": "=5F2000", "DF8101": "=DF810100", "8001": "not a TLV tag", "5f": "not a TLV tag", "5f2001": "not a TLV tag", "": "1 to 4 bytes"} {
+		_, err := runBody(t, `fail("=" + bytes.toHex(tlv.encode("`+tag+`", bytes.of())))`)
+		if err == nil || !strings.Contains(strings.ToUpper(err.Error()), strings.ToUpper(want)) {
+			t.Errorf("%s: %v, want %s", tag, err, want)
+		}
+	}
+}
+
 // A script cannot replace the function its additions go through.
 func TestAddCannotBeReplaced(t *testing.T) {
 	for _, line := range []string{`this["\u0000add"] = (a) => a;`, `Object.freeze(this); delete this["\u0000add"];`, `this["\u0000add"] += 1;`} {
