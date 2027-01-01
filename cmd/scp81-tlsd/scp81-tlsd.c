@@ -509,15 +509,28 @@ static int listen_on(const char *hostport)
 	return fd;
 }
 
+/* --check: the engine answers on key.sock, here for an identity no card has. */
+static int check(void)
+{
+	char resp[8];
+	static const char req[] = "PSK 6865616c74682d636865636b\n"; /* health-check */
+	if (keysvc(req, sizeof req - 1, resp, sizeof resp, now_ms() + cfg.handshake_ms) > 0 && strncmp(resp, "NO", 2) == 0)
+		return 0;
+	fprintf(stderr, "scp81-tlsd: the engine does not answer on %s\n", cfg.key_sock);
+	return 1;
+}
+
 static void usage(void)
 {
 	fprintf(stderr,
 		"usage: scp81-tlsd --socket-dir DIR [--listen HOST:PORT] [--max-conns N]\n"
 		"                  [--handshake-timeout SEC] [--idle-timeout SEC] [--allow-null]\n"
+		"       scp81-tlsd --socket-dir DIR --check\n"
 		"  --socket-dir         the engine's SCP81_SOCKET_DIR (key.sock, admin.sock)\n"
 		"  --listen             TCP address cards connect to (default 127.0.0.1:8443)\n"
 		"  --max-conns          connections at a time, default 1024; the next ones wait to be\n"
 		"                       accepted\n"
+		"  --check              only ask the engine for a key, exit 0 if it answers\n"
 		"  --allow-null         also offer PSK-NULL-SHA256 (lab only: no encryption)\n");
 	exit(2);
 }
@@ -531,10 +544,11 @@ int main(int argc, char **argv)
 		{"handshake-timeout", required_argument, 0, 'h'},
 		{"idle-timeout", required_argument, 0, 'i'},
 		{"allow-null", no_argument, 0, 'n'},
+		{"check", no_argument, 0, 'c'},
 		{0, 0, 0, 0},
 	};
 	const char *dir = NULL;
-	int o;
+	int o, only_check = 0;
 	while ((o = getopt_long(argc, argv, "", opts, NULL)) != -1) {
 		switch (o) {
 		case 'l':
@@ -555,6 +569,9 @@ int main(int argc, char **argv)
 		case 'n':
 			cfg.allow_null = 1;
 			break;
+		case 'c':
+			only_check = 1;
+			break;
 		default:
 			usage();
 		}
@@ -566,6 +583,9 @@ int main(int argc, char **argv)
 		fprintf(stderr, "scp81-tlsd: socket directory path too long\n");
 		return 2;
 	}
+	signal(SIGPIPE, SIG_IGN);
+	if (only_check)
+		return check();
 	/* a connection has at most three descriptors: the card's socket, the
 	 * admin server, and the key service */
 	struct rlimit rl;
@@ -575,7 +595,6 @@ int main(int argc, char **argv)
 			(unsigned long long)need, strerror(errno));
 		return 1;
 	}
-	signal(SIGPIPE, SIG_IGN);
 
 	ctx = SSL_CTX_new(TLS_server_method());
 	if (!ctx)
