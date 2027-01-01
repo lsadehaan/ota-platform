@@ -11,7 +11,10 @@ WORKDIR /app
 COPY go.mod go.sum ./
 RUN GOPROXY=https://proxy.golang.org,direct go mod download
 COPY . .
-RUN CGO_ENABLED=0 go build -o /ota-engine ./cmd/ota-engine
+# For master keys in an HSM: --build-arg GO_TAGS=pkcs11 --build-arg CGO_ENABLED=1
+ARG GO_TAGS=""
+ARG CGO_ENABLED=0
+RUN CGO_ENABLED=$CGO_ENABLED go build -tags "$GO_TAGS" -o /ota-engine ./cmd/ota-engine
 
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends \

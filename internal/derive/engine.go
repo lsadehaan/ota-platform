@@ -50,6 +50,10 @@ const (
 	// was given up keeps its place until it really ends, so no more than this
 	// can be stuck.
 	maxRunning = 4
+	// maxRuns are under way at most, with those that wait, and those that were
+	// given up because the key provider hangs. The key service alone asks for
+	// 64 at a time.
+	maxRuns = 128
 )
 
 // Purpose tells a script what the key is for.
@@ -275,6 +279,8 @@ var (
 	places = make(chan struct{}, maxRunning)
 	// stuckRuns counts runs that were given up and have not ended.
 	stuckRuns atomic.Int32
+	// runs counts the runs under way, until they really end.
+	runs atomic.Int32
 )
 
 func takePlace(ctx context.Context) error {
@@ -299,6 +305,16 @@ func (p *Program) run(ctx context.Context, in Input, keys Keys, minLen int) ([]b
 	if stuckRuns.Load() >= maxRunning {
 		return nil, scriptErr("%d script runs did not stop; no script is run until one ends", maxRunning)
 	}
+	if runs.Add(1) > maxRuns {
+		runs.Add(-1)
+		return nil, errors.New("too many runs are under way; the key provider may not answer")
+	}
+	started := false // the run gives its number back itself
+	defer func() {
+		if !started {
+			runs.Add(-1)
+		}
+	}()
 	ctx, cancel := context.WithTimeout(ctx, runTime)
 	defer cancel()
 	if err := takePlace(ctx); err != nil {
@@ -317,7 +333,9 @@ func (p *Program) run(ctx context.Context, in Input, keys Keys, minLen int) ([]b
 	// state: 0 running, 1 finished, 2 given up.
 	var state atomic.Int32
 	start := time.Now()
+	started = true
 	go func() {
+		defer runs.Add(-1)
 		key, err := r.execute(p.prog, in, minLen)
 		r.wipe()
 		if r.place {
@@ -382,6 +400,38 @@ func (p *Program) run(ctx context.Context, in Input, keys Keys, minLen int) ([]b
 			p.stuck.Store(true)
 			return nil, scriptErr("%s and did not stop; it is not run again", over)
 		}
+	}
+}
+
+// inTime calls a key provider outside a run and gives up after runTime. The
+// call counts as a run until it really ends.
+func inTime(ctx context.Context, f func(context.Context) ([]byte, error)) ([]byte, error) {
+	if runs.Add(1) > maxRuns {
+		runs.Add(-1)
+		return nil, errors.New("too many calls are under way; the key provider may not answer")
+	}
+	ctx, cancel := context.WithTimeout(ctx, runTime)
+	defer cancel()
+	type result struct {
+		b   []byte
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		defer runs.Add(-1)
+		b, err := f(ctx)
+		done <- result{b, err}
+	}()
+	select {
+	case r := <-done:
+		return r.b, r.err
+	case <-ctx.Done():
+		select {
+		case r := <-done: // at the last moment
+			return r.b, r.err
+		default:
+		}
+		return nil, errors.New("the key provider did not answer in time")
 	}
 }
 

@@ -120,6 +120,38 @@ for lab keys.
 
 A label is never overwritten. A new key gets a new label, as the cards carry it in their identity.
 
+### In an HSM
+
+An engine built with the tag `pkcs11` uses master keys in an HSM through the vendor's PKCS#11 library. The normal build has no
+cgo and no HSM support; it refuses to start with `OTA_MASTER_KEY_HSM` set.
+
+    docker build -f cmd/ota-engine/Dockerfile --build-arg GO_TAGS=pkcs11 --build-arg CGO_ENABLED=1 .
+
+| Variable | Value |
+|---|---|
+| `OTA_MASTER_KEY_HSM` | `pkcs11` |
+| `OTA_PKCS11_MODULE` | path of the vendor's library |
+| `OTA_PKCS11_TOKEN` | label of the token |
+| `OTA_PKCS11_PIN_FILE` | file with the user PIN. A refused PIN is not tried again until a restart, as tokens lock |
+| `OTA_PKCS11_SESSIONS` | sessions used at the same time, default 16 |
+
+Create the key in the HSM with its own tools: a secret key with a label no other key has, sensitive and not extractable. An `aes`
+or `des` key must be allowed to encrypt, which its check value needs; `aes` for CMAC and `hmac` must be allowed to sign.
+An `hmac` key is a generic secret or a SHA-256 HMAC key. Then `POST /master-keys` with `{label, algorithm, provider: "pkcs11",
+hsm_label, kcv}`. The engine refuses a key that can be read out, and compares the check value in each new session and every minute, so each engine notices an HSM that holds another key.
+
+| Operation with the master key | In the HSM |
+|---|---|
+| `aesEcb`, `aesCbc`, `des3Ecb`, `des3Cbc` | yes |
+| `aesCmac`, `kdfCounter` with `aes-cmac` | yes, if the HSM has `CKM_AES_CMAC` |
+| `hmac`, `kdfCounter` with HMAC, `hkdfExpand` | yes; some HSMs (SoftHSM2 too) want a key at least as long as the hash |
+| `hkdf` | no: its first step uses the master key as data. The run fails |
+
+**The master key stays in the HSM, the card's PSK does not.** The result of each operation comes back to the engine, further steps
+with it run there in software, and the TLS terminator gets the PSK in clear.
+
+Tested with SoftHSM2 only. Other HSMs may lack a mechanism or need other session settings.
+
 ## What a script cannot do, and what remains
 
 **Key values.** No call gives the bytes of a handle, so a script cannot log, return or compare them in part:
