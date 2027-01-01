@@ -161,6 +161,7 @@ func TestThrottleLongCommand(t *testing.T) {
 	th.Set("long", 100)
 	th.Reserve("long", 1, 0) // not known to be long yet
 	th.SetParts("long", 1, 10)
+	th.SetParts("long", 1, 1) // another card: the longest counts
 	var last time.Duration
 	for range 11 {
 		last = th.Reserve("long", 1, 0)

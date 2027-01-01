@@ -70,7 +70,7 @@ Start each with the same database and the same `OTA_CLUSTER_KEY`, and tell it wh
 |---|---|---|---|---|---|
 | `SMPP_WINDOW_SIZE` | 100 | SMS in flight per connection. The engine has a sender for each | the SMSC page says "held back by the SMPP window" and the SMSC allows more | the link goes to an operator that allows less | those in flight at a crash of the engine have an unknown outcome |
 | `SMPP_CONNECTIONS` | 1 | SMPP sessions | one lost connection must not stop the sending, or an operator grants the rate per connection | the SMSC refuses binds | go-smsc before 0.6 keeps one session per `system_id` and closes the others |
-| Rate cap (page SMSC link) | none | commands per second of all campaigns. A command of three parts counts once and sends three SMS | | the SMSC has an agreed rate | |
+| Rate cap (page SMSC link) | none | SMS per second of all campaigns. Each part of a long command counts. Where the cards of a campaign need different numbers of parts for a command, the most parts count for all | | the SMSC has an agreed rate | |
 | Throttle of a campaign | none | the same for one campaign | | other campaigns or the network need room | |
 | `SMPP_SUBMIT_TIMEOUT_SEC` | 60 | wait for a place in the window of a link that is up | | | |
 | `ENGINE_RESPONSE_TIMEOUT_SEC` | 120 | wait for the receipt or the card's answer | the network is slow, or phones answer late | | too short: cards end as unknown although the answer comes. go-smsc waits up to 120 s for one delivery and tries absent phones for a day |
@@ -130,8 +130,7 @@ answered when the link broke may have arrived: its card waits for the answer, an
 ## Recipes
 
 **An operator's SMSC directly, 100 SMS per second with a window of 10.** `SMPP_CONNECTIONS=1`, `SMPP_WINDOW_SIZE=10`,
-and a rate cap on the page SMSC link: 100 divided by the parts of the longest command, because the operator counts SMS and
-the cap counts commands. The cap is stored in the database and is empty in a new installation: set
+and a rate cap of 100 on the page SMSC link. The cap is stored in the database and is empty in a new installation: set
 it before the first campaign. go-smsc in between has the advantage that it keeps messages and tries absent phones again.
 
 **A campaign as fast as possible.** No throttle and no rate cap, Postgres on its own server. Then look at the window of

@@ -18,7 +18,8 @@ import (
 //
 // A command that does not fit in one SMS takes a slot for each of its SMS. How
 // many it has is known once the first one is built (SetParts); until then it
-// counts as one.
+// counts as one. Where cards differ, the longest counts for all of them, so the
+// rate is kept and not always reached.
 //
 // The rate of a campaign comes from Set (the engine reads the running
 // campaigns' throttles every few seconds, and the API sets a changed one at
@@ -138,11 +139,11 @@ func (t *Throttle) Cap() int {
 	return t.link.perSec
 }
 
-// SetParts says how many SMS the command of a campaign's step has.
+// SetParts says how many SMS the command of a campaign's step has for a card.
 func (t *Throttle) SetParts(campaignID string, step, n int) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if max(1, t.parts[campaignID][step]) == n {
+	if n <= max(1, t.parts[campaignID][step]) {
 		return
 	}
 	if t.parts[campaignID] == nil {

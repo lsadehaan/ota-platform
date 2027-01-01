@@ -36,3 +36,9 @@ To decide before the engine starts, run this after `db-migrate`:
 ```sql
 UPDATE engine_settings SET card_state_retention_days = 0, card_state_retention_from = NULL;
 ```
+
+## Rate limits count SMS, not commands
+
+The rate cap of the SMSC link and the throttle of a campaign now count each SMS of a long command. Before, a command in three
+SMS counted once. If you set the cap to the SMSC rate divided by the parts of your longest command, set it to the full rate
+after the upgrade. Otherwise long commands go out too slowly. Commands that fit in one SMS are sent as before.
