@@ -99,7 +99,7 @@ SCP81 is on when `SCP81_SOCKET_DIR` is set.
 | `SCP81_BEARER`, `SCP81_BUFFER_SIZE`, `SCP81_APN` | OPEN CHANNEL parameters |
 | `SCP81_RETRY` | `<counter>/<delay s>` retry policy ('86') |
 | `SCP81_SESSION_TIMEOUT_SEC`, `SCP81_RESUME_WINDOW_SEC` | session deadline, resume window |
-| `SCP81_MAX_SESSIONS` | cards at a time, per engine, that were sent a trigger and have not connected yet or have a session open. The other cards of a campaign wait; none fails for it. Default 256. `--max-conns` of `scp81-tlsd` (1,024) must be higher: it closes what is over it, and those cards fail after the time for connecting |
+| `SCP81_MAX_SESSIONS` | cards at a time, per engine, that were sent a trigger and have not connected yet or have a session open. The other cards of a campaign wait; none fails for it. Default 256. `--max-conns` of `scp81-tlsd` (1,024) must be higher: it closes what is over it, and those cards fail after the time for connecting. With everything on one server with 4 vCPU 1,000 was three times as fast as 256, and 2,000 no faster ([measured](benchmarks/2027-01-01-sms-and-scp81.md)). A card that never connects keeps its place for two minutes |
 | `SCP81_RFM_AID` | default RFM application AID for the templates |
 | `SCP81_AGENT_ID` | `on` (default); `off` drops the SGP.02 Agent ID ('8B') |
 

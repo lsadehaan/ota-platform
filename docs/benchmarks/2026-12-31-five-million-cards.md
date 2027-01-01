@@ -72,4 +72,4 @@ leaves about 13 s after the start.
 
 ## Not measured
 
-A network that takes seconds to answer, SMS through go-smsc and ss7-gateway at this size, and Postgres on its own server.
+A network that takes seconds to answer, SMS through a real SMSC at this size, and Postgres on its own server.
