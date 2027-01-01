@@ -56,7 +56,7 @@ func TestWhere(t *testing.T) {
 			g.smppPool = &asked{err: c.err, state: map[string]*smpp.QuerySMResponse{"id1": c.one, "id2": c.two}}
 			msg := pipeline.SendSMSMessage{MsgID: "mt", CardID: "card", CampaignID: "camp",
 				Parts: []pipeline.SMSPart{{Sequence: 1}, {Sequence: 2}}}
-			g.outbox.Add("mt")
+			g.outbox.Add("mt", "camp", 2)
 			if p := g.Where(context.Background(), "mt"); p != pipeline.PlaceEngine {
 				t.Errorf("before it is sent: %v", p)
 			}
@@ -108,7 +108,7 @@ func TestNotSentAnyMore(t *testing.T) {
 			g := NewInProcessGateway(smpp.Config{}, smpp.PoolConfig{}, pipeline.NewBus(testBus), statusOf{fakeCoordination{2}, c.status}, c.others, nil, zaptest.NewLogger(t))
 			smsc := &fakeSMSC{}
 			g.smppPool = smsc
-			g.outbox.Add("mt")
+			g.outbox.Add("mt", "camp", 2)
 			if err := g.HandleSendSMS(context.Background(), pipeline.SendSMSMessage{MsgID: "mt", CardID: "card", CampaignID: "camp",
 				Parts: []pipeline.SMSPart{{Sequence: 1}, {Sequence: 2}}}); err != nil {
 				t.Fatal(err)

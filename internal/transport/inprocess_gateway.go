@@ -227,20 +227,6 @@ const poolWait = time.Second
 // errDropped: the SMS is not wanted any more, it was not sent.
 var errDropped = errors.New("the campaign was aborted or another engine has the card")
 
-// Later is asked before HandleSendSMS. If the SMS of the message leave too early
-// for the rate of its campaign, which is so after they piled up behind a full
-// SMSC, it returns what waits until they may.
-func (g *InProcessGateway) Later(msg *pipeline.SendSMSMessage) (wait func()) {
-	if g.gate == nil || g.throttle == nil || g.gate.Wait(g.closed) != nil {
-		return nil
-	}
-	w := g.throttle.TakeWire(msg.CampaignID, len(msg.Parts))
-	if w == nil {
-		return nil
-	}
-	return func() { w(g.closed) }
-}
-
 const (
 	wantedFor = 5 * time.Second        // how long it is known that a message is still wanted
 	soon      = 100 * time.Millisecond // an SMS that leaves later than this after its turn needs a new one
@@ -249,6 +235,7 @@ const (
 // pass waits until one SMS of the message may leave.
 func (g *InProcessGateway) pass(ctx context.Context, msg *pipeline.SendSMSMessage) error {
 	var known time.Time
+	slow := false // the question took long once, and it got a new turn for it
 	for {
 		if g.gate != nil && g.gate.Wait(g.closed) != nil {
 			return errStopping
@@ -264,7 +251,9 @@ func (g *InProcessGateway) pass(ctx context.Context, msg *pipeline.SendSMSMessag
 			known = time.Now()
 		}
 		// The SMSC can have filled up while this SMS waited for its turn.
-		if time.Since(turn) < soon && (g.gate == nil || g.gate.Open()) {
+		if late := time.Since(turn) > soon; late && !slow {
+			slow = true
+		} else if g.gate == nil || g.gate.Open() {
 			return nil
 		}
 	}

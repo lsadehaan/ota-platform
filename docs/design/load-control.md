@@ -48,9 +48,10 @@ too, like those of a link that is down, so that a pause or an abort applies to t
 The value counts a message when it is accepted. So the engine sees what its own SMS do within a round trip, and at most one
 SMPP window too many goes out per engine. Several engines see the same value and need not know of each other.
 
-SMS that waited leave at the rate cap and at the rate of their campaign, not all at once (`Throttle.WaitWire`,
-`TakeWire`): their cards had passed both long before. An SMS that is too early for its campaign gives its sender free
-for other campaigns. The load is looked at again when an SMS had to wait for its turn.
+SMS that waited leave at the rate cap, not all at once (`Throttle.WaitWire`): their cards had passed the cap long before.
+The load is looked at again when an SMS had to wait for its turn. A campaign with a rate of its own gets no new cards
+while a second's worth of its messages could not leave (`Throttle.Wait`), so after a hold at most about that much goes
+faster than its rate.
 
 An SMS that waited is not sent if its campaign was aborted, or if its card is with another engine that has given up on it.
 

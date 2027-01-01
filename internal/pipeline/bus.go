@@ -90,7 +90,7 @@ func NewBus(cfg BusConfig) *Bus {
 		ActivateCh:    make(chan CardEvent, cfg.Events),
 		FollowUps:     NewEventQueue(),
 		SendSMSCh:     make(chan SendSMSMessage, cfg.Events),
-		Outbox:        &Outbox{},
+		Outbox:        NewOutbox(),
 		DLRCh:         make(chan CardEvent),
 		MOCh:          make(chan CardEvent),
 		MessageLog:    msgLog,

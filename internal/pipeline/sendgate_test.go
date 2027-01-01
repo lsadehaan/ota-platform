@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -180,40 +181,28 @@ func TestWaitWireKeepsTheCap(t *testing.T) {
 	t.Fatal("does not stop")
 }
 
-// What piled up of a campaign leaves at the campaign's rate, and does not hold up
-// the others meanwhile.
-func TestTakeWireKeepsTheCampaignsRate(t *testing.T) {
-	th := NewThrottle()
-	th.Set("slow", 50)
-	if th.TakeWire("other", 1) != nil {
+// A campaign with a rate gets no more slots while a second's worth of its
+// messages could not leave yet.
+func TestWaitForRoom(t *testing.T) {
+	th, o := NewThrottle(), NewOutbox()
+	th.SetOutbox(o)
+	th.Set("slow", 5)
+	for i := range 6 {
+		o.Add(fmt.Sprint(i), "slow", 1)
+		o.Add(fmt.Sprint(i), "slow", 1) // a repeated one counts once
+		o.Add(fmt.Sprint("x", i), "other", 9)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*roomCheck)
+	defer cancel()
+	if th.Wait(ctx, "other", 1, 0) != nil {
 		t.Fatal("a campaign without a rate waits")
 	}
-	var wait func(<-chan struct{}) bool
-	now := 0
-	for range 30 {
-		if wait = th.TakeWire("slow", 1); wait == nil {
-			now++
-		}
+	if th.Wait(ctx, "slow", 1, 0) == nil {
+		t.Fatal("it does not wait")
 	}
-	if now > 5 {
-		t.Fatalf("%d SMS at once at 50 per second", now)
-	}
-	start := time.Now()
-	if !wait(nil) || time.Since(start) < 400*time.Millisecond {
-		t.Fatalf("the 30th SMS left after %v", time.Since(start))
-	}
-	if th.TakeWire("slow", 100) != nil { // the next one waits for its hundred SMS
-		if wait = th.TakeWire("slow", 1); wait == nil {
-			t.Fatal("the SMS of a long command do not count")
-		}
-	}
-	stop := make(chan struct{})
-	close(stop)
-	if wait(stop) {
-		t.Fatal("does not stop")
-	}
-	th.Forget("slow")
-	if !wait(nil) {
-		t.Fatal("waits for a rate that is gone")
+	o.Done("0")
+	o.Done("0")
+	if err := th.Wait(context.Background(), "slow", 1, 0); err != nil || o.SMS("slow") != 5 {
+		t.Fatal(err, o.SMS("slow"))
 	}
 }

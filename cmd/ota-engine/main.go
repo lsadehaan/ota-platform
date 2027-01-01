@@ -27,6 +27,7 @@ import (
 	"ota-platform/internal/controlplane"
 	"ota-platform/internal/db"
 	"ota-platform/internal/derive"
+	"ota-platform/internal/execstate"
 	"ota-platform/internal/executor"
 	"ota-platform/internal/geo"
 	"ota-platform/internal/integration"
@@ -269,7 +270,8 @@ func run(ctx context.Context, logger *zap.Logger) error {
 		if err != nil {
 			return nil, err
 		}
-		return state == nil || state.LastMsgID == m.MsgID, nil // nil: not known yet
+		// nil: not known yet
+		return state == nil || state.LastMsgID == m.MsgID && !execstate.IsFinalStatus(state.Status), nil
 	})
 	// SMS wait at the gate while sending is switched off or there is no link.
 	linkGate := pipeline.NewLinkGate()
@@ -279,6 +281,7 @@ func run(ctx context.Context, logger *zap.Logger) error {
 		logger.Warn("send gate metrics", zap.Error(err))
 	}
 	gateway.SetPace(sendGate, throttle)
+	throttle.SetOutbox(bus.Outbox)
 	cardWorker.SetSMSLocator(gateway)
 	go cardWorker.RunSweeper(runCtx, cfg.sweepInterval)
 	go sendGate.Run(workersCtx) // the last SMS of a stop pass it too
@@ -343,23 +346,10 @@ func run(ctx context.Context, logger *zap.Logger) error {
 		senders.Add(1)
 		go func() {
 			defer senders.Done()
-			handle := func(msg pipeline.SendSMSMessage) {
+			send := func(msg pipeline.SendSMSMessage) {
 				if err := gateway.HandleSendSMS(context.WithoutCancel(sendersCtx), msg); err != nil {
 					logger.Warn("gateway send error", zap.Error(err))
 				}
-			}
-			send := func(msg pipeline.SendSMSMessage) {
-				wait := gateway.Later(&msg)
-				if wait == nil {
-					handle(msg)
-					return
-				}
-				senders.Add(1)
-				go func() {
-					defer senders.Done()
-					wait()
-					handle(msg)
-				}()
 			}
 			for {
 				select {

@@ -34,6 +34,7 @@ type receiptChecks struct {
 
 	mu    sync.Mutex
 	cards map[string]*receiptCheck // by campaign and card
+	first int                      // of the overdue cards, where to begin: the others were not asked about last time
 }
 
 type receiptCheck struct {
@@ -65,7 +66,13 @@ func newReceiptChecks(l SMSLocator, limit time.Duration, expired func(OverdueCar
 func (r *receiptChecks) look(ctx context.Context, overdue []OverdueCard, now time.Time) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for _, o := range overdue {
+	from, full := 0, false
+	if len(overdue) > 0 {
+		from = r.first % len(overdue)
+	}
+	for i := range overdue {
+		i = (from + i) % len(overdue)
+		o := overdue[i]
 		key := o.CampaignID + "/" + o.CardID
 		c := r.cards[key]
 		if c == nil || c.msgID != o.MsgID {
@@ -73,13 +80,14 @@ func (r *receiptChecks) look(ctx context.Context, overdue []OverdueCard, now tim
 			r.cards[key] = c
 		}
 		c.seen = true
-		if c.busy || now.Before(c.next) {
+		if full || c.busy || now.Before(c.next) {
 			continue
 		}
 		select {
 		case r.slots <- struct{}{}:
 		default:
-			continue // next time
+			full, r.first = true, i // next time
+			continue
 		}
 		c.busy = true
 		go func() {

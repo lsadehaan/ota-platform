@@ -24,7 +24,7 @@ func (p *SMSProducer) Publish(ctx context.Context, message interface{}) error {
 	if !ok {
 		return fmt.Errorf("SMSProducer: expected SendSMSMessage, got %T", message)
 	}
-	p.outbox.Add(msg.MsgID)
+	p.outbox.Add(msg.MsgID, msg.CampaignID, len(msg.Parts))
 	select {
 	case p.ch <- msg:
 		return nil
