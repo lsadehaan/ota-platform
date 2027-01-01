@@ -471,6 +471,8 @@ func (s *Store) GroupEndpoint(ctx context.Context, groupID string) (*Endpoint, e
 	return &e, nil
 }
 
+var errNoPlan = errors.New("scp81: the campaign has no SCP81 plan")
+
 // PlanFor loads the SCP81 plan of a campaign.
 func (s *Store) PlanFor(ctx context.Context, campaignID string) (*Plan, error) {
 	var row struct {
@@ -484,7 +486,7 @@ func (s *Store) PlanFor(ctx context.Context, campaignID string) (*Plan, error) {
 		SCP81 *Plan `json:"scp81"`
 	}
 	if len(raw) == 0 || json.Unmarshal(raw, &tp) != nil || tp.SCP81 == nil {
-		return nil, fmt.Errorf("scp81: campaign %s has no SCP81 plan", campaignID)
+		return nil, fmt.Errorf("%w: %s", errNoPlan, campaignID)
 	}
 	if err := tp.SCP81.Validate(); err != nil {
 		return nil, err
@@ -512,6 +514,13 @@ type SessionRecord struct {
 	Error        *string         `json:"error"`
 	CreatedAt    time.Time       `json:"created_at"`
 	FinishedAt   *time.Time      `json:"finished_at"`
+}
+
+// hadSession reports whether the trigger has led to a session.
+func (s *Store) hadSession(ctx context.Context, cardID, msgID string) (bool, error) {
+	var had bool
+	err := s.db.WithContext(ctx).Raw(`SELECT EXISTS (SELECT 1 FROM scp81_sessions WHERE card_id = ? AND trigger_msg_id = ?)`, cardID, msgID).Scan(&had).Error
+	return had, err
 }
 
 func (s *Store) insertSession(ctx context.Context, sess *session) error {

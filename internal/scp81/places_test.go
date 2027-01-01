@@ -14,7 +14,7 @@ import (
 // and the planner of their campaign waits with them.
 func TestPlaces(t *testing.T) {
 	rec := &recorder{}
-	m := NewManager(&Config{MaxSessions: 2}, nil, keystore.NewStore(nil, testWrapper(t), nil), nil, rec, testLogger(t))
+	m := NewManager(&Config{MaxSessions: 2, MaxWaiting: 40, AnswerTimeout: time.Minute}, nil, keystore.NewStore(nil, testWrapper(t), nil), nil, rec, testLogger(t))
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go m.callLine(ctx)
@@ -42,7 +42,7 @@ func TestPlaces(t *testing.T) {
 	}
 	// A card that has a session keeps its place for another trigger.
 	m.mu.Lock()
-	m.pending["card1"] = &pending{}
+	m.waiting.add(&pending{cardID: "card1", created: time.Now()})
 	m.mu.Unlock()
 	done[0]()
 	if d, ok := m.Admit(act(1)); !ok {
@@ -93,7 +93,7 @@ func TestPlaces(t *testing.T) {
 	// card4 comes too late and another card took its place: it is the next.
 	m.mu.Lock()
 	m.called["card4"] = calledCard{"camp", time.Now().Add(-placeKept)}
-	m.pending["card2"] = &pending{}
+	m.waiting.add(&pending{cardID: "card2", created: time.Now()})
 	m.mu.Unlock()
 	if _, ok := m.Admit(act(4)); ok {
 		t.Fatal("card4 got a place too many")
@@ -112,14 +112,14 @@ func TestPlaces(t *testing.T) {
 // An aborted campaign gives back the places of its cards; one that started
 // after the campaigns were read keeps them.
 func TestPlacesOfEndedCampaigns(t *testing.T) {
-	m := NewManager(&Config{MaxSessions: 3}, nil, keystore.NewStore(nil, testWrapper(t), nil), nil, &recorder{}, testLogger(t))
+	m := NewManager(&Config{MaxSessions: 3, MaxWaiting: 60, AnswerTimeout: time.Minute}, nil, keystore.NewStore(nil, testWrapper(t), nil), nil, &recorder{}, testLogger(t))
 	now := time.Now()
-	m.pending["a"] = &pending{campaignID: "aborted", created: now.Add(-time.Second)}
-	m.pending["b"] = &pending{campaignID: "running", created: now.Add(-time.Second)}
-	m.pending["c"] = &pending{campaignID: "new", created: now.Add(time.Second)}
+	m.waiting.add(&pending{cardID: "a", campaignID: "aborted", created: now.Add(-time.Second)})
+	m.waiting.add(&pending{cardID: "b", campaignID: "running", created: now.Add(-time.Second)})
+	m.waiting.add(&pending{cardID: "c", campaignID: "new", created: now.Add(time.Second)})
 	m.KeepCampaigns(map[string]bool{"running": true}, now)
-	if m.pending["a"] != nil || m.pending["b"] == nil || m.pending["c"] == nil {
-		t.Fatalf("kept %v", m.pending)
+	if w := m.waiting.byCard; w["a"] != nil || w["b"] == nil || w["c"] == nil {
+		t.Fatalf("kept %v", m.waiting.byCard)
 	}
 }
 
@@ -127,9 +127,9 @@ func TestPlacesOfEndedCampaigns(t *testing.T) {
 // stopped campaign take no places from the others.
 func TestLineOfStoppedCampaign(t *testing.T) {
 	rec := &recorder{}
-	m := NewManager(&Config{MaxSessions: 1}, nil, keystore.NewStore(nil, testWrapper(t), nil), nil, rec, testLogger(t))
+	m := NewManager(&Config{MaxSessions: 1, MaxWaiting: 20, AnswerTimeout: time.Minute}, nil, keystore.NewStore(nil, testWrapper(t), nil), nil, rec, testLogger(t))
 	m.SetRunning(func(_ context.Context, id string) bool { return id == "running" })
-	m.pending["busy"] = &pending{campaignID: "running"}
+	m.waiting.add(&pending{cardID: "busy", campaignID: "running", created: time.Now()})
 	for i := range 100 {
 		for retry := range 2 {
 			if _, ok := m.Admit(pipeline.CardEvent{CampaignID: "stopped", CardID: fmt.Sprint(i), RetryCount: retry}); ok {
@@ -139,11 +139,15 @@ func TestLineOfStoppedCampaign(t *testing.T) {
 	}
 	m.Admit(pipeline.CardEvent{CampaignID: "running", CardID: "moved"})
 	m.Admit(pipeline.CardEvent{CampaignID: "running", CardID: "next"})
+	m.waiting.add(&pending{cardID: "moved"})
 	m.ForgetCards(func(id string) bool { return id == "moved" })
+	if m.waiting.byCard["moved"] != nil {
+		t.Fatal("the trigger of a card of another engine is kept")
+	}
 	if len(m.line) != 101 || m.line[0].ev.RetryCount != 1 {
 		t.Fatalf("%d cards in the line", len(m.line))
 	}
-	delete(m.pending, "busy")
+	m.waiting.drop("busy")
 	m.called["x"] = calledCard{"stopped", time.Now()}
 	time.Sleep(20 * time.Millisecond) // coarse clocks
 	m.dropStopped(context.Background())

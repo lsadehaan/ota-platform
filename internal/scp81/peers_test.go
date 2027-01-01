@@ -71,14 +71,17 @@ func TestCardConnectsToAnotherEngine(t *testing.T) {
 	owner, front := newFront(t)
 	owner.trigger("11111111-1111-1111-1111-111111111111")
 	id := uuid.MustParse(owner.cardID)
-	if busy := owner.m.Busy(); len(busy) != 1 || !busy[cardgroup.Of(id)] {
-		t.Fatalf("busy groups %v", busy)
+	if busy := owner.m.Busy(); len(busy) != 0 {
+		t.Fatalf("busy groups before the card connects: %v", busy)
 	}
 	tk, _ := front.handshake(front.identity(0x40))
 	c := front.connect(tk)
 	r := c.mustPost("/scp81/admin", nil, nil)
 	if r.status != 200 {
 		t.Fatalf("first reply %d", r.status)
+	}
+	if busy := owner.m.Busy(); len(busy) != 1 || !busy[cardgroup.Of(id)] {
+		t.Fatalf("busy groups %v", busy)
 	}
 	h, b := results(scp81.ContentTypeRAMResp, expanded.RAPDU{Data: mustHex("E012C00401400188"), SW: 0x9000})
 	r = c.mustPost(r.header.Get("X-Admin-Next-URI"), h, b)
@@ -149,7 +152,9 @@ func TestOwnerOfTheCardIsGone(t *testing.T) {
 	if _, err := c.post("/scp81/admin", nil, nil); err == nil {
 		t.Fatal("the card got an answer")
 	}
-	if len(owner.m.Busy()) != 1 {
+	owner.m.mu.Lock()
+	defer owner.m.mu.Unlock()
+	if owner.m.waiting.byCard[owner.cardID] == nil {
 		t.Fatal("the session no longer waits")
 	}
 }

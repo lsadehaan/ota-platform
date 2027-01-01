@@ -33,9 +33,9 @@
 #include <netinet/tcp.h>
 #include <poll.h>
 #include <pthread.h>
+#include <semaphore.h>
 #include <signal.h>
 #include <stdarg.h>
-#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -63,7 +63,7 @@ static struct {
 	int allow_null;
 } cfg = {.listen = "127.0.0.1:8443", .max_conns = 1024, .handshake_ms = 10000, .idle_ms = 60000};
 
-static atomic_int active_conns;
+static sem_t free_conns;
 static SSL_CTX *ctx;
 
 struct conn {
@@ -475,7 +475,7 @@ done:
 	SSL_free(ssl);
 	close(c->fd);
 	free(c);
-	atomic_fetch_sub(&active_conns, 1);
+	sem_post(&free_conns);
 	ERR_clear_error();
 	return NULL;
 }
@@ -500,7 +500,7 @@ static int listen_on(const char *hostport)
 	int one = 1;
 	if (fd >= 0) {
 		setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
-		if (bind(fd, ai->ai_addr, ai->ai_addrlen) < 0 || listen(fd, 128) < 0) {
+		if (bind(fd, ai->ai_addr, ai->ai_addrlen) < 0 || listen(fd, SOMAXCONN) < 0) {
 			close(fd);
 			fd = -1;
 		}
@@ -516,7 +516,8 @@ static void usage(void)
 		"                  [--handshake-timeout SEC] [--idle-timeout SEC] [--allow-null]\n"
 		"  --socket-dir         the engine's SCP81_SOCKET_DIR (key.sock, admin.sock)\n"
 		"  --listen             TCP address cards connect to (default 127.0.0.1:8443)\n"
-		"  --max-conns          connections at a time, default 1024; the others are closed at once\n"
+		"  --max-conns          connections at a time, default 1024; the next ones wait to be\n"
+		"                       accepted\n"
 		"  --allow-null         also offer PSK-NULL-SHA256 (lab only: no encryption)\n");
 	exit(2);
 }
@@ -603,13 +604,23 @@ int main(int argc, char **argv)
 	pthread_attr_t attr;
 	pthread_attr_init(&attr);
 	pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+	sem_init(&free_conns, 0, (unsigned)cfg.max_conns);
 	for (;;) {
+		/* Above max_conns cards wait in the kernel's accept queue: many at
+		 * once take longer, none is turned away. */
+		if (sem_trywait(&free_conns) < 0) {
+			logf_("all %d connections are in use, the next ones wait", cfg.max_conns);
+			while (sem_wait(&free_conns) < 0)
+				; /* EINTR */
+		}
 		struct sockaddr_storage ss;
 		socklen_t sl = sizeof ss;
 		int fd = accept4(lfd, (struct sockaddr *)&ss, &sl, SOCK_CLOEXEC);
 		if (fd < 0) {
-			if (errno == EINTR || errno == ECONNABORTED || errno == EMFILE || errno == ENFILE)
+			if (errno == EINTR || errno == ECONNABORTED || errno == EMFILE || errno == ENFILE) {
+				sem_post(&free_conns);
 				continue;
+			}
 			fprintf(stderr, "scp81-tlsd: accept: %s\n", strerror(errno));
 			return 1;
 		}
@@ -624,15 +635,9 @@ int main(int argc, char **argv)
 			inet_ntop(AF_INET6, &a->sin6_addr, addr, sizeof addr);
 			port = ntohs(a->sin6_port);
 		}
-		if (atomic_fetch_add(&active_conns, 1) >= cfg.max_conns) {
-			atomic_fetch_sub(&active_conns, 1);
-			logf_("peer=%s:%d refused: %d connections open", addr, port, cfg.max_conns);
-			close(fd);
-			continue;
-		}
 		struct conn *c = calloc(1, sizeof *c);
 		if (!c) {
-			atomic_fetch_sub(&active_conns, 1);
+			sem_post(&free_conns);
 			close(fd);
 			continue;
 		}
@@ -645,7 +650,7 @@ int main(int argc, char **argv)
 		setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
 		pthread_t th;
 		if (pthread_create(&th, &attr, serve, c) != 0) {
-			atomic_fetch_sub(&active_conns, 1);
+			sem_post(&free_conns);
 			close(fd);
 			free(c);
 		}

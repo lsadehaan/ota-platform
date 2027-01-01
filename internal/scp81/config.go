@@ -59,9 +59,16 @@ type Config struct {
 	// ResumeWindow is how long an interrupted session waits for the card to
 	// come back with X-Admin-Resume (Amendment B 3.5).
 	ResumeWindow time.Duration
-	// MaxSessions is how many cards at a time may have been sent a trigger and
-	// not connected yet, or have a session. The others wait.
+	// MaxSessions is how many cards at a time may have a session or be expected
+	// to connect now. The others wait, their trigger unsent.
 	MaxSessions int
+	// MaxWaiting is how many cards at a time may have been sent a trigger and
+	// not connected. All of them could connect at once.
+	MaxWaiting int
+	// AnswerTimeout is how long the executor waits for the receipt of a trigger
+	// whose SMS is on its way. A card without a connection after that time has
+	// its phone off, or is given up.
+	AnswerTimeout time.Duration
 	// RFMAID is the default RFM application AID for the scp81_rfm_*
 	// templates (X-Admin-Targeted-Application).
 	RFMAID []byte
@@ -87,6 +94,7 @@ func ConfigFromEnv() (*Config, error) {
 		SessionTimeout: 5 * time.Minute,
 		ResumeWindow:   time.Minute,
 		MaxSessions:    256,
+		AnswerTimeout:  2 * time.Minute,
 	}
 	switch os.Getenv("SCP81_AGENT_ID") {
 	case "", "on":
@@ -157,6 +165,12 @@ func ConfigFromEnv() (*Config, error) {
 	if v := os.Getenv("SCP81_MAX_SESSIONS"); v != "" {
 		if c.MaxSessions, err = strconv.Atoi(v); err != nil || c.MaxSessions <= 0 {
 			return nil, fmt.Errorf("SCP81_MAX_SESSIONS must be positive")
+		}
+	}
+	c.MaxWaiting = 20 * c.MaxSessions
+	if v := os.Getenv("SCP81_MAX_WAITING"); v != "" {
+		if c.MaxWaiting, err = strconv.Atoi(v); err != nil || c.MaxWaiting < c.MaxSessions {
+			return nil, fmt.Errorf("SCP81_MAX_WAITING must be at least SCP81_MAX_SESSIONS (%d)", c.MaxSessions)
 		}
 	}
 	if v := os.Getenv("SCP81_RFM_AID"); v != "" {

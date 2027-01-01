@@ -90,6 +90,9 @@ func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s, code, why := m.sessionFor(r.Context(), ci, req)
 	if s == nil {
 		log.Info("scp81: no session for request", zap.Int("status", code), zap.String("reason", why))
+		if code == 0 {
+			panic(http.ErrAbortHandler) // closes the connection: the card tries again, as after any lost one
+		}
 		writeEnd(w, code)
 		return
 	}
@@ -304,15 +307,18 @@ func (m *Manager) attach(ci *ConnInfo, s *session, r *adminRequest) (*session, i
 func (m *Manager) firstRequest(ctx context.Context, ci *ConnInfo, r *adminRequest) (*session, int, string) {
 	card := ci.Ref.CardID
 	isFirst := r.path == m.cfg.AdminPath && !r.resume && r.protocolOK
-	if p := m.pending[card]; p != nil && isFirst {
-		delete(m.pending, card)
-		ns := m.newSession(p, ci, r.from)
-		m.sessions[card] = ns
-		m.mu.Unlock()
-		m.startSession(ctx, ns, true)
-		return ns, 0, ""
-	}
 	m.mu.Unlock()
+	if isFirst {
+		ns, err := m.begin(ctx, ci, r)
+		if err != nil {
+			m.logger.Warn("scp81: cannot start the card's session now, its connection is closed", zap.String("card_id", card), zap.Error(err))
+			return nil, 0, "not possible now"
+		}
+		if ns != nil {
+			m.startSession(ctx, ns, true)
+			return ns, 0, ""
+		}
+	}
 	switch {
 	case isFirst:
 		return nil, http.StatusNoContent, "no admin session is waiting for this card"
@@ -321,6 +327,48 @@ func (m *Manager) firstRequest(ctx context.Context, ci *ConnInfo, r *adminReques
 	default:
 		return nil, http.StatusBadRequest, "no session for this request (ended, expired or never started)"
 	}
+}
+
+// begin creates the session for the trigger that the card was sent, nil if there
+// is none. The card stays with this engine meanwhile; afterwards its session
+// keeps it here (Busy).
+func (m *Manager) begin(ctx context.Context, ci *ConnInfo, r *adminRequest) (*session, error) {
+	card := ci.Ref.CardID
+	leave, ok := m.enter(card)
+	if !ok {
+		return nil, errors.New("another engine takes the card over")
+	}
+	defer leave()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	p := m.waiting.byCard[card]
+	if p == nil {
+		// The executor can end the wait while the database is read.
+		m.recalls[card] = true
+		m.mu.Unlock()
+		found, err := m.recall(ctx, card)
+		m.mu.Lock()
+		still := m.recalls[card]
+		delete(m.recalls, card)
+		if err != nil {
+			return nil, err
+		}
+		if p = m.waiting.byCard[card]; p == nil && found != nil && still {
+			p = found
+			m.waiting.add(p)
+			m.waiting.age(time.Now(), m.cfg.AnswerTimeout)
+		}
+	}
+	if p == nil {
+		return nil, nil
+	}
+	if m.sessions[card] != nil {
+		return nil, errors.New("the card has another connection that was faster")
+	}
+	m.waiting.connected(p, time.Now())
+	ns := m.newSession(p, ci, r.from)
+	m.sessions[card] = ns
+	return ns, nil
 }
 
 func (m *Manager) startSession(ctx context.Context, s *session, announce bool) {

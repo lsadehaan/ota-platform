@@ -9,9 +9,10 @@ import (
 	"ota-platform/internal/pipeline"
 )
 
-// Places: an engine has MaxSessions places for cards that were sent a trigger
-// or have a session open. A card that finds none waits, its trigger unsent, and
-// its activation comes again when there is one. The planner sends no more cards
+// Places: an engine has MaxSessions places for cards that have a session open or
+// are expected to connect now (waiting.go). A card that finds none, or too many
+// other cards that were sent a trigger and did not connect, waits, its trigger
+// unsent, and its activation comes again when there is a place. The planner sends no more cards
 // of a campaign while some of it wait, so the line stays as short as what was
 // already on its way.
 
@@ -46,7 +47,7 @@ func (m *Manager) Admit(ev pipeline.CardEvent) (done func(), ok bool) {
 	_, called := m.called[ev.CardID]
 	delete(m.called, ev.CardID)
 	// Nobody passes those in the line.
-	if !m.holds(ev.CardID) && (m.used(time.Now()) >= m.cfg.MaxSessions || !called && len(m.line) > 0) {
+	if !m.holds(ev.CardID) && (m.free(time.Now()) <= 0 || !called && len(m.line) > 0) {
 		// It is later than its slot in the campaign's rate by then: Held gets
 		// it a new one.
 		ev.Taken, ev.Held = nil, true
@@ -69,13 +70,16 @@ func (m *Manager) Admit(ev pipeline.CardEvent) (done func(), ok bool) {
 	}, true
 }
 
-// holds: the card has a place. used: how many are taken. Called with mu held.
+// holds: the card has a place. free: how many more cards can be sent a trigger.
+// Called with mu held.
 func (m *Manager) holds(cardID string) bool {
-	return m.pending[cardID] != nil || m.sessions[cardID] != nil
+	p := m.waiting.byCard[cardID]
+	return p != nil && p.stage == expected || m.sessions[cardID] != nil
 }
 
-func (m *Manager) used(now time.Time) int {
-	n := len(m.pending) + len(m.sessions) + len(m.admitted)
+func (m *Manager) free(now time.Time) int {
+	m.waiting.age(now, m.cfg.AnswerTimeout)
+	n := m.waiting.count[expected] + len(m.admitted) // cards that will connect
 	for id, c := range m.called {
 		switch age := now.Sub(c.at); {
 		case age < placeKept:
@@ -84,7 +88,7 @@ func (m *Manager) used(now time.Time) int {
 			delete(m.called, id)
 		}
 	}
-	return n
+	return min(m.cfg.MaxSessions-len(m.sessions), m.cfg.MaxWaiting-m.waiting.count[late]) - n
 }
 
 // WaitLine blocks while cards of the campaign wait for a place (the planner).
@@ -133,12 +137,17 @@ func (m *Manager) dropStopped(ctx context.Context) {
 }
 
 // ForgetCards takes the cards that gone names out of the line: another engine has
-// them now. Cards with a trigger or session stay until those end (Busy).
+// them now. Cards with a session stay until it ends (Busy).
 func (m *Manager) ForgetCards(gone func(cardID string) bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.line = slices.DeleteFunc(m.line, func(w waitingCard) bool { return gone(w.ev.CardID) })
 	maps.DeleteFunc(m.called, func(id string, _ calledCard) bool { return gone(id) })
+	for id := range m.waiting.byCard {
+		if gone(id) {
+			m.waiting.drop(id)
+		}
+	}
 }
 
 // KeepCampaigns drops the triggers of campaigns that were not among the running
@@ -147,9 +156,9 @@ func (m *Manager) ForgetCards(gone func(cardID string) bool) {
 func (m *Manager) KeepCampaigns(live map[string]bool, asOf time.Time) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for id, p := range m.pending {
+	for id, p := range m.waiting.byCard {
 		if !live[p.campaignID] && p.created.Before(asOf) {
-			delete(m.pending, id)
+			m.waiting.drop(id)
 		}
 	}
 }
@@ -170,7 +179,7 @@ func (m *Manager) callLine(ctx context.Context) {
 		now := time.Now()
 		n := 0
 		if len(m.line) > 0 {
-			n = min(len(m.line), max(0, m.cfg.MaxSessions-m.used(now)))
+			n = min(len(m.line), max(0, m.free(now)))
 		}
 		called := m.line[:n:n]
 		if m.line = m.line[n:]; len(m.line) == 0 {

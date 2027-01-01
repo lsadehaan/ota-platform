@@ -48,7 +48,7 @@ type Manager struct {
 	// mu guards the maps. Lock order: session.mu, then mu; mu is never held
 	// while waiting for a session's lock.
 	mu       sync.Mutex
-	pending  map[string]*pending // trigger sent, by card ID
+	waiting  waiting             // trigger sent, not connected (waiting.go)
 	sessions map[string]*session // connected or interrupted, by card ID
 	// ending counts, by card ID, the sessions whose end the executor has not
 	// taken yet.
@@ -59,6 +59,9 @@ type Manager struct {
 	line     []waitingCard         // waiting for a place
 	called   map[string]calledCard // called from the line, a place is kept, by card ID
 	running  func(ctx context.Context, campaignID string) bool
+	waited   func(ctx context.Context, cardID string) *Waited
+	recalls  map[string]bool // being looked up (recall), false: the executor ended the wait
+	enter    func(cardID string) (leave func(), ok bool)
 }
 
 type planEntry struct {
@@ -72,14 +75,17 @@ type pending struct {
 	plan                      *Plan
 	created                   time.Time
 	failedHandshakes          int // TLS handshakes with the card's key that failed (telemetry)
+	stage                     stage
 }
 
 // NewManager creates the manager.
 func NewManager(cfg *Config, db *gorm.DB, keys *keystore.Store, psk keystore.PSKProvider, events Publisher, logger *zap.Logger) *Manager {
 	return &Manager{cfg: cfg, store: NewStore(db, keys), psk: psk, events: events, logger: logger,
-		pending: map[string]*pending{}, sessions: map[string]*session{}, ending: map[string]int{}, plans: map[string]*planEntry{},
+		waiting: newWaiting(), sessions: map[string]*session{}, ending: map[string]int{}, plans: map[string]*planEntry{},
 		admitted: map[string]struct{}{}, called: map[string]calledCard{},
-		running: func(context.Context, string) bool { return true }}
+		running: func(context.Context, string) bool { return true },
+		waited:  func(context.Context, string) *Waited { return nil },
+		recalls: map[string]bool{}, enter: func(string) (func(), bool) { return func() {}, true }}
 }
 
 // Store returns the manager's store (for the API).
@@ -220,7 +226,7 @@ func (m *Manager) PrepareTrigger(ctx context.Context, campaignID, cardID, msgID 
 	m.mu.Lock()
 	old := m.sessions[cardID]
 	delete(m.sessions, cardID)
-	m.pending[cardID] = &pending{campaignID: campaignID, cardID: cardID, msgID: msgID, attempt: attempt + 1, plan: plan, created: time.Now()}
+	m.waiting.add(&pending{campaignID: campaignID, cardID: cardID, msgID: msgID, attempt: attempt + 1, plan: plan, created: time.Now()})
 	m.mu.Unlock()
 	if old != nil {
 		old.abandon("replaced by a new trigger")
@@ -232,8 +238,11 @@ func (m *Manager) PrepareTrigger(ctx context.Context, campaignID, cardID, msgID 
 // campaign or gets another trigger, so its pending or open session goes.
 func (m *Manager) Release(campaignID, cardID string) {
 	m.mu.Lock()
-	if p := m.pending[cardID]; p != nil && p.campaignID == campaignID {
-		delete(m.pending, cardID)
+	if m.recalls[cardID] {
+		m.recalls[cardID] = false
+	}
+	if p := m.waiting.byCard[cardID]; p != nil && p.campaignID == campaignID {
+		m.waiting.drop(cardID)
 	}
 	s := m.sessions[cardID]
 	if s != nil && s.p.campaignID == campaignID {
@@ -256,7 +265,7 @@ func (m *Manager) Release(campaignID, cardID string) {
 func (m *Manager) handshakeFailed(ref keystore.KeyRef, reason string) {
 	m.mu.Lock()
 	n := 0
-	if p := m.pending[ref.CardID]; p != nil {
+	if p := m.waiting.byCard[ref.CardID]; p != nil {
 		p.failedHandshakes++
 		n = p.failedHandshakes
 	}

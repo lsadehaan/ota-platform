@@ -19,8 +19,9 @@ engine executor --SMPP (go-smsc)--> trigger SMS (SCP80, TAR B20100) --> card
   PSK-AES128-CBC-SHA256 and PSK-AES128-GCM-SHA256; PSK-NULL-SHA256 only with
   `--allow-null` (a lab flag, `@SECLEVEL=0`). No session tickets, no session cache, no
   renegotiation; max fragment length (RFC 6066) as the client asks, down to 512.
-  Handshake and idle timeouts and a connection cap (`--handshake-timeout`,
-  `--idle-timeout`, `--max-conns`).
+  Handshake and idle timeouts (`--handshake-timeout`, `--idle-timeout`). Above `--max-conns`
+  connections the next ones wait in the kernel's accept queue (`net.core.somaxconn`, 4,096 by
+  default); none is refused.
 - The PSK callback asks the engine over `key.sock` (`PSK <hex identity>` →
   `OK <ticket> <hex psk>` or `NO`); an unknown identity aborts the handshake. The PSK
   is cleansed after use and never logged; the identity is logged sanitised. A handshake
@@ -43,8 +44,9 @@ engine executor --SMPP (go-smsc)--> trigger SMS (SCP80, TAR B20100) --> card
 - With several engines each has a terminator of its own, and a card can connect to any of
   them. The engine it reaches passes the plain connection on to the engine that has the
   card, over a signed call ([tuning](tuning.md#several-engines)). An engine keeps a card as
-  long as it has a trigger or session under way; if the engine dies, the session is lost,
-  the card times out and gets a new trigger.
+  long as it has a session open; if the engine dies, the session is lost, the card times out
+  and gets a new trigger. A trigger is not lost: an engine that restarted or took the card
+  over finds it in the card's state when the card connects.
 - Both sockets live in `SCP81_SOCKET_DIR` (0700), mode 0600; the engine checks the
   peer uid with `SO_PEERCRED` (`SCP81_SIDECAR_UID`). A terminator under its own uid
   needs `SCP81_SOCKET_GID`, a group only the engine and the terminator share: the
@@ -99,7 +101,8 @@ SCP81 is on when `SCP81_SOCKET_DIR` is set.
 | `SCP81_BEARER`, `SCP81_BUFFER_SIZE`, `SCP81_APN` | OPEN CHANNEL parameters |
 | `SCP81_RETRY` | `<counter>/<delay s>` retry policy ('86') |
 | `SCP81_SESSION_TIMEOUT_SEC`, `SCP81_RESUME_WINDOW_SEC` | session deadline, resume window |
-| `SCP81_MAX_SESSIONS` | cards at a time, per engine, that were sent a trigger and have not connected yet or have a session open. The other cards of a campaign wait; none fails for it. Default 256. `--max-conns` of `scp81-tlsd` (1,024) must be higher: it closes what is over it, and those cards fail after the time for connecting. With everything on one server with 4 vCPU 1,000 was three times as fast as 256, and 2,000 no faster ([measured](benchmarks/2027-01-01-sms-and-scp81.md)). A card that never connects keeps its place for two minutes |
+| `SCP81_MAX_SESSIONS` | cards at a time, per engine, with a session open or expected to connect now. The other cards of a campaign wait without a trigger; none fails for it. Default 256. With everything on one server with 4 vCPU 1,000 was three times as fast as 256, and 2,000 no faster ([measured](benchmarks/2027-01-01-sms-and-scp81.md)). `--max-conns` of `scp81-tlsd` (1,024) should be higher, so that late cards find room too |
+| `SCP81_MAX_WAITING` | cards at a time, per engine, that were sent a trigger and have not connected. Default 20 times `SCP81_MAX_SESSIONS`. See [Cards that connect late or never](#cards-that-connect-late-or-never) |
 | `SCP81_RFM_AID` | default RFM application AID for the templates |
 | `SCP81_AGENT_ID` | `on` (default); `off` drops the SGP.02 Agent ID ('8B') |
 
@@ -116,6 +119,27 @@ the identity of that card, the session runs (`in_session`); the admin server sen
 plan's scripts, collects the responses and finishes the card `completed` or `failed`.
 A card that does not connect before the deadline fails; another attempt
 (`max_attempts`) sends a new trigger.
+
+### Cards that connect late or never
+
+Most cards connect within seconds after their trigger. Some never do: the phone has no data
+connection, or the card cannot open a channel. They fail after `ENGINE_RESPONSE_TIMEOUT_SEC`
+(120 s), and until then they must not keep the others waiting. So a card that was sent a trigger
+counts in one of three ways:
+
+| State | Counts for | Until |
+|---|---|---|
+| expected | `SCP81_MAX_SESSIONS`, as its session starts any moment | 95 % of the last 200 cards that connected did so in less time, plus a quarter. 30 seconds as long as fewer than 20 have connected |
+| late | `SCP81_MAX_WAITING` | the time limit for a receipt: `ENGINE_RESPONSE_TIMEOUT_SEC` after the trigger |
+| phone off | nothing: its SMS waits in the SMSC | it connects, or the SMSC gives up |
+
+A late card that connects gets its session at once, also above `SCP81_MAX_SESSIONS`. New triggers then wait until the
+number is below it again. In the worst case all late cards connect together. `scp81-tlsd` then serves `--max-conns` of
+them and the others wait for their turn. `SCP81_MAX_WAITING` keeps that wait bounded.
+
+Each engine counts its own cards, and only the triggers it sent itself: for two minutes after a restart or after it
+took cards over there can be up to twice as many late cards. `ota_scp81_cards{state}` shows them (`in_line`, `expected`, `late`, `phone_off`,
+`session`), and `ota_scp81_connect_time_seconds` how long a card is expected.
 
 Failures and recovery:
 
@@ -359,7 +383,7 @@ with independent TLS stacks. Every tool is required; a missing one fails the tes
 | `SCP81_TLSD` | the terminator binary |
 | `MBEDTLS_SSL_CLIENT2` | Mbed TLS 3.6 `programs/ssl/ssl_client2` |
 | `SCP81_PYTHON` | Python 3.13 or later (ssl PSK callbacks) |
-| `SCP81_INTEROP_ADDR`, `SCP81_INTEROP_NULL_ADDR` | listen addresses (default `127.0.0.1:18443`, `:18444`) |
+| `SCP81_INTEROP_ADDR`, `SCP81_INTEROP_NULL_ADDR`, `SCP81_INTEROP_FEW_ADDR` | listen addresses (default `127.0.0.1:18443`, `:18444`, `:18445`) |
 | `OPENSSL`, `GNUTLS_CLI` | default `openssl`, `gnutls-cli` |
 
 Cases:
@@ -374,6 +398,7 @@ Cases:
   (`protocol_version`); PSK-NULL-SHA256 gets alert 40 unless `--allow-null`; no
   session ID and no ticket in the ServerHello, and `gnutls-cli -r` gets a full
   handshake; client renegotiation is refused;
+- 50 connections to a terminator that takes two: the others wait, none is refused;
 - a record with a corrupted GCM tag after the first exchange
   (`cmd/scp81-tlsd/interop/corrupt_record.py`) gets alert 20 (`bad_record_mac`) and
   ends the session as a TLS failure, without a resume window;

@@ -400,7 +400,7 @@ func TestEndBeforeBindAndAfterClose(t *testing.T) {
 		}
 		e.noFinish(t, 50*time.Millisecond)
 		e.m.mu.Lock()
-		_, waiting := e.m.pending[e.cardID]
+		_, waiting := e.m.waiting.byCard[e.cardID]
 		e.m.mu.Unlock()
 		if !waiting {
 			t.Fatal("pending session consumed by a failed connection")
