@@ -240,7 +240,7 @@ func run(ctx context.Context, logger *zap.Logger) error {
 
 	// The engine as a stage of the SMS chain: how full it is (pipeline_stage_*).
 	var rateLimit atomic.Int64
-	go watchRunningCampaigns(runCtx, database, throttle, windows, &rateLimit, logger.Named("throttle"))
+	go watchRunningCampaigns(runCtx, database, throttle, windows, scpMgr, &rateLimit, logger.Named("throttle"))
 	cardWorker.SetLinkGate(linkGate)
 	plannerSvc.SetLinkGate(linkGate)
 	go controlplane.WatchSMSCLink(runCtx, database, linkGate, throttle, logger.Named("smsc-link"))
@@ -548,8 +548,9 @@ func (a *wsHubAdapter) BroadcastToCampaign(campaignID string, event *executor.WS
 // paused campaigns every 2 s: it hands them to the throttle and the windows (so a
 // change applies while the campaign runs, also when another engine made it)
 // and keeps rate up to date with the running ones' combined ceiling under the link's cap
-// (stagemetrics.CombinedRate).
-func watchRunningCampaigns(ctx context.Context, database *gorm.DB, throttle *pipeline.Throttle, windows *pipeline.SendWindows, rate *atomic.Int64, logger *zap.Logger) {
+// (stagemetrics.CombinedRate). The SCP81 server (nil: none) learns which
+// campaigns have ended.
+func watchRunningCampaigns(ctx context.Context, database *gorm.DB, throttle *pipeline.Throttle, windows *pipeline.SendWindows, scp *scp81.Manager, rate *atomic.Int64, logger *zap.Logger) {
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 	type row struct {
@@ -561,6 +562,7 @@ func watchRunningCampaigns(ctx context.Context, database *gorm.DB, throttle *pip
 	known := map[string]bool{}
 	for {
 		var rows []row
+		asOf := time.Now()
 		if err := database.WithContext(ctx).Model(&db.Campaign{}).Where("status IN ('running', 'paused')").
 			Select("id", "status", "throttle_sms_per_sec", "send_window").Scan(&rows).Error; err != nil {
 			if ctx.Err() == nil {
@@ -592,6 +594,9 @@ func watchRunningCampaigns(ctx context.Context, database *gorm.DB, throttle *pip
 				}
 			}
 			known = now
+			if scp != nil {
+				scp.KeepCampaigns(now, asOf)
+			}
 			rate.Store(stagemetrics.CappedRate(stagemetrics.CombinedRate(throttles), throttle.Cap()))
 		}
 		select {

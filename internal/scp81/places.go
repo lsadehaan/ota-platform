@@ -62,6 +62,19 @@ func (m *Manager) WaitLine(ctx context.Context, campaignID string) error {
 	}
 }
 
+// KeepCampaigns drops the triggers of campaigns that were not among the running
+// and paused ones read after asOf: nobody waits for the answer of an aborted
+// campaign's card. Open sessions end by themselves.
+func (m *Manager) KeepCampaigns(live map[string]bool, asOf time.Time) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for id, p := range m.pending {
+		if !live[p.campaignID] && p.created.Before(asOf) {
+			delete(m.pending, id)
+		}
+	}
+}
+
 // callLine publishes as many waiting events as there are places, first come
 // first served, until ctx ends. An event whose campaign stopped meanwhile takes
 // no place, so the next round goes on with those behind it.

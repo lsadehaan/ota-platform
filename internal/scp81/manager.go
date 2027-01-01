@@ -227,7 +227,7 @@ func (m *Manager) PrepareTrigger(ctx context.Context, campaignID, cardID, msgID 
 }
 
 // Release implements the executor's SCP81 hook: the card is final in the
-// campaign (or the campaign stopped), so its pending or open session goes.
+// campaign or gets another trigger, so its pending or open session goes.
 func (m *Manager) Release(campaignID, cardID string) {
 	m.mu.Lock()
 	if p := m.pending[cardID]; p != nil && p.campaignID == campaignID {

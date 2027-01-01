@@ -442,7 +442,7 @@ func (w *CardWorker) sendSMS(ctx context.Context, event *pipeline.CardEvent, out
 
 // handleActivate builds the OTA command for the given card step and stores the
 // card as sent; the caller hands the returned SMS to the gateway.
-func (w *CardWorker) handleActivate(ctx context.Context, event *pipeline.CardEvent) (*outgoingSMS, error) {
+func (w *CardWorker) handleActivate(ctx context.Context, event *pipeline.CardEvent) (out *outgoingSMS, err error) {
 	// 1. Only running campaigns send. Paused cards stay pending/queued; resume
 	// starts them again.
 	opStart := time.Now()
@@ -557,7 +557,12 @@ func (w *CardWorker) handleActivate(ctx context.Context, event *pipeline.CardEve
 		if !ok {
 			return nil, nil // it waits, nothing stored and no counter used
 		}
-		defer done()
+		defer func() {
+			done()
+			if out == nil { // no trigger goes out
+				w.scp81.Release(event.CampaignID, event.CardID)
+			}
+		}()
 	}
 	var counterVal int64
 	var mayHaveRun []string
@@ -1185,6 +1190,11 @@ func (w *CardWorker) retryOrFail(ctx context.Context, campaignID, cardID, errTex
 	campaignCtx, err := w.loadCampaignContext(ctx, campaignID)
 	if err != nil {
 		return fmt.Errorf("load campaign context: %w", err)
+	}
+	// The card waits for a new trigger, so it gives back its place: another
+	// card can be sent one, also while the campaign is paused.
+	if campaignCtx.params.CampaignType == "scp81" && w.scp81 != nil {
+		w.scp81.Release(campaignID, cardID)
 	}
 	if why != sentOrLost {
 		wait, ok := linkRecheck, true // then it waits at the link gate

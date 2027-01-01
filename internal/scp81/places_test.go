@@ -78,3 +78,17 @@ func TestPlaces(t *testing.T) {
 		}
 	}
 }
+
+// An aborted campaign gives back the places of its cards; one that started
+// after the campaigns were read keeps them.
+func TestPlacesOfEndedCampaigns(t *testing.T) {
+	m := NewManager(&Config{MaxSessions: 3}, nil, keystore.NewStore(nil, testWrapper(t), nil), nil, &recorder{}, testLogger(t))
+	now := time.Now()
+	m.pending["a"] = &pending{campaignID: "aborted", created: now.Add(-time.Second)}
+	m.pending["b"] = &pending{campaignID: "running", created: now.Add(-time.Second)}
+	m.pending["c"] = &pending{campaignID: "new", created: now.Add(time.Second)}
+	m.KeepCampaigns(map[string]bool{"running": true}, now)
+	if m.pending["a"] != nil || m.pending["b"] == nil || m.pending["c"] == nil {
+		t.Fatalf("kept %v", m.pending)
+	}
+}

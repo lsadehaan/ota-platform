@@ -244,30 +244,60 @@ func TestUndecodableAnswer(t *testing.T) {
 }
 
 // An SCP81 trigger changes nothing on the card: a resend is a new trigger, and
-// a card that never connects is failed.
+// a card that never connects is failed. While it waits for the next trigger it
+// has no place, also in a paused campaign.
 func TestSCP81Trigger(t *testing.T) {
 	h := newHarness(t, 2, "camp")
 	h.command(noResponse)
 	h.coord.params["camp"].CampaignType = "scp81"
-	h.w.SetSCP81(fakeSCP81{})
+	scp := &fakeSCP81{}
+	h.w.SetSCP81(scp)
 	h.activate("camp", "card1", 0)
 	first := h.packets()
 	h.receipt("UNKNOWN")
 	h.expect("awaiting_session", "")
+	if !scp.place {
+		t.Fatal("no place while its session is awaited")
+	}
+	h.coord.status["camp"] = "paused"
 	h.timeoutNow()
+	if scp.place {
+		t.Fatal("it kept its place after the timeout")
+	}
+	h.coord.status["camp"] = "running"
+	scp.full = true
 	h.resend()
+	h.expect("pending", "")
+	if len(h.packets()) != 0 || scp.waiting != 1 {
+		t.Fatal("it did not wait for a place")
+	}
+	scp.full = false
+	h.activate("camp", "card1", 1)
 	if second := h.packets(); len(second) != 1 || second[0] == first[0] {
 		t.Fatal("the old trigger was sent again")
 	}
 	h.timeoutNow()
 	h.expect("failed", "no delivery report")
+	if scp.place {
+		t.Fatal("a failed card kept its place")
+	}
 }
 
-type fakeSCP81 struct{}
+type fakeSCP81 struct {
+	full, place bool
+	waiting     int
+}
 
-func (fakeSCP81) Admit(pipeline.CardEvent) (func(), bool) { return func() {}, true }
+func (f *fakeSCP81) Admit(pipeline.CardEvent) (func(), bool) {
+	if f.full {
+		f.waiting++
+		return nil, false
+	}
+	return func() {}, true
+}
 
-func (fakeSCP81) PrepareTrigger(context.Context, string, string, string, int) ([]byte, error) {
+func (f *fakeSCP81) PrepareTrigger(context.Context, string, string, string, int) ([]byte, error) {
+	f.place = true
 	return []byte{0x81, 0x00}, nil
 }
-func (fakeSCP81) Release(string, string) {}
+func (f *fakeSCP81) Release(string, string) { f.place = false }
