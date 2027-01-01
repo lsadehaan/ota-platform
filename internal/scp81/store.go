@@ -524,11 +524,15 @@ func (s *Store) hadSession(ctx context.Context, cardID, msgID string) (bool, err
 }
 
 // insertSession records the session, on disk when it returns: after a crash this
-// says that the trigger was used.
-func (s *Store) insertSession(ctx context.Context, sess *session) error {
+// says that the trigger was used. It fails if fence says that another engine has
+// the card now, which then may have used the trigger.
+func (s *Store) insertSession(ctx context.Context, sess *session, fence func(tx *gorm.DB, cardID string) error) error {
 	ci := sess.info
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Exec(`SET LOCAL synchronous_commit = on`).Error; err != nil {
+			return err
+		}
+		if err := fence(tx, sess.p.cardID); err != nil {
 			return err
 		}
 		return tx.Exec(`

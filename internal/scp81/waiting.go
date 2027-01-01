@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
+	"gorm.io/gorm"
 
 	"ota-platform/internal/msgid"
 )
@@ -154,9 +155,10 @@ type Waited struct {
 
 // SetWaited tells how the manager learns what trigger a card was sent that it
 // does not know: before a restart, or by another engine. enter keeps a card with
-// this engine until leave is called, and is false if it is not here. Call it before Run.
-func (m *Manager) SetWaited(f func(ctx context.Context, cardID string) *Waited, enter func(cardID string) (leave func(), ok bool)) {
-	m.waited, m.enter = f, enter
+// this engine until leave is called, and is false if it is not here. fence fails if
+// the database says so, and keeps the card here until tx ends. Call it before Run.
+func (m *Manager) SetWaited(f func(ctx context.Context, cardID string) *Waited, enter func(cardID string) (leave func(), ok bool), fence func(tx *gorm.DB, cardID string) error) {
+	m.waited, m.enter, m.fence = f, enter, fence
 }
 
 // recall returns the trigger the card was sent if this engine has forgotten it

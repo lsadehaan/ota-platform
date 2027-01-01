@@ -225,7 +225,7 @@ func run(ctx context.Context, logger *zap.Logger) error {
 				return nil // another trigger is due, or the session began
 			}
 			return &scp81.Waited{CampaignID: campaignID, MsgID: state.LastMsgID, Attempt: state.RetryCount}
-		}, owner.Enter)
+		}, owner.Enter, owner.Fence)
 		if err := scpMgr.RegisterMetrics(otel.Meter("ota-engine")); err != nil {
 			logger.Warn("SCP81 metrics", zap.Error(err))
 		}

@@ -69,7 +69,7 @@ library. The sidecar:
 Build: `make -C cmd/scp81-tlsd` (needs `libssl-dev`); `make -C cmd/scp81-tlsd asan`
 for the sanitizer build the interop tests use. `docker build cmd/scp81-tlsd` makes an image;
 it runs as uid and gid 10081 (`SCP81_SIDECAR_UID`, `SCP81_SOCKET_GID`) and has `scp81-healthcheck SOCKET_DIR HOST:PORT`:
-the engine answers (`scp81-tlsd --check`) and a handshake gets as far as the identity. Give it a limit of open files of three
+the engine answers (`scp81-tlsd --check`) and a handshake gets as far as the identity, or waits because all connections are in use. Give it a limit of open files of three
 times `--max-conns` and more.
 
 ## Trigger and endpoint

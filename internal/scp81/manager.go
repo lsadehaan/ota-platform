@@ -62,6 +62,7 @@ type Manager struct {
 	waited   func(ctx context.Context, cardID string) *Waited
 	released released // cards whose trigger is used up (waiting.go)
 	enter    func(cardID string) (leave func(), ok bool)
+	fence    func(tx *gorm.DB, cardID string) error
 }
 
 type planEntry struct {
@@ -85,6 +86,7 @@ func NewManager(cfg *Config, db *gorm.DB, keys *keystore.Store, psk keystore.PSK
 		admitted: map[string]struct{}{}, called: map[string]calledCard{},
 		running:  func(context.Context, string) bool { return true },
 		waited:   func(context.Context, string) *Waited { return nil },
+		fence:    func(*gorm.DB, string) error { return nil },
 		released: newReleased(), enter: func(string) (func(), bool) { return func() {}, true }}
 }
 

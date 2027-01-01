@@ -2,10 +2,13 @@ package scp81
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"gorm.io/gorm"
 
 	"ota-platform/internal/keystore"
 	"ota-platform/internal/msgid"
@@ -111,7 +114,8 @@ func TestTriggerOfBefore(t *testing.T) {
 	var here atomic.Bool
 	here.Store(true)
 	locked := func(f func()) { e.m.mu.Lock(); defer e.m.mu.Unlock(); f() }
-	e.m.SetWaited(func(context.Context, string) *Waited { asked(); return w }, func(string) (func(), bool) { return func() {}, here.Load() })
+	e.m.SetWaited(func(context.Context, string) *Waited { asked(); return w }, func(string) (func(), bool) { return func() {}, here.Load() },
+		func(*gorm.DB, string) error { return nil })
 	post := func() *reply {
 		tk, _ := e.handshake(e.identity(0x40))
 		return e.connect(tk).mustPost("/scp81/admin", nil, nil)
@@ -159,19 +163,30 @@ func TestTriggerOfBefore(t *testing.T) {
 	}
 }
 
-// No script goes out before the session is recorded: after a crash the trigger
-// could get another one.
+// No script goes out before the session is recorded: after a crash, or at another
+// engine, the trigger could get another one.
 func TestNoScriptWithoutRecord(t *testing.T) {
-	plan := twoStepPlan(t)
-	e := newEnv(t, plan)
-	e.m.mu.Lock()
-	e.m.waiting.add(&pending{campaignID: e.campID, cardID: e.cardID, msgID: "not a UUID, the database refuses it", plan: plan, created: time.Now()})
-	e.m.mu.Unlock()
-	tk, _ := e.handshake(e.identity(0x40))
-	if r, err := e.connect(tk).post("/scp81/admin", nil, nil); err == nil {
-		t.Fatalf("answer %d", r.status)
-	}
-	if ev := e.ev.wait(t, EventSessionFinished); ev.SessionOK || !ev.Retryable {
-		t.Fatalf("finished %+v", ev)
+	for name, c := range map[string]struct {
+		msgID string
+		fence error
+	}{
+		"the database refuses it":     {msgID: "not a UUID"},
+		"another engine has the card": {msgID: msgid.New(), fence: errors.New("not the owner")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			plan := twoStepPlan(t)
+			e := newEnv(t, plan)
+			e.m.mu.Lock()
+			e.m.fence = func(*gorm.DB, string) error { return c.fence }
+			e.m.waiting.add(&pending{campaignID: e.campID, cardID: e.cardID, msgID: c.msgID, plan: plan, created: time.Now()})
+			e.m.mu.Unlock()
+			tk, _ := e.handshake(e.identity(0x40))
+			if r, err := e.connect(tk).post("/scp81/admin", nil, nil); err == nil {
+				t.Fatalf("answer %d", r.status)
+			}
+			if ev := e.ev.wait(t, EventSessionFinished); ev.SessionOK || !ev.Retryable {
+				t.Fatalf("finished %+v", ev)
+			}
+		})
 	}
 }

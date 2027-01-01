@@ -342,7 +342,9 @@ func (m *Manager) begin(ctx context.Context, ci *ConnInfo, r *adminRequest) (*se
 	p := m.waiting.byCard[card]
 	if p == nil {
 		m.mu.Unlock()
+		ctx, cancel := context.WithTimeout(ctx, backendTimeout)
 		found, err := m.recall(ctx, card)
+		cancel()
 		m.mu.Lock()
 		if err != nil {
 			return nil, err
@@ -370,7 +372,7 @@ func (m *Manager) begin(ctx context.Context, ci *ConnInfo, r *adminRequest) (*se
 func (m *Manager) startSession(ctx context.Context, s *session, announce bool) (*session, int, string) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	if err := m.store.insertSession(ctx, s); err != nil {
+	if err := m.store.insertSession(ctx, s, m.fence); err != nil {
 		m.logger.Error("scp81: cannot record the card's session, its connection is closed", zap.String("card_id", s.p.cardID), zap.Error(err))
 		s.finish("failed", "the session could not be recorded in the database", true)
 		return nil, 0, "not possible now"
