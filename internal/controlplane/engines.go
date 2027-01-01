@@ -77,7 +77,7 @@ func (a *API) ownState() engineState {
 	st.WindowInUse, st.WindowCapacity = a.smsc.WindowInUse(), a.smsc.WindowCapacity()
 	held := a.smsc.HeldBy()
 	switch {
-	case held == pipeline.HeldByNoSignal, held == pipeline.HeldByLoad && st.QueueDepth > 0:
+	case held != "":
 		st.LimitedBy = held
 	case st.ActiveConnections > 0 && st.WindowInUse >= int64(st.ActiveConnections*info.WindowSize) &&
 		(st.QueueDepth > 0 || st.ActiveConnections < st.Connections):

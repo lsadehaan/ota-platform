@@ -262,11 +262,14 @@ func run(ctx context.Context, logger *zap.Logger) error {
 		if err := json.Unmarshal(in, &m); err != nil {
 			return nil, err
 		}
+		if !owner.Mine(m.CardID) {
+			return nil, cluster.ErrRefused // also while its state is still being read
+		}
 		state, err := owner.GetCardState(ctx, m.CampaignID, m.CardID)
 		if err != nil {
 			return nil, err
 		}
-		return state != nil && state.LastMsgID == m.MsgID, nil
+		return state == nil || state.LastMsgID == m.MsgID, nil // nil: not known yet
 	})
 	// SMS wait at the gate while sending is switched off or there is no link.
 	linkGate := pipeline.NewLinkGate()
@@ -287,7 +290,7 @@ func run(ctx context.Context, logger *zap.Logger) error {
 	cardWorker.SetLinkGate(linkGate)
 	plannerSvc.SetLinkGate(linkGate)
 	go controlplane.WatchSMSCLink(runCtx, database, linkGate, throttle, logger.Named("smsc-link"))
-	queueDepth := func() int64 { return int64(len(bus.SendSMSCh)) + throttle.Queued() }
+	queueDepth := func() int64 { return int64(len(bus.SendSMSCh)) + sendGate.Waiting() + throttle.Queued() }
 	if err := stagemetrics.RegisterFill(otel.Meter("ota-engine-stage"), stagemetrics.Fill{
 		Inflight:   gateway.WindowInUse,
 		Capacity:   gateway.WindowCapacity,
@@ -340,10 +343,23 @@ func run(ctx context.Context, logger *zap.Logger) error {
 		senders.Add(1)
 		go func() {
 			defer senders.Done()
-			send := func(msg pipeline.SendSMSMessage) {
+			handle := func(msg pipeline.SendSMSMessage) {
 				if err := gateway.HandleSendSMS(context.WithoutCancel(sendersCtx), msg); err != nil {
 					logger.Warn("gateway send error", zap.Error(err))
 				}
+			}
+			send := func(msg pipeline.SendSMSMessage) {
+				wait := gateway.Later(&msg)
+				if wait == nil {
+					handle(msg)
+					return
+				}
+				senders.Add(1)
+				go func() {
+					defer senders.Done()
+					wait()
+					handle(msg)
+				}()
 			}
 			for {
 				select {
@@ -544,8 +560,8 @@ func (c cardOwners) Wanted(ctx context.Context, m transport.MessageRef) bool {
 	return c.peers.Call(ctx, e.URL, "wants", m, &wanted) != nil || wanted
 }
 
-func (c cardOwners) Holds(ctx context.Context, msgID string) bool {
-	return c.peers.Offer(ctx, "holds", msgID)
+func (c cardOwners) Holds(ctx context.Context, msgID string) (bool, error) {
+	return c.peers.Find(ctx, "holds", msgID)
 }
 
 func (c cardOwners) Offer(ctx context.Context, d *smpp.Deliver) bool {

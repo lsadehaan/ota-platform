@@ -70,6 +70,14 @@ func TestWhere(t *testing.T) {
 			if p := g.Where(context.Background(), "other"); p != pipeline.PlaceEngine {
 				t.Errorf("another engine still has it: %v", p)
 			}
+			others.holds = "mt"
+			if p := g.Where(context.Background(), "mt"); p != pipeline.PlaceEngine {
+				t.Errorf("another engine has the rest of it: %v", p)
+			}
+			others.silent = true
+			if p := g.Where(context.Background(), "mt"); p != pipeline.PlaceNotAnswered {
+				t.Errorf("another engine does not answer: %v", p)
+			}
 		})
 	}
 }

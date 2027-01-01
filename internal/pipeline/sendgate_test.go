@@ -179,3 +179,41 @@ func TestWaitWireKeepsTheCap(t *testing.T) {
 	}
 	t.Fatal("does not stop")
 }
+
+// What piled up of a campaign leaves at the campaign's rate, and does not hold up
+// the others meanwhile.
+func TestTakeWireKeepsTheCampaignsRate(t *testing.T) {
+	th := NewThrottle()
+	th.Set("slow", 50)
+	if th.TakeWire("other", 1) != nil {
+		t.Fatal("a campaign without a rate waits")
+	}
+	var wait func(<-chan struct{}) bool
+	now := 0
+	for range 30 {
+		if wait = th.TakeWire("slow", 1); wait == nil {
+			now++
+		}
+	}
+	if now > 5 {
+		t.Fatalf("%d SMS at once at 50 per second", now)
+	}
+	start := time.Now()
+	if !wait(nil) || time.Since(start) < 400*time.Millisecond {
+		t.Fatalf("the 30th SMS left after %v", time.Since(start))
+	}
+	if th.TakeWire("slow", 100) != nil { // the next one waits for its hundred SMS
+		if wait = th.TakeWire("slow", 1); wait == nil {
+			t.Fatal("the SMS of a long command do not count")
+		}
+	}
+	stop := make(chan struct{})
+	close(stop)
+	if wait(stop) {
+		t.Fatal("does not stop")
+	}
+	th.Forget("slow")
+	if !wait(nil) {
+		t.Fatal("waits for a rate that is gone")
+	}
+}

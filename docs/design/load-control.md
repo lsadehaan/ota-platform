@@ -48,7 +48,9 @@ too, like those of a link that is down, so that a pause or an abort applies to t
 The value counts a message when it is accepted. So the engine sees what its own SMS do within a round trip, and at most one
 SMPP window too many goes out per engine. Several engines see the same value and need not know of each other.
 
-SMS that waited leave at the rate cap, not all at once (`Throttle.WaitWire`): their cards had passed the cap long before.
+SMS that waited leave at the rate cap and at the rate of their campaign, not all at once (`Throttle.WaitWire`,
+`TakeWire`): their cards had passed both long before. An SMS that is too early for its campaign gives its sender free
+for other campaigns. The load is looked at again when an SMS had to wait for its turn.
 
 An SMS that waited is not sent if its campaign was aborted, or if its card is with another engine that has given up on it.
 
@@ -69,8 +71,8 @@ counts if the card still waits for the same message.
 | in the SMSC before its first attempt | next look after the time limit |
 | in the SMSC, waiting for its next attempt or the phone | next look after 2, 4, 8 and then every 15 minutes |
 | on its way, or ended | the time limit starts when this is seen first. Then the card times out as before |
-| the SMSC does not know it or cannot say | the card times out as before |
-| no answer, no link | the question is asked again after 10 seconds |
+| the SMSC does not know it or cannot say | asked once more after 10 seconds, then the card times out as before |
+| no answer, no link, or another engine does not answer | the question is asked again after 10 seconds |
 
 Of a long command each SMS without a receipt is asked about; one that waits is enough to wait. At most 16 questions are open at a
 time. After 7 days the engine would not recognise a receipt any more, so the card times out then at the latest.

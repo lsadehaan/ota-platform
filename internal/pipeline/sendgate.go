@@ -88,11 +88,23 @@ func (g *SendGate) look() (open bool, reason string) {
 	return true, ""
 }
 
-// Reason is why SMS have to wait now, "" if they do not.
+// Open says whether an SMS may go now.
+func (g *SendGate) Open() bool {
+	open, _ := g.look()
+	return open
+}
+
+// Reason is why SMS have to wait now, "" if they do not or if none does.
 func (g *SendGate) Reason() string {
 	_, reason := g.look()
+	if reason == HeldByLoad && g.waiting.Load() == 0 {
+		return ""
+	}
 	return reason
 }
+
+// Waiting is how many SMS wait at the gate.
+func (g *SendGate) Waiting() int64 { return g.waiting.Load() }
 
 // Signal reports the last congestion_state; known is false if there is none.
 func (g *SendGate) Signal() (state int, known bool) {

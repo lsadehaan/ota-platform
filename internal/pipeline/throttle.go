@@ -37,6 +37,7 @@ type Throttle struct {
 	parts    map[string]map[int]stepParts // by campaign and step
 	link     *pace                        // nil: no cap on the link
 	wire     *pace                        // the same rate for the SMS as they leave (WaitWire)
+	wires    map[string]*pace             // the campaigns' rates for their SMS as they leave (TakeWire)
 	changed  chan struct{}                // closed when a rate changes
 	queued   atomic.Int64
 }
@@ -71,7 +72,8 @@ func (p *pace) until(slot float64) time.Duration {
 
 // NewThrottle creates an empty Throttle.
 func NewThrottle() *Throttle {
-	return &Throttle{part: 1, limiters: make(map[string]*pace), parts: make(map[string]map[int]stepParts), changed: make(chan struct{})}
+	return &Throttle{part: 1, limiters: make(map[string]*pace), parts: make(map[string]map[int]stepParts),
+		wires: make(map[string]*pace), changed: make(chan struct{})}
 }
 
 // set points p at perSec, creating it when nil; perSec <= 0 returns nil. The
@@ -106,9 +108,11 @@ func (t *Throttle) SetPart(part float64) {
 	defer t.mu.Unlock()
 	// With no cards nothing is sent; a rate of 0 would wait for ever.
 	t.part = max(part, 1.0/1024)
-	for _, p := range t.limiters {
-		if p != nil {
-			t.set(p, p.perSec)
+	for _, m := range []map[string]*pace{t.limiters, t.wires} {
+		for _, p := range m {
+			if p != nil {
+				t.set(p, p.perSec)
+			}
 		}
 	}
 	if t.link != nil {
@@ -122,6 +126,7 @@ func (t *Throttle) Set(campaignID string, perSec int) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.limiters[campaignID] = t.set(t.limiters[campaignID], perSec)
+	t.wires[campaignID] = t.set(t.wires[campaignID], perSec)
 }
 
 // SetCap sets the rate cap of the SMSC link, for all campaigns together;
@@ -257,11 +262,36 @@ func (t *Throttle) WaitWire(stop <-chan struct{}) bool {
 	}
 	slot := wire.next(1)
 	t.mu.Unlock()
+	return t.sleep(wire, slot, func() *pace { return t.wire }, stop)
+}
+
+// TakeWire is WaitWire for the rate of one campaign, for the n SMS of a command.
+// It does not wait, as others would wait with it: it returns nil if they may leave
+// now, and else what waits until they may.
+func (t *Throttle) TakeWire(campaignID string, n int) (wait func(stop <-chan struct{}) bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	wire := t.wires[campaignID]
+	if wire == nil {
+		return nil
+	}
+	slot := wire.next(max(1, n))
+	if wire.until(slot) == 0 {
+		return nil
+	}
+	return func(stop <-chan struct{}) bool {
+		return t.sleep(wire, slot, func() *pace { return t.wires[campaignID] }, stop)
+	}
+}
+
+// sleep waits for the slot of p, or until the rate is no longer p. It returns
+// false when stop is closed.
+func (t *Throttle) sleep(p *pace, slot float64, now func() *pace, stop <-chan struct{}) bool {
 	for {
 		t.mu.Lock()
 		d, changed := time.Duration(0), t.changed
-		if t.wire == wire {
-			d = wire.until(slot)
+		if now() == p {
+			d = p.until(slot)
 		}
 		t.mu.Unlock()
 		if d == 0 {
@@ -298,6 +328,7 @@ func (t *Throttle) Queued() int64 { return t.queued.Load() }
 func (t *Throttle) Forget(campaignID string) {
 	t.mu.Lock()
 	delete(t.limiters, campaignID)
+	delete(t.wires, campaignID)
 	delete(t.parts, campaignID)
 	t.mu.Unlock()
 }

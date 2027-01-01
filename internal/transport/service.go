@@ -36,8 +36,9 @@ type Owners interface {
 	// Wanted says whether the engine that has the card now still waits for the
 	// message. It is true if that engine cannot be asked.
 	Wanted(ctx context.Context, msg MessageRef) bool
-	// Holds says whether another engine has the message and did not send it yet.
-	Holds(ctx context.Context, msgID string) bool
+	// Holds says whether another engine has the message and did not send all of it
+	// yet. The error is that one did not answer.
+	Holds(ctx context.Context, msgID string) (bool, error)
 	// Alone says that this engine has all cards.
 	Alone() bool
 	Mine(cardID string) bool

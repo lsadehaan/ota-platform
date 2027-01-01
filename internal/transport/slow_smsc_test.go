@@ -343,7 +343,7 @@ func (alone) Mine(string) bool                                    { return true 
 func (alone) PassOn(context.Context, string, *smpp.Deliver) error { return nil }
 
 func (alone) Wanted(context.Context, transport.MessageRef) bool { return true }
-func (alone) Holds(context.Context, string) bool                { return false }
+func (alone) Holds(context.Context, string) (bool, error)       { return false, nil }
 func (alone) Enter(string) (func(), bool)                       { return func() {}, true }
 func (alone) Offer(context.Context, *smpp.Deliver) bool         { return false }
 

@@ -50,6 +50,22 @@ func (g *InProcessGateway) noteReceipt(m *execstate.SMPPMapping) {
 	}
 }
 
+// left notes that the message is not in the engine any more.
+func (g *InProcessGateway) left(msgID string) {
+	g.outbox.Done(msgID)
+	v, ok := g.sent.Load(msgID)
+	if !ok {
+		return
+	}
+	s := v.(*sentParts)
+	s.mu.Lock()
+	empty := len(s.ids) == 0
+	s.mu.Unlock()
+	if empty { // the receipts were faster
+		g.sent.Delete(msgID)
+	}
+}
+
 // outstanding returns the SMSC's ids of the message's SMS without a receipt:
 // from memory, or from the message log after a restart.
 func (g *InProcessGateway) outstanding(ctx context.Context, msgID string) ([]string, error) {
@@ -73,13 +89,19 @@ func (g *InProcessGateway) Where(ctx context.Context, msgID string) pipeline.SMS
 	if g.outbox.Has(msgID) {
 		return pipeline.PlaceEngine
 	}
+	// The engine that had the card before may still have all or some of them.
+	held, err := g.owners.Holds(ctx, msgID)
+	switch {
+	case held:
+		return pipeline.PlaceEngine
+	case err != nil:
+		g.logger.Warn("ask the other engines for a message", zap.String("msg_id", msgID), zap.Error(err))
+		return pipeline.PlaceNotAnswered
+	}
 	ids, err := g.outstanding(ctx, msgID)
 	if err != nil {
 		g.logger.Warn("read the SMSC ids of a message", zap.String("msg_id", msgID), zap.Error(err))
 		return pipeline.PlaceNotAnswered
-	}
-	if len(ids) == 0 && g.owners.Holds(ctx, msgID) {
-		return pipeline.PlaceEngine
 	}
 	rank := [...]pipeline.SMSPlace{pipeline.PlaceUnknown, pipeline.PlaceEnded, pipeline.PlaceNetwork, pipeline.PlaceNotAnswered}
 	best := 0

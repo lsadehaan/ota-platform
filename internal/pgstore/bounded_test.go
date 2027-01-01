@@ -80,6 +80,7 @@ func TestQueriesAreBounded(t *testing.T) {
 		{"errors", 2, func() error { _, err := q.ErrorSummary(ctx, time.Now().Add(-24*time.Hour), &campID); return err }},
 		{"receipt", 8, func() error { _, err := g.FindMT(ctx, "bounded"); return err }},
 		{"receipts of parts", 1, func() error { _, err := g.PartReceipts(ctx, m.MessageID); return err }},
+		{"SMS without a receipt", 1, func() error { _, err := g.Outstanding(ctx, m.MessageID); return err }},
 		{"abort", 2, func() error { _, err := q.AbortCampaign(ctx, nil, campID, time.Now()); return err }},
 		{"retry", 2, func() error { _, err := q.ResetFailedCards(ctx, nil, campID, 1, time.Now()); return err }},
 	} {

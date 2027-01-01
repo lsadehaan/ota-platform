@@ -112,6 +112,7 @@ type engines struct {
 	refuses int      // so many times the other engine does not take them
 	sent    string   // the message that the other engine remembers
 	holds   string   // the message that it did not send yet
+	silent  bool     // it does not answer
 	gaveUp  bool     // it does not wait for the message any more
 }
 
@@ -126,8 +127,11 @@ func (e *engines) Offer(_ context.Context, d *smpp.Deliver) bool {
 }
 
 func (e *engines) Wanted(context.Context, MessageRef) bool { return !e.gaveUp }
-func (e *engines) Holds(_ context.Context, msgID string) bool {
-	return e.holds != "" && e.holds == msgID
+func (e *engines) Holds(_ context.Context, msgID string) (bool, error) {
+	if e.silent {
+		return false, errors.New("no answer")
+	}
+	return e.holds != "" && e.holds == msgID, nil
 }
 func (e *engines) Alone() bool                      { return e.mine == nil }
 func (e *engines) Mine(card string) bool            { return e.mine == nil || e.mine[card] }

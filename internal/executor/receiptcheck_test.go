@@ -67,7 +67,7 @@ func TestReceiptTimeLimit(t *testing.T) {
 		{"waits for the phone", pipeline.PlaceSMSCRetry, 0, 1},
 		{"on its way", pipeline.PlaceNetwork, limit, 0},
 		{"ended", pipeline.PlaceEnded, limit, 0},
-		{"SMSC does not know it", pipeline.PlaceUnknown, time.Nanosecond, 0},
+		{"SMSC does not know it", pipeline.PlaceUnknown, askAgainAfter, 0},
 		{"SMSC does not answer", pipeline.PlaceNotAnswered, 0, 0},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -77,7 +77,7 @@ func TestReceiptTimeLimit(t *testing.T) {
 				r := newReceiptChecks(p, limit, func(OverdueCard) { up = time.Now() })
 				o := []OverdueCard{{CampaignID: "c", CardID: "1", MsgID: sentNow(), Status: "awaiting_dlr"}}
 				got := sweep(r, o, 6*time.Hour, &up)
-				if c.up == 0 && !up.IsZero() || c.up > time.Second && (got < c.up || got > c.up+5*time.Second) || c.up == time.Nanosecond && up.IsZero() {
+				if c.up == 0 && !up.IsZero() || c.up > 0 && (got < c.up || got > c.up+5*time.Second) {
 					t.Errorf("time up after %v, want %v", got, c.up)
 				}
 				if n := r.waitingForPhone()["c"]; n != c.phone {

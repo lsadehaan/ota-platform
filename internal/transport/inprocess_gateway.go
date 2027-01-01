@@ -227,23 +227,57 @@ const poolWait = time.Second
 // errDropped: the SMS is not wanted any more, it was not sent.
 var errDropped = errors.New("the campaign was aborted or another engine has the card")
 
+// Later is asked before HandleSendSMS. If the SMS of the message leave too early
+// for the rate of its campaign, which is so after they piled up behind a full
+// SMSC, it returns what waits until they may.
+func (g *InProcessGateway) Later(msg *pipeline.SendSMSMessage) (wait func()) {
+	if g.gate == nil || g.throttle == nil || g.gate.Wait(g.closed) != nil {
+		return nil
+	}
+	w := g.throttle.TakeWire(msg.CampaignID, len(msg.Parts))
+	if w == nil {
+		return nil
+	}
+	return func() { w(g.closed) }
+}
+
+const (
+	wantedFor = 5 * time.Second        // how long it is known that a message is still wanted
+	soon      = 100 * time.Millisecond // an SMS that leaves later than this after its turn needs a new one
+)
+
 // pass waits until one SMS of the message may leave.
 func (g *InProcessGateway) pass(ctx context.Context, msg *pipeline.SendSMSMessage) error {
-	if g.gate != nil && g.gate.Wait(g.closed) != nil {
-		return errStopping
+	var known time.Time
+	for {
+		if g.gate != nil && g.gate.Wait(g.closed) != nil {
+			return errStopping
+		}
+		if g.throttle != nil && !g.throttle.WaitWire(g.closed) {
+			return errStopping
+		}
+		turn := time.Now()
+		if turn.Sub(known) > wantedFor {
+			if !g.wanted(ctx, msg) {
+				return errDropped
+			}
+			known = time.Now()
+		}
+		// The SMSC can have filled up while this SMS waited for its turn.
+		if time.Since(turn) < soon && (g.gate == nil || g.gate.Open()) {
+			return nil
+		}
 	}
-	if g.throttle != nil && !g.throttle.WaitWire(g.closed) {
-		return errStopping
-	}
-	// It can have waited for a while. Should the card be with another engine
-	// that has given up on this message, it must not go out after the next one.
+}
+
+// wanted: an SMS can have waited for a while. Should the card be with another
+// engine that has given up on this message, it must not go out after the next one.
+func (g *InProcessGateway) wanted(ctx context.Context, msg *pipeline.SendSMSMessage) bool {
 	if !g.owners.Mine(msg.CardID) && !g.owners.Wanted(ctx, MessageRef{msg.MsgID, msg.CardID, msg.CampaignID}) {
-		return errDropped
+		return false
 	}
-	if status, err := g.coordination.GetCampaignStatus(ctx, msg.CampaignID); err == nil && status == "aborted" {
-		return errDropped
-	}
-	return nil
+	status, err := g.coordination.GetCampaignStatus(ctx, msg.CampaignID)
+	return err != nil || status != "aborted"
 }
 
 // submitWhenFree sends one SMS when a link has a place in its window.
@@ -309,7 +343,7 @@ func (g *InProcessGateway) HandleSendSMS(ctx context.Context, msg pipeline.SendS
 	var handleErr error
 	defer func() { g.telemetry.finishSpan(span, handleErr) }()
 
-	defer g.outbox.Done(msg.MsgID)
+	defer g.left(msg.MsgID)
 	if len(msg.Parts) > 1 {
 		if leave, ok := g.owners.Enter(msg.CardID); ok {
 			g.multipart.Store(msg.MsgID, &multipartState{cardID: msg.CardID, total: len(msg.Parts), resolved: map[int]bool{}})
@@ -361,8 +395,8 @@ func (g *InProcessGateway) HandleSendSMS(ctx context.Context, msg pipeline.SendS
 		g.telemetry.recordSubmit(ctx, "ok", time.Since(submitStart))
 		m := mapping
 		m.Part = part.Sequence
+		g.noteSent(&msg, part.Sequence, resp.MessageID) // before a receipt finds the message
 		g.correlations.Store(resp.MessageID, &correlationEntry{mapping: &m, expiresAt: time.Now().Add(correlationTTL)})
-		g.noteSent(&msg, part.Sequence, resp.MessageID)
 		submitted++
 		// The SMSC's id is kept with the message, so that a receipt still finds
 		// it after a restart.

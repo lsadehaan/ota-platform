@@ -59,9 +59,6 @@ func TestSMSCLinkLimitedBy(t *testing.T) {
 			t.Errorf("held by %s: %v", by, got)
 		}
 	}
-	if got := limit(heldLink{by: pipeline.HeldByLoad}, 0); got != "window" {
-		t.Errorf("the SMSC is full and nothing waits for it: %v", got)
-	}
 }
 
 func TestSMSCLink(t *testing.T) {

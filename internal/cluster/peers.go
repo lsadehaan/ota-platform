@@ -95,12 +95,22 @@ func (p *Peers) PassOn(ctx context.Context, cardID, name string, in any) error {
 // Offer calls name on the other engines, one after the other, until one takes
 // it.
 func (p *Peers) Offer(ctx context.Context, name string, in any) (taken bool) {
+	taken, _ = p.Find(ctx, name, in)
+	return taken
+}
+
+// Find is Offer, and says with an error that an engine that could have taken it
+// did not answer.
+func (p *Peers) Find(ctx context.Context, name string, in any) (taken bool, err error) {
 	for _, e := range p.Others() {
-		if p.ask(ctx, e, name, in) == nil {
-			return true
+		switch aerr := p.ask(ctx, e, name, in); {
+		case aerr == nil:
+			return true, nil
+		case !errors.Is(aerr, ErrRefused):
+			err = aerr
 		}
 	}
-	return false
+	return false, err
 }
 
 // ask calls an engine that may have stopped or frozen a moment ago.

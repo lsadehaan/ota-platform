@@ -44,6 +44,7 @@ type receiptCheck struct {
 	onItsWay          time.Time     // since when it is not waiting any more
 	phone             bool          // it waits for the phone
 	seen              bool          // in the last list of overdue cards
+	unknown           bool          // the SMSC did not know it the last time
 }
 
 const (
@@ -103,8 +104,12 @@ func (r *receiptChecks) settle(c *receiptCheck, place pipeline.SMSPlace, now tim
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	c.busy, c.phone = false, place == pipeline.PlaceSMSCRetry
+	tooOld := false
 	if id, err := uuid.Parse(c.msgID); err != nil || now.Sub(msgid.Time(id)) > execstate.MessageLife {
-		place = pipeline.PlaceUnknown // a receipt would not be recognised any more
+		place, tooOld = pipeline.PlaceUnknown, true // a receipt would not be recognised any more
+	}
+	if place != pipeline.PlaceUnknown && place != pipeline.PlaceNotAnswered {
+		c.unknown = false
 	}
 	switch place {
 	case pipeline.PlaceEngine, pipeline.PlaceSMSCQueue:
@@ -114,6 +119,12 @@ func (r *receiptChecks) settle(c *receiptCheck, place pipeline.SMSPlace, now tim
 		c.wait = min(max(2*c.wait, r.limit), max(longestWait, r.limit))
 		c.onItsWay, c.next = time.Time{}, now.Add(c.wait)
 		return false
+	case pipeline.PlaceUnknown:
+		// It can have left a moment ago and not be in the message log yet.
+		if !c.unknown && !tooOld {
+			c.unknown, c.next = true, now.Add(askAgainAfter)
+			return false
+		}
 	case pipeline.PlaceNotAnswered:
 		c.next = now.Add(askAgainAfter)
 		return false
