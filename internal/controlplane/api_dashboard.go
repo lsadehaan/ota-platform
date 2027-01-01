@@ -42,14 +42,16 @@ func (a *API) getDashboardKPIs(c *gin.Context) {
 		successRate = float64(day.Delivered) / float64(day.MT) * 100
 	}
 	single(c, http.StatusOK, gin.H{
-		"total_cards":        cards,
-		"active_campaigns":   active,
-		"total_campaigns":    campaigns,
-		"messages_today":     today.Total,
-		"mt_messages":        day.MT,
-		"mo_messages":        day.MO,
-		"delivered_messages": day.Delivered,
-		"success_rate":       successRate,
+		"total_cards":          cards,
+		"active_campaigns":     active,
+		"total_campaigns":      campaigns,
+		"messages_today":       today.Total,
+		"mt_messages":          day.MT,
+		"mo_messages":          day.MO,
+		"delivered_messages":   day.Delivered,
+		"undelivered_messages": day.Undelivered,
+		"unknown_messages":     day.Unknown,
+		"success_rate":         successRate,
 	})
 }
 

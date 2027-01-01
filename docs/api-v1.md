@@ -520,6 +520,9 @@ A file with any bad row stores nothing and answers 422 with `{error, error_count
 
 `GET /dashboard/kpis`, `GET /dashboard/activity`, `GET /dashboard/sms-throughput`, `GET /scripts`
 etc., `GET /caps` etc. (CAP upload and inspection), `GET /debug/...` (admin): enveloped as above.
+The KPIs and the throughput count SMS by their last receipt: delivered, not delivered (`undelivered_messages`, `failed`) and
+unknown (`unknown_messages`, `unknown`), when the SMSC cannot say whether the phone got the SMS. An SMS without a receipt is
+in none of them.
 `GET /debug/queues` adds up all engines and lists them: `engines: [{id, name, started_at, can_send, card_groups}]`.
 
 - `GET /monitoring/health` (read) always answers 200: `{data: {status: "healthy"|"degraded",

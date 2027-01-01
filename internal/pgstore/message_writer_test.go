@@ -141,6 +141,45 @@ func TestRepeatedReceiptsCountOnce(t *testing.T) {
 	}
 }
 
+// Unknown is not undelivered: the phone may have the message.
+func TestMetricsByOutcome(t *testing.T) {
+	database := testdb.DB(t)
+	ctx := context.Background()
+	q := NewQueryStore(database)
+	since := time.Now().Add(-time.Hour)
+	before, err := q.MessageMetrics(ctx, since)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cardID, campaign := uuid.NewString(), uuid.NewString()
+	deleteMessages(t, database, cardID)
+	var events []pipeline.MessageEvent
+	for _, status := range []string{"DELIVRD", "EXPIRED", pipeline.DLRFailedSubmit, "UNKNOWN", pipeline.DLRUnansweredSubmit, ""} {
+		m := made(cardID)
+		m.CampaignID = campaign
+		events = append(events, m)
+		if status != "" {
+			events = append(events, pipeline.MessageEvent{MessageID: m.MessageID, CardID: cardID, CampaignID: campaign,
+				Event: pipeline.EventReceipt, At: m.At.Add(time.Second), DLRStatus: status})
+		}
+	}
+	if err := insertMessageEvents(ctx, database, events, zap.NewNop()); err != nil {
+		t.Fatal(err)
+	}
+	after, err := q.MessageMetrics(ctx, since)
+	if err != nil || after.MT-before.MT != 6 || after.Delivered-before.Delivered != 1 || after.Undelivered-before.Undelivered != 2 || after.Unknown-before.Unknown != 2 {
+		t.Fatalf("metrics %+v, before %+v, %v", after, before, err)
+	}
+	points, err := q.CampaignThroughput(ctx, uuid.MustParse(campaign), since)
+	var sum store.ThroughputPoint
+	for _, p := range points { // the hour can change meanwhile
+		sum.Sent, sum.Delivered, sum.Failed, sum.Unknown = sum.Sent+p.Sent, sum.Delivered+p.Delivered, sum.Failed+p.Failed, sum.Unknown+p.Unknown
+	}
+	if err != nil || sum != (store.ThroughputPoint{Sent: 6, Delivered: 1, Failed: 2, Unknown: 2}) {
+		t.Fatalf("throughput %+v %v", points, err)
+	}
+}
+
 // An event that is waited for is committed at once, with what is queued
 // before it; the flush interval does not matter.
 func TestMessageWriterDurable(t *testing.T) {

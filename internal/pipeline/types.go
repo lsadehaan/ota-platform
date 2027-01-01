@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"errors"
+	"slices"
 	"time"
 )
 
@@ -116,13 +117,10 @@ const (
 // NotDelivered reports whether a receipt status says for certain that the
 // message did not reach the card. DELIVRD says that it did; with any other
 // status (UNKNOWN) it may have.
-func NotDelivered(status string) bool {
-	switch status {
-	case "UNDELIV", "EXPIRED", "DELETED", "REJECTD", DLRFailedSubmit, DLRFailedPartialSubmit:
-		return true
-	}
-	return false
-}
+func NotDelivered(status string) bool { return slices.Contains(NotDeliveredStatuses, status) }
+
+// NotDeliveredStatuses are the receipt statuses of NotDelivered.
+var NotDeliveredStatuses = []string{"UNDELIV", "EXPIRED", "DELETED", "REJECTD", DLRFailedSubmit, DLRFailedPartialSubmit}
 
 // CardStateChange represents a card state machine transition.
 type CardStateChange struct {

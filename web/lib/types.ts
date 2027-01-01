@@ -504,6 +504,9 @@ export interface DashboardKPIs {
   mt_messages: number
   mo_messages: number
   delivered_messages: number
+  undelivered_messages: number
+  /** The SMSC cannot say whether the phone got them. */
+  unknown_messages: number
   success_rate: number
 }
 
@@ -512,6 +515,7 @@ export interface ThroughputPoint {
   sent: number
   delivered: number
   failed: number
+  unknown: number
 }
 
 export interface ActivityEntry {

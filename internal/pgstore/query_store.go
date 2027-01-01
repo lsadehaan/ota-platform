@@ -587,6 +587,12 @@ func (s *QueryStore) RecentActivity(ctx context.Context, limit int) ([]store.Mes
 const outcome = `SELECT min(sent_at) AS sent_at, NULL AS direction, last(dlr_status, event_at) AS dlr_status
 	FROM message_events WHERE event <> 2 AND dlr_status IS NOT NULL AND `
 
+// outcomeCounts counts delivered, undelivered and unknown messages. Its two
+// arguments are pipeline.NotDeliveredStatuses.
+const outcomeCounts = `count(*) FILTER (WHERE dlr_status = 'DELIVRD'),
+		       count(*) FILTER (WHERE dlr_status IN ?),
+		       count(*) FILTER (WHERE dlr_status <> 'DELIVRD' AND dlr_status NOT IN ?)`
+
 // sentAndOutcome gives one row for each message and one for each outcome. The
 // arguments of where are needed twice.
 func sentAndOutcome(where string) string {
@@ -601,10 +607,9 @@ func (s *QueryStore) MessageMetrics(ctx context.Context, since time.Time) (store
 		SELECT count(direction),
 		       count(*) FILTER (WHERE direction = 'MT'),
 		       count(*) FILTER (WHERE direction = 'MO'),
-		       count(*) FILTER (WHERE dlr_status = 'DELIVRD'),
-		       count(*) FILTER (WHERE dlr_status <> 'DELIVRD')
-		FROM (`+sentAndOutcome("sent_at >= ?")+`) m`, since, since).Row()
-	if err := row.Scan(&m.Total, &m.MT, &m.MO, &m.Delivered, &m.Undelivered); err != nil {
+		       `+outcomeCounts+`
+		FROM (`+sentAndOutcome("sent_at >= ?")+`) m`, pipeline.NotDeliveredStatuses, pipeline.NotDeliveredStatuses, since, since).Row()
+	if err := row.Scan(&m.Total, &m.MT, &m.MO, &m.Delivered, &m.Undelivered, &m.Unknown); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return store.MessageMetrics{}, nil
 		}
@@ -613,7 +618,7 @@ func (s *QueryStore) MessageMetrics(ctx context.Context, since time.Time) (store
 	return m, nil
 }
 
-// CampaignThroughput returns hourly MT/delivered/failed counts of a campaign.
+// CampaignThroughput returns hourly MT, delivered, failed and unknown counts of a campaign.
 func (s *QueryStore) CampaignThroughput(ctx context.Context, campaignID uuid.UUID, since time.Time) ([]store.ThroughputPoint, error) {
 	return s.throughput(ctx, since, &campaignID, "1 hour")
 }
@@ -628,6 +633,7 @@ func (s *QueryStore) MinuteThroughput(ctx context.Context) ([]store.ThroughputPo
 		points[i].Sent /= 60
 		points[i].Delivered /= 60
 		points[i].Failed /= 60
+		points[i].Unknown /= 60
 	}
 	return points, nil
 }
@@ -636,8 +642,7 @@ func (s *QueryStore) throughput(ctx context.Context, since time.Time, campaignID
 	q := `
 		SELECT time_bucket(?::interval, sent_at) AS bucket,
 		       count(*) FILTER (WHERE direction = 'MT'),
-		       count(*) FILTER (WHERE dlr_status = 'DELIVRD'),
-		       count(*) FILTER (WHERE dlr_status <> 'DELIVRD')
+		       ` + outcomeCounts + `
 		FROM (`
 	where, args := "sent_at >= ?", []any{since}
 	if campaignID != nil {
@@ -645,7 +650,8 @@ func (s *QueryStore) throughput(ctx context.Context, since time.Time, campaignID
 		args = append(args, *campaignID)
 	}
 	q += sentAndOutcome(where) + ") m GROUP BY bucket ORDER BY bucket"
-	rows, err := s.db.WithContext(ctx).Raw(q, append(append([]any{bucket}, args...), args...)...).Rows()
+	all := append([]any{bucket, pipeline.NotDeliveredStatuses, pipeline.NotDeliveredStatuses}, args...)
+	rows, err := s.db.WithContext(ctx).Raw(q, append(all, args...)...).Rows()
 	if err != nil {
 		return nil, fmt.Errorf("throughput query: %w", err)
 	}
@@ -653,7 +659,7 @@ func (s *QueryStore) throughput(ctx context.Context, since time.Time, campaignID
 	points := []store.ThroughputPoint{}
 	for rows.Next() {
 		var p store.ThroughputPoint
-		if err := rows.Scan(&p.Timestamp, &p.Sent, &p.Delivered, &p.Failed); err != nil {
+		if err := rows.Scan(&p.Timestamp, &p.Sent, &p.Delivered, &p.Failed, &p.Unknown); err != nil {
 			return nil, fmt.Errorf("scan throughput row: %w", err)
 		}
 		points = append(points, p)
