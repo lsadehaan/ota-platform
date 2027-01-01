@@ -314,7 +314,7 @@ script_hex, expect_response}]}`
 - `approval_required`: the engine setting `start_approval` asks a second person to approve
   this campaign before it starts; `approved_by`/`approved_at` record who did.
 - `created_by`: who created it (user name, `key:<name>` or `console:<name>`).
-- `throttle_sms_per_sec`: the most SMS per second of the campaign; cards over the rate wait
+- `throttle_sms_per_sec`: the most SMS per second of the campaign (each part of a long command counts); cards over the rate wait
   for a slot and are never failed for it. SMS held back count in
   `pipeline_stage_queue_depth`.
 - `max_attempts`: sends per card and step (1 = no retry). Default 1. See

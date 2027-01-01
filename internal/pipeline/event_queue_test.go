@@ -73,12 +73,12 @@ func TestEventQueuePushNeverBlocks(t *testing.T) {
 // A throttle reservation spaces the campaign's slots at its rate.
 func TestThrottleReserve(t *testing.T) {
 	th := NewThrottle()
-	if d := th.Reserve("c", 0); d != 0 {
+	if d := th.Reserve("c", 1, 0); d != 0 {
 		t.Fatalf("no throttle: delay %v", d)
 	}
 	var last time.Duration
 	for range 5 {
-		last = th.Reserve("c", 10)
+		last = th.Reserve("c", 1, 10)
 	}
 	// Burst 1 at 10/s: the fifth slot is about 0.4 s out.
 	if last < 350*time.Millisecond || last > 450*time.Millisecond {

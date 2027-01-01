@@ -199,7 +199,7 @@ func (s *Service) publish(ctx context.Context, campaignID string, cards []pipeli
 			err = s.sessions.WaitLine(ctx, campaignID)
 		}
 		if err == nil {
-			err = s.throttle.Wait(ctx, campaignID, perSec)
+			err = s.throttle.Wait(ctx, campaignID, event.Step, perSec)
 		}
 		if err == nil {
 			err = s.publisher.Publish(ctx, event)

@@ -639,6 +639,7 @@ func (w *CardWorker) handleActivate(ctx context.Context, event *pipeline.CardEve
 		return nil, w.finish(ctx, event.CampaignID, event.CardID, prev, "failed", event.Step, event.RetryCount, "",
 			fmt.Sprintf("the command does not fit in %d SMS: %v", maxConcat, err))
 	}
+	w.throttle.SetParts(event.CampaignID, event.Step, len(parts))
 
 	// 9. Store the send before the SMS leaves (recordSend), so that the
 	// report and the PoR find the card waiting, also after a restart.
@@ -1331,7 +1332,7 @@ func (w *CardWorker) queueActivation(ctx context.Context, wait time.Duration, ev
 	} else if perSec := cc.params.ThrottleSMSPerSec; perSec != nil {
 		fallback = *perSec
 	}
-	w.events.Push(ev, time.Now().Add(wait+w.throttle.Reserve(ev.CampaignID, fallback)))
+	w.events.Push(ev, time.Now().Add(wait+w.throttle.Reserve(ev.CampaignID, ev.Step, fallback)))
 }
 
 // finish puts the card in a final state for the campaign, releases the card
@@ -1810,6 +1811,9 @@ func (w *CardWorker) loadCampaignContext(ctx context.Context, campaignID string)
 		commandByStep := make(map[int]*execstate.CampaignCommandCache, len(commands))
 		for i := range commands {
 			commandByStep[commands[i].Sequence] = &commands[i]
+			// so that cards that queue for a step before its first command is
+			// built take enough slots
+			w.throttle.ExpectParts(campaignID, commands[i].Sequence, leastParts(len(commands[i].Script)))
 		}
 
 		cec := &campaignExecutionContext{
@@ -1825,6 +1829,16 @@ func (w *CardWorker) loadCampaignContext(ctx context.Context, campaignID string)
 		return nil, err
 	}
 	return result.(*campaignExecutionContext), nil
+}
+
+// leastParts estimates the SMS of a script of n bytes: with no checksum and no
+// padding, in SMS of 140 bytes.
+func leastParts(n int) int {
+	parts, err := smsframe.SplitForConcat(make([]byte, 16+n), 140, 255)
+	if err != nil {
+		return 1 // too long to be sent at all
+	}
+	return len(parts)
 }
 
 // InvalidateCampaignCache removes a campaign's cached context.
