@@ -174,7 +174,7 @@ func TestDerivedPSK(t *testing.T) {
 func TestLabelSelectsAllowedMasterKey(t *testing.T) {
 	e := newEnv(t, twoStepPlan(t))
 	s := labelMethod(t, e)
-	a, b := "A-"+e.cardID[:13], "B-"+e.cardID[:13]
+	a, b := "NULL", "B-"+e.cardID[:13] // NULL means something in an array literal
 	keyA, keyB := addMaster(t, s, a), addMaster(t, s, b)
 	iccid := e.iccid(t)
 	put := func(label string, allowed ...string) []byte {

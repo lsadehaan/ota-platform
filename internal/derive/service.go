@@ -162,18 +162,17 @@ func (s *Service) program(ctx context.Context, ref versionRef) (*Program, error)
 		}
 		for _, r := range results {
 			if !r.OK {
+				if p.stuck.Load() {
+					s.mu.Lock()
+					s.keep(ref, p)
+					s.mu.Unlock()
+				}
 				return nil, fmt.Errorf("derive: version %d of method %s fails test vector %q on this engine: %s", ref.version, ref.method, r.Name, r.Error)
 			}
 		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		if len(s.progs) >= maxPrograms {
-			for k := range s.progs {
-				delete(s.progs, k)
-				break
-			}
-		}
-		s.progs[ref] = p
+		s.keep(ref, p)
 		return p, nil
 	})
 	select {
@@ -185,6 +184,20 @@ func (s *Service) program(ctx context.Context, ref versionRef) (*Program, error)
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
+}
+
+// keep stores a compiled version. One that did not stop stays for good: only
+// its entry says that it must not run again.
+func (s *Service) keep(ref versionRef, p *Program) {
+	if len(s.progs) >= maxPrograms {
+		for k, old := range s.progs {
+			if !old.stuck.Load() {
+				delete(s.progs, k)
+				break
+			}
+		}
+	}
+	s.progs[ref] = p
 }
 
 // ---- methods ----
@@ -342,24 +355,30 @@ func checkDraft(ctx context.Context, tx *gorm.DB, d *Draft) error {
 func checkTestKeys(ctx context.Context, tx *gorm.DB, vs []Vector) error {
 	for _, v := range vs {
 		for label, k := range v.Keys {
-			key, err := k.open()
-			if err != nil {
+			if _, err := k.open(); err != nil {
 				return invalid("Test key %s: %s.", label, err)
 			}
-			for _, m := range KCVMethods(k.Algorithm) {
-				kcv, err := KCV(ctx, key, m)
+			// As a key of every algorithm: the same bytes may be a master key of another.
+			for _, alg := range []string{AlgAES, AlgDES, AlgHMAC} {
+				key, err := TestKey{Algorithm: alg, Value: k.Value}.open()
 				if err != nil {
-					return err
+					continue // no key of this algorithm
 				}
-				var n int64
-				if err := tx.Raw(`SELECT count(*) FROM master_keys WHERE algorithm = ? AND kcv_method = ? AND kcv = ?`, k.Algorithm, m, kcv).Scan(&n).Error; err != nil {
-					return err
+				for _, m := range KCVMethods(alg) {
+					kcv, err := KCV(ctx, key, m)
+					if err != nil {
+						return err
+					}
+					var n int64
+					if err := tx.Raw(`SELECT count(*) FROM master_keys WHERE algorithm = ? AND kcv_method = ? AND kcv = ?`, alg, m, kcv).Scan(&n).Error; err != nil {
+						return err
+					}
+					if n > 0 {
+						return invalid("Test key %s has the check value of a stored master key. Use made-up keys: test vectors are stored in clear.", label)
+					}
 				}
-				if n > 0 {
-					return invalid("Test key %s has the check value of a stored master key. Use made-up keys: test vectors are stored in clear.", label)
-				}
+				key.Close()
 			}
-			key.Close()
 		}
 	}
 	return nil
@@ -744,12 +763,9 @@ func checkNotTestKey(ctx context.Context, tx *gorm.DB, k MasterKey) error {
 		}
 		for _, v := range vs {
 			for _, tk := range v.Keys {
-				if tk.Algorithm != k.Algorithm() {
-					continue
-				}
-				key, err := tk.open()
+				key, err := TestKey{Algorithm: k.Algorithm(), Value: tk.Value}.open()
 				if err != nil {
-					return err
+					continue // no key of this algorithm
 				}
 				kcv, err := KCV(ctx, key, method)
 				key.Close()

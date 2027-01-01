@@ -199,7 +199,7 @@ func (s *Store) PutCardSettings(ctx context.Context, cardID string, in CardSetti
 			if err != nil {
 				return err
 			}
-			method, masterKeys = id, "{"+strings.Join(in.PSKMasterKeys, ",")+"}" // a label needs no quoting
+			method, masterKeys = id, `{"`+strings.Join(in.PSKMasterKeys, `","`)+`"}` // a label has no quote
 		default:
 			return fmt.Errorf("scp81: psk_source must be stored or derived")
 		}

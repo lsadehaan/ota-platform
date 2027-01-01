@@ -45,7 +45,10 @@ const (
 	maxOutput    = 64       // the derived key, as a TLS PSK in the key store
 	minSecret    = 16       // secret bytes of a key, of hashed data and of the result
 	minPiece     = 8        // secret bytes of a slice and of a comparison
-	maxStuck     = 4        // runs that never ended, before new ones are refused
+	// maxRunning scripts compute at the same time; the others wait. A run that
+	// was given up keeps its place until it really ends, so no more than this
+	// can be stuck.
+	maxRunning = 4
 )
 
 // Purpose tells a script what the key is for.
@@ -181,8 +184,22 @@ func checkNode(n any) error {
 	return nil
 }
 
-// stuckRuns counts runs that were given up and have not ended.
-var stuckRuns atomic.Int32
+var (
+	// places holds a token for each script that computes. One that waits for
+	// a key operation has none.
+	places = make(chan struct{}, maxRunning)
+	// stuckRuns counts runs that were given up and have not ended.
+	stuckRuns atomic.Int32
+)
+
+func takePlace(ctx context.Context) error {
+	select {
+	case places <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return errors.New("the run was stopped after its time limit, waiting for other scripts")
+	}
+}
 
 // Run executes the script's derive function for one card and returns the
 // derived key. The caller wipes it. Every call has a runtime of its own.
@@ -194,11 +211,18 @@ func (p *Program) run(ctx context.Context, in Input, keys Keys, minLen int) ([]b
 	if p.stuck.Load() {
 		return nil, scriptErr("an earlier run of this script did not stop; it is not run again")
 	}
-	if stuckRuns.Load() >= maxStuck {
-		return nil, scriptErr("%d script runs did not stop; no script is run until they end", maxStuck)
+	if stuckRuns.Load() >= maxRunning {
+		return nil, scriptErr("%d script runs did not stop; no script is run until one ends", maxRunning)
 	}
 	ctx, cancel := context.WithTimeout(ctx, runTime)
 	defer cancel()
+	if err := takePlace(ctx); err != nil {
+		return nil, err
+	}
+	if p.stuck.Load() { // since this run began to wait
+		<-places
+		return nil, scriptErr("an earlier run of this script did not stop; it is not run again")
+	}
 	r := newRun(ctx, keys)
 	type result struct {
 		key []byte
@@ -211,6 +235,9 @@ func (p *Program) run(ctx context.Context, in Input, keys Keys, minLen int) ([]b
 	go func() {
 		key, err := r.execute(p.prog, in, minLen)
 		r.wipe()
+		if r.place {
+			<-places
+		}
 		if !state.CompareAndSwap(0, 1) {
 			clear(key)
 			if state.Load() == 3 {

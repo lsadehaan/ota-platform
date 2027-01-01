@@ -12,8 +12,11 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 func testKeys(t testing.TB, m map[string]TestKey) Keys {
@@ -318,7 +321,7 @@ func TestSlowProvider(t *testing.T) {
 // A built-in function cannot be interrupted: the run is given up, and the
 // script is not run again.
 func TestStuckScript(t *testing.T) {
-	p, err := Compile(`function derive() { const a = []; a.length = 4294967295; a.indexOf(1); a.reverse(); a.indexOf(2) }`)
+	p, err := Compile(`function derive() { const a = []; a.length = 30000000; a.indexOf(1) }`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -464,5 +467,63 @@ func BenchmarkDerive(b *testing.B) {
 				}
 			})
 		})
+	}
+}
+
+// Many runs at once of a script that does not stop: only maxRunning of them
+// can take a processor each, and every caller gets an answer.
+func TestStuckRunsAreBounded(t *testing.T) {
+	deadline := time.Now().Add(20 * time.Second)
+	for stuckRuns.Load() > 0 && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond) // of the tests before
+	}
+	p, err := Compile(`function derive() { const a = []; a.length = 30000000; a.indexOf(1) }`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	var most atomic.Int32
+	for range 32 {
+		wg.Go(func() {
+			if _, err := p.Run(context.Background(), testInput, testKeys(t, oneKey)); err == nil {
+				t.Error("no error")
+			}
+			n := stuckRuns.Load()
+			for old := most.Load(); n > old && !most.CompareAndSwap(old, n); old = most.Load() {
+			}
+		})
+	}
+	wg.Wait()
+	if n := most.Load(); n > maxRunning {
+		t.Errorf("%d runs stuck at a time", n)
+	}
+	for stuckRuns.Load() > 0 {
+		time.Sleep(50 * time.Millisecond)
+	}
+	// The places are free again.
+	good, err := Compile(`function derive(input) { return crypto.aesCmac(keys.master("m"), input.identity) }`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := good.Run(context.Background(), testInput, testKeys(t, oneKey)); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(places); n != 0 {
+		t.Errorf("%d places taken with nothing running", n)
+	}
+}
+
+// A version that did not stop is not forgotten when others need its place.
+func TestStuckVersionIsKept(t *testing.T) {
+	s := NewService(nil, nil, nil, nil)
+	stuck := versionRef{uuid.New(), 1}
+	p := &Program{}
+	p.stuck.Store(true)
+	s.keep(stuck, p)
+	for range 3 * maxPrograms {
+		s.keep(versionRef{uuid.New(), 1}, &Program{})
+	}
+	if s.progs[stuck] != p || len(s.progs) != maxPrograms {
+		t.Fatalf("%d versions kept, the stuck one: %v", len(s.progs), s.progs[stuck] == p)
 	}
 }

@@ -257,13 +257,16 @@ func TestMasterKeys(t *testing.T) {
 		Vectors: []Vector{{Identity: "00", KVN: 1, KID: 1, Error: "x", Keys: map[string]TestKey{"T": {AlgHMAC, hexOf(value)}}}}}
 	_, err = s.DryRun(ctx, d)
 	problem(t, err, Invalid, "made-up keys")
+	d.Vectors[0].Keys["T"] = TestKey{AlgAES, hexOf(value)} // the same bytes for another algorithm
+	_, err = s.DryRun(ctx, d)
+	problem(t, err, Invalid, "made-up keys")
 	d.Vectors[0].Error, d.Vectors[0].PSK = "", strings.Repeat("00", 32)
 	_, err = s.CreateMethod(ctx, "real-key", "", d, "admin")
 	problem(t, err, Invalid, "made-up keys")
 	if err := s.DeleteMasterKey(ctx, "MK-HMAC"); err != nil {
 		t.Fatal(err)
 	}
-	m, err := s.CreateMethod(ctx, "real-key", "", d, "admin")
+	m, err := s.CreateMethod(ctx, "real-key", "", d, "admin") // as an AES key
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -274,6 +277,7 @@ func TestMasterKeys(t *testing.T) {
 	}
 
 	// A dry run gives the key of a test key.
+	d.Vectors[0].Keys["T"] = TestKey{AlgHMAC, hexOf(value)}
 	res, err := s.DryRun(ctx, &Draft{Source: d.Source, Vectors: []Vector{{Identity: "00", KVN: 1, KID: 1, Keys: d.Vectors[0].Keys}}})
 	if err != nil || len(res) != 1 || !res[0].OK || len(res[0].PSK) != 64 {
 		t.Fatalf("%+v %v", res, err)

@@ -157,10 +157,11 @@ Regular expressions, classes, `new`, async functions, generators, big integers a
 Two limits are not hard, because goja does not have them:
 
 - **Memory is not limited**, only the time in which a script can fill it. Scripts written to fill memory reached about 80 MiB in
-  our tests before the time limit ended them. Up to 64 handshakes run at a time.
+  our tests before the time limit ended them, and four scripts compute at a time.
 - **A built-in function cannot be interrupted.** A script can build an array of 4 billion empty elements and search it. The
   handshake fails after 350 ms, but the search goes on in the background and takes a CPU core until it ends. The engine does
-  not run that version again until it is restarted. With four such runs under way it runs no script at all.
+  not run that version again until it is restarted. At most four scripts compute at a time, the others wait, so at most four
+  can get stuck like this. Then the engine runs no script until one of them ends.
 
 So a script is not hostile code that is safe to run from anyone. It is code an admin has read.
 

@@ -47,12 +47,13 @@ type run struct {
 	inHost   atomic.Bool
 	hostFrom atomic.Int64 // start of the key operation under way, Unix ns
 	hostSum  atomic.Int64 // ns spent in key operations
+	place    bool         // holds one of places
 }
 
 func newRun(ctx context.Context, keys Keys) *run {
 	vm := goja.New()
 	vm.SetMaxCallStackSize(maxCallDepth)
-	return &run{ctx: ctx, vm: vm, keys: keys, handles: map[*goja.Object]*value{}}
+	return &run{ctx: ctx, vm: vm, keys: keys, handles: map[*goja.Object]*value{}, place: true}
 }
 
 // hostTime is the time spent in key operations, the current one included.
@@ -419,7 +420,8 @@ func (r *run) integer(v goja.Value, what string, lo, hi int) int {
 	return int(n)
 }
 
-// call runs a key operation: its time is not the script's.
+// call runs a key operation: its time is not the script's, and meanwhile
+// another script may compute.
 func (r *run) call(f func() ([]byte, error)) []byte {
 	if err := r.ctx.Err(); err != nil {
 		r.stop(errors.New("the run was stopped after its time limit"))
@@ -427,7 +429,15 @@ func (r *run) call(f func() ([]byte, error)) []byte {
 	now := time.Now()
 	r.hostFrom.Store(now.UnixNano())
 	r.inHost.Store(true)
+	<-places
+	r.place = false
 	b, err := f()
+	if e := takePlace(r.ctx); e == nil {
+		r.place = true
+	} else if err == nil {
+		clear(b)
+		err = e
+	}
 	r.hostSum.Add(int64(time.Since(now)))
 	r.inHost.Store(false)
 	if err != nil {
