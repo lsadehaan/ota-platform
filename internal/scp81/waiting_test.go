@@ -3,6 +3,7 @@ package scp81
 import (
 	"context"
 	"fmt"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -107,8 +108,10 @@ func TestTriggerOfBefore(t *testing.T) {
 	msgID := msgid.New()
 	var w *Waited
 	asked := func() {}
-	here := true
-	e.m.SetWaited(func(context.Context, string) *Waited { asked(); return w }, func(string) (func(), bool) { return func() {}, here })
+	var here atomic.Bool
+	here.Store(true)
+	locked := func(f func()) { e.m.mu.Lock(); defer e.m.mu.Unlock(); f() }
+	e.m.SetWaited(func(context.Context, string) *Waited { asked(); return w }, func(string) (func(), bool) { return func() {}, here.Load() })
 	post := func() *reply {
 		tk, _ := e.handshake(e.identity(0x40))
 		return e.connect(tk).mustPost("/scp81/admin", nil, nil)
@@ -122,32 +125,35 @@ func TestTriggerOfBefore(t *testing.T) {
 		t.Fatalf("a trigger that was given up: %d", r.status)
 	}
 	asked = func() {}
-	e.m.released.age(time.Now().Add(time.Minute))
+	locked(func() { e.m.released.age(time.Now().Add(time.Minute)) })
 	if r := post(); r.status != 204 {
 		t.Fatalf("a trigger that was given up before, and that is not stored yet: %d", r.status)
 	}
-	e.m.released.age(time.Now().Add(2 * time.Minute))
-	here = false
+	locked(func() { e.m.released.age(time.Now().Add(2 * time.Minute)) })
+	here.Store(false)
 	tk, _ := e.handshake(e.identity(0x40))
 	if r, err := e.connect(tk).post("/scp81/admin", nil, nil); err == nil {
 		t.Fatalf("another engine takes the card over: %d", r.status)
 	}
-	here = true
+	here.Store(true)
 	if r := post(); r.status != 200 {
 		t.Fatalf("a trigger of before: %d", r.status)
 	}
-	if len(e.m.waiting.times) != 0 {
+	e.m.mu.Lock()
+	samples := len(e.m.waiting.times)
+	e.m.mu.Unlock()
+	if samples != 0 {
 		t.Fatal("the age of a trigger of before counts as time to connect")
 	}
 	if ev := e.ev.wait(t, EventSessionStarted); ev.MsgID != msgID || ev.CampaignID != e.campID {
 		t.Fatalf("started %+v", ev)
 	}
 	// Another connection had looked the trigger up when the session began.
-	delete(e.m.sessions, e.cardID)
+	locked(func() { delete(e.m.sessions, e.cardID) })
 	if r := post(); r.status != 204 {
 		t.Fatalf("the trigger of an ended session: %d", r.status)
 	}
-	e.m.released.drop(e.cardID)
+	locked(func() { e.m.released.drop(e.cardID) })
 	if r := post(); r.status != 204 { // the executor has not noted the end yet
 		t.Fatalf("a second session for the same trigger: %d", r.status)
 	}
