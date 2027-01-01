@@ -33,7 +33,7 @@ func TestCardsWaitForTheLink(t *testing.T) {
 			go bus.FollowUps.Run(ctx)
 			coord := newMemCoord()
 			worker := executor.NewCardWorker(nil, coord, nil, time.Hour, memKeys{}, nil,
-				pipeline.NewSMSProducer(bus.SendSMSCh), discard{}, bus.FollowUps, pipeline.NewThrottle(),
+				pipeline.NewSMSProducer(bus.SendSMSCh, bus.Outbox), discard{}, bus.FollowUps, pipeline.NewThrottle(),
 				memStates{}, &memCounters{n: map[string]int64{}}, nil, zap.NewNop())
 			gw := transport.NewInProcessGateway(
 				smpp.Config{Host: "127.0.0.1", Port: smsc.port, SystemID: "test", Password: "test", EnquireLinkSec: 30},
@@ -44,20 +44,21 @@ func TestCardsWaitForTheLink(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() { _ = gw.Close() }()
-			for _, ch := range []<-chan pipeline.CardEvent{bus.ActivateCh, bus.FollowUps.C(), bus.DLRCh} {
+			pool := func(first *pipeline.EventQueue, ch <-chan pipeline.CardEvent) {
 				for range 4 {
 					go func() {
 						for {
-							select {
-							case ev := <-ch:
-								_ = worker.HandleCardEvent(context.WithoutCancel(ctx), &ev)
-							case <-ctx.Done():
+							ev, ok := first.Take(ctx, ch)
+							if !ok {
 								return
 							}
+							_ = worker.HandleCardEvent(context.WithoutCancel(ctx), &ev)
 						}
 					}()
 				}
 			}
+			pool(bus.FollowUps, bus.ActivateCh)
+			pool(nil, bus.DLRCh)
 			for range 4 {
 				go func() {
 					for {

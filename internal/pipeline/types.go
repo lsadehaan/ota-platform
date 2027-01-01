@@ -72,6 +72,9 @@ type CardEvent struct {
 	// learned for the delivery (SMPP TLV 0x1402), digits only, or "".
 	ServingNode string `json:"serving_node,omitempty"`
 
+	// For card.response_timeout: what the card waited for when its time was up.
+	Awaiting string `json:"awaiting,omitempty"`
+
 	// For card.mo_received:
 	SourceMSISDN string `json:"source_msisdn,omitempty"`
 	PayloadHex   string `json:"payload_hex,omitempty"`

@@ -346,7 +346,7 @@ func (r *loadedCard) untouched() bool {
 // the card. See blockedBy for two campaigns that say so.
 func (r *loadedCard) busy() bool {
 	st := &r.state
-	return waitsForAnswer(st.Status) || st.Status == "pending" && (st.CurrentStep > firstStep || st.RetryCount > 0 || st.Counter != 0)
+	return execstate.WaitsForAnswer(st.Status) || st.Status == "pending" && (st.CurrentStep > firstStep || st.RetryCount > 0 || st.Counter != 0)
 }
 
 // readOpenCards reads the campaign's cards of the groups that have not ended.
@@ -428,14 +428,6 @@ func (c *ownedCampaign) drop(card uuid.UUID) {
 	if n, ok := c.find(card); ok {
 		c.marks[n] = cardEnded
 	}
-}
-
-func waitsForAnswer(status string) bool {
-	switch status {
-	case "awaiting_dlr", "awaiting_por", "awaiting_session", "in_session":
-		return true
-	}
-	return false
 }
 
 // ---- card states ----
@@ -610,7 +602,7 @@ func (o *Owner) blockedBy(card uuid.UUID, me *ownedCampaign) string {
 		c.mu.Unlock()
 		switch {
 		case t == nil:
-		case waitsForAnswer(t.state.Status):
+		case execstate.WaitsForAnswer(t.state.Status):
 			return c.key
 		case !running || t.state.Status != "pending" && t.state.Status != "queued":
 		case t.holds && t.state.Status == "pending":
@@ -694,7 +686,7 @@ func (o *Owner) Overdue(_ context.Context, timeout time.Duration) ([]executor.Ov
 	for _, c := range o.campaigns() {
 		c.mu.Lock()
 		for id, t := range c.touched {
-			if waitsForAnswer(t.state.Status) && t.at.Before(before) {
+			if execstate.WaitsForAnswer(t.state.Status) && t.at.Before(before) {
 				out = append(out, executor.OverdueCard{CampaignID: c.key, CardID: id.String(), MsgID: t.state.LastMsgID, Status: t.state.Status})
 			}
 		}
@@ -714,7 +706,7 @@ func (o *Owner) ActiveCampaign(_ context.Context, cardID string) (string, error)
 	for _, c := range o.campaigns() {
 		c.mu.Lock()
 		t := c.touched[card]
-		busy, holds := t != nil && waitsForAnswer(t.state.Status), t != nil && t.holds
+		busy, holds := t != nil && execstate.WaitsForAnswer(t.state.Status), t != nil && t.holds
 		c.mu.Unlock()
 		if busy {
 			return c.key, nil

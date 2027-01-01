@@ -116,6 +116,7 @@ type CardWorker struct {
 	// How long a card may wait for a delivery report or a PoR before it is
 	// resent (attempts left) or failed.
 	responseTimeout time.Duration
+	receipts        *receiptChecks // nil: a receipt is overdue as soon as its time limit is over
 
 	// Process-local campaign context cache. Campaign commands and params are
 	// immutable during execution, so caching saves a lookup per card.
@@ -208,6 +209,21 @@ func (w *CardWorker) SetSCP81(h SCP81Hook) { w.scp81 = h }
 // SetLinkGate makes activations wait while sending on the SMSC link is off, and
 // while there is no link.
 func (w *CardWorker) SetLinkGate(g *pipeline.LinkGate) { w.link = g }
+
+// SetSMSLocator makes the worker ask where an SMS is before it gives up waiting
+// for the receipt. Call it before RunSweeper.
+func (w *CardWorker) SetSMSLocator(l SMSLocator) {
+	w.receipts = newReceiptChecks(l, w.responseTimeout, w.timeUp)
+}
+
+// WaitingForPhone counts, by campaign, the cards whose SMS the SMSC keeps because
+// the phone could not be reached.
+func (w *CardWorker) WaitingForPhone() map[string]int {
+	if w.receipts == nil {
+		return nil
+	}
+	return w.receipts.waitingForPhone()
+}
 
 // SetSendWindows makes a campaign's activations wait outside its send window.
 func (w *CardWorker) SetSendWindows(s *pipeline.SendWindows) { w.windows = s }
@@ -488,7 +504,7 @@ func (w *CardWorker) handleActivate(ctx context.Context, event *pipeline.CardEve
 	if prev == nil || isFinal(prev.Status) {
 		return nil, nil
 	}
-	if isAwaiting(prev.Status) && prev.CurrentStep == event.Step && prev.RetryCount == event.RetryCount {
+	if execstate.WaitsForAnswer(prev.Status) && prev.CurrentStep == event.Step && prev.RetryCount == event.RetryCount {
 		return nil, nil
 	}
 	if event.Step < prev.CurrentStep || event.Step == prev.CurrentStep && event.RetryCount < prev.RetryCount {
@@ -922,7 +938,7 @@ func (w *CardWorker) handleMO(ctx context.Context, event *pipeline.CardEvent) er
 	}
 	// A card about to be sent the same packet again can still answer the copy
 	// it has.
-	waiting := isAwaiting(state.Status)
+	waiting := execstate.WaitsForAnswer(state.Status)
 	if !waiting && (isFinal(state.Status) || state.Counter == 0) {
 		return stale()
 	}
@@ -1075,7 +1091,7 @@ func (w *CardWorker) applyAnswer(ctx context.Context, event *pipeline.CardEvent,
 	if por.OK {
 		return w.advanceOrComplete(ctx, event.CampaignID, event.CardID, state, campaignCtx.commands, por)
 	}
-	if !accepted && len(otherAttempts(state, isAwaiting(state.Status), event.MsgID)) > 0 {
+	if !accepted && len(otherAttempts(state, execstate.WaitsForAnswer(state.Status), event.MsgID)) > 0 {
 		// The card refused this copy (often as a counter it already
 		// processed). That says nothing about another one.
 		return w.finishWith(ctx, event.CampaignID, event.CardID, state, "unknown", state.CurrentStep, state.RetryCount, state.LastMsgID,
@@ -1138,7 +1154,7 @@ func (w *CardWorker) handleTimeout(ctx context.Context, event *pipeline.CardEven
 	if err != nil {
 		return fmt.Errorf("get card state: %w", err)
 	}
-	if state == nil || state.LastMsgID != event.MsgID || !isAwaiting(state.Status) {
+	if state == nil || state.LastMsgID != event.MsgID || state.Status != event.Awaiting || !execstate.WaitsForAnswer(state.Status) {
 		return nil
 	}
 	if status, err := w.coord.GetCampaignStatus(ctx, event.CampaignID); err == nil && status == "aborted" {
@@ -1570,16 +1586,6 @@ func counterBytes(v int64) []byte {
 	return b[3:]
 }
 
-func isAwaiting(status string) bool {
-	return status == "awaiting_dlr" || status == "awaiting_por" || isSessionState(status)
-}
-
-// isSessionState: SCP81 trigger delivered (awaiting_session) or admin
-// session running (in_session).
-func isSessionState(status string) bool {
-	return status == "awaiting_session" || status == "in_session"
-}
-
 // RunSweeper periodically (1) sends a timeout event for cards that waited
 // longer than the response timeout for a report or a PoR and (2) activates
 // queued cards whose card has become free, in case a wake-up was missed.
@@ -1617,19 +1623,22 @@ func (w *CardWorker) RunSweeper(ctx context.Context, interval time.Duration) {
 		overdue, err := w.leases.Overdue(ctx, w.responseTimeout)
 		if err != nil {
 			w.logger.Warn("sweeper: overdue cards", zap.Error(err))
+		} else if w.receipts != nil {
+			var noReceipt []OverdueCard
+			overdue = slices.DeleteFunc(overdue, func(o OverdueCard) bool {
+				if o.Status != "awaiting_dlr" {
+					return false
+				}
+				noReceipt = append(noReceipt, o)
+				return true
+			})
+			w.receipts.look(ctx, noReceipt, now)
 		}
 		for _, o := range overdue {
 			if !once("timeout/" + o.CampaignID + "/" + o.CardID + "/" + o.MsgID) {
 				continue
 			}
-			w.events.Push(pipeline.CardEvent{
-				Type:       "card.response_timeout",
-				EventID:    uuid.New().String(),
-				CardID:     o.CardID,
-				CampaignID: o.CampaignID,
-				MsgID:      o.MsgID,
-				Timestamp:  now,
-			}, now)
+			w.timeUp(o)
 		}
 		ready, err := w.leases.ReadyQueued(ctx)
 		if err != nil {
@@ -1641,6 +1650,20 @@ func (w *CardWorker) RunSweeper(ctx context.Context, interval time.Duration) {
 			}
 		}
 	}
+}
+
+// timeUp queues the end of a card's wait.
+func (w *CardWorker) timeUp(o OverdueCard) {
+	now := time.Now()
+	w.events.Push(pipeline.CardEvent{
+		Type:       "card.response_timeout",
+		EventID:    uuid.New().String(),
+		CardID:     o.CardID,
+		CampaignID: o.CampaignID,
+		MsgID:      o.MsgID,
+		Awaiting:   o.Status,
+		Timestamp:  now,
+	}, now)
 }
 
 // sweepRepeat is how long the sweeper waits before it queues the same timeout
@@ -1929,7 +1952,7 @@ func (w *CardWorker) handleSessionStarted(ctx context.Context, event *pipeline.C
 	if err != nil {
 		return fmt.Errorf("get card state: %w", err)
 	}
-	if state == nil || state.LastMsgID != event.MsgID || !isAwaiting(state.Status) || state.Status == "in_session" {
+	if state == nil || state.LastMsgID != event.MsgID || !execstate.WaitsForAnswer(state.Status) || state.Status == "in_session" {
 		return nil
 	}
 	next := *state
@@ -1949,7 +1972,7 @@ func (w *CardWorker) handleSessionFinished(ctx context.Context, event *pipeline.
 	if err != nil {
 		return fmt.Errorf("get card state: %w", err)
 	}
-	if state == nil || state.LastMsgID != event.MsgID || !isAwaiting(state.Status) {
+	if state == nil || state.LastMsgID != event.MsgID || !execstate.WaitsForAnswer(state.Status) {
 		return nil
 	}
 	if event.SessionOK {

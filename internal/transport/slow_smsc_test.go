@@ -52,7 +52,7 @@ func TestSlowSMSCDoesNotDeadlock(t *testing.T) {
 
 	coord := newMemCoord()
 	worker := executor.NewCardWorker(nil, coord, nil, time.Hour, memKeys{}, nil,
-		pipeline.NewSMSProducer(bus.SendSMSCh), discard{}, bus.FollowUps, pipeline.NewThrottle(),
+		pipeline.NewSMSProducer(bus.SendSMSCh, bus.Outbox), discard{}, bus.FollowUps, pipeline.NewThrottle(),
 		memStates{}, &memCounters{n: map[string]int64{}}, nil, zap.NewNop())
 
 	gw := transport.NewInProcessGateway(
@@ -65,15 +65,12 @@ func TestSlowSMSCDoesNotDeadlock(t *testing.T) {
 	defer func() { _ = gw.Close() }()
 
 	// The engine's worker pools, as cmd/ota-engine runs them.
-	pool := func(n int, first, ch <-chan pipeline.CardEvent) {
+	pool := func(n int, first *pipeline.EventQueue, ch <-chan pipeline.CardEvent) {
 		for range n {
 			go func() {
 				for {
-					var ev pipeline.CardEvent
-					select {
-					case ev = <-first:
-					case ev = <-ch:
-					case <-ctx.Done():
+					ev, ok := first.Take(ctx, ch)
+					if !ok {
 						return
 					}
 					_ = worker.HandleCardEvent(context.WithoutCancel(ctx), &ev)
@@ -81,7 +78,7 @@ func TestSlowSMSCDoesNotDeadlock(t *testing.T) {
 			}()
 		}
 	}
-	pool(4, bus.FollowUps.C(), bus.ActivateCh)
+	pool(4, bus.FollowUps, bus.ActivateCh)
 	pool(2, nil, bus.DLRCh)
 	go func() {
 		for {
@@ -342,14 +339,20 @@ func (alone) Alone() bool                                         { return true 
 func (alone) Mine(string) bool                                    { return true }
 func (alone) PassOn(context.Context, string, *smpp.Deliver) error { return nil }
 
-func (alone) Enter(string) (func(), bool)               { return func() {}, true }
-func (alone) Offer(context.Context, *smpp.Deliver) bool { return false }
+func (alone) Wanted(context.Context, transport.MessageRef) bool { return true }
+func (alone) Holds(context.Context, string) (bool, error)       { return false, nil }
+func (alone) Enter(string) (func(), bool)                       { return func() {}, true }
+func (alone) Offer(context.Context, *smpp.Deliver) bool         { return false }
 
 type noMT struct{}
 
 func (noMT) FindMT(context.Context, string) (*execstate.SMPPMapping, error) { return nil, nil }
 func (noMT) PartReceipts(context.Context, string) ([]execstate.PartReceipt, error) {
 	return nil, nil
+}
+func (noMT) Outstanding(context.Context, string) ([]string, error) { return nil, nil }
+func (noMT) GetCampaignStatus(context.Context, string) (string, error) {
+	return "running", nil
 }
 func (noMT) ActiveCampaign(context.Context, string) (string, error) { return "", nil }
 

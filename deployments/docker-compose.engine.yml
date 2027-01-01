@@ -78,7 +78,7 @@ services:
 
   mock-smsc:
     build:
-      context: https://github.com/IDNTEQ/go-smsc.git#e267940de1976aeb85194c9092ca213644167cef
+      context: https://github.com/IDNTEQ/go-smsc.git#9c8402571f3df0a190040b57a1c67c1a0481263d
       dockerfile: cmd/mock-smsc/Dockerfile
     command: ["-response-after-delivery=false", "-delay=50ms", "-mo-payload=000B0A01020300000000000000", "-mo-delay=25ms"]
 

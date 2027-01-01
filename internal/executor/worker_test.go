@@ -316,7 +316,7 @@ func (h *harness) receipt(status string) {
 
 func (h *harness) timeoutNow() {
 	h.handle(pipeline.CardEvent{Type: "card.response_timeout", CampaignID: "camp", CardID: "card1",
-		MsgID: h.state("camp", "card1").LastMsgID})
+		MsgID: h.state("camp", "card1").LastMsgID, Awaiting: h.state("camp", "card1").Status})
 }
 
 // mo is a PoR that the card sends as an SMS-SUBMIT: no MT id comes with it.
@@ -595,19 +595,19 @@ func TestResponseTimeout(t *testing.T) {
 	h := newHarness(t, 2, "camp")
 	h.activate("camp", "card1", 0)
 	mt1 := h.state("camp", "card1").LastMsgID
-	h.handle(pipeline.CardEvent{Type: "card.response_timeout", CampaignID: "camp", CardID: "card1", MsgID: mt1})
+	h.handle(pipeline.CardEvent{Type: "card.response_timeout", CampaignID: "camp", CardID: "card1", MsgID: mt1, Awaiting: "awaiting_dlr"})
 	acts := h.activations()
 	if len(acts) != 1 {
 		t.Fatalf("no resend after timeout")
 	}
 	h.handle(acts[0])
-	h.handle(pipeline.CardEvent{Type: "card.response_timeout", CampaignID: "camp", CardID: "card1", MsgID: mt1})
+	h.handle(pipeline.CardEvent{Type: "card.response_timeout", CampaignID: "camp", CardID: "card1", MsgID: mt1, Awaiting: "awaiting_dlr"})
 	if st := h.state("camp", "card1"); st.Status != "awaiting_dlr" {
 		t.Fatalf("old timeout applied: %s", st.Status)
 	}
 	mt2 := h.state("camp", "card1").LastMsgID
 	h.handle(pipeline.CardEvent{Type: "card.dlr_received", CampaignID: "camp", CardID: "card1", MsgID: mt2, DLRStatus: "DELIVRD"})
-	h.handle(pipeline.CardEvent{Type: "card.response_timeout", CampaignID: "camp", CardID: "card1", MsgID: mt2})
+	h.handle(pipeline.CardEvent{Type: "card.response_timeout", CampaignID: "camp", CardID: "card1", MsgID: mt2, Awaiting: "awaiting_por"})
 	if st := h.state("camp", "card1"); st.Status != "unknown" {
 		t.Fatalf("after timeout: %s", st.Status)
 	}

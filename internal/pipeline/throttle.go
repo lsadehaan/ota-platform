@@ -36,6 +36,8 @@ type Throttle struct {
 	limiters map[string]*pace             // nil value: known to run without a throttle
 	parts    map[string]map[int]stepParts // by campaign and step
 	link     *pace                        // nil: no cap on the link
+	wire     *pace                        // the same rate for the SMS as they leave (WaitWire)
+	outbox   *Outbox                      // nil: what has its slot is not counted (SetOutbox)
 	changed  chan struct{}                // closed when a rate changes
 	queued   atomic.Int64
 }
@@ -112,6 +114,7 @@ func (t *Throttle) SetPart(part float64) {
 	}
 	if t.link != nil {
 		t.set(t.link, t.link.perSec)
+		t.set(t.wire, t.wire.perSec)
 	}
 }
 
@@ -127,7 +130,7 @@ func (t *Throttle) Set(campaignID string, perSec int) {
 func (t *Throttle) SetCap(perSec int) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.link = t.set(t.link, perSec)
+	t.link, t.wire = t.set(t.link, perSec), t.set(t.wire, perSec)
 }
 
 // Cap is the link's rate cap, 0 without one.
@@ -216,9 +219,40 @@ func (t *Throttle) wait(k ticket) (time.Duration, <-chan struct{}) {
 	return d, t.changed
 }
 
+// SetOutbox lets Wait see what has its slot and could not leave yet. Call it
+// before the first Wait.
+func (t *Throttle) SetOutbox(o *Outbox) { t.outbox = o }
+
+// roomCheck is how often a campaign that has to wait for room looks again.
+const roomCheck = 50 * time.Millisecond
+
+// waitRoom blocks while a campaign with a rate has more SMS in the engine
+// than it may send in a second. Otherwise they would pile up behind a full SMSC
+// and leave all at once when it takes some again.
+func (t *Throttle) waitRoom(ctx context.Context, campaignID string) error {
+	for t.outbox != nil {
+		t.mu.Lock()
+		p := t.limiters[campaignID]
+		full := p != nil && float64(t.outbox.SMS(campaignID)) > max(1, p.rate)
+		t.mu.Unlock()
+		if !full {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(roomCheck):
+		}
+	}
+	return nil
+}
+
 // Wait blocks until the campaign may send the command of a step to one more card. fallback is the
 // campaign's rate as the caller knows it (<= 0: none).
 func (t *Throttle) Wait(ctx context.Context, campaignID string, step, fallback int) error {
+	if err := t.waitRoom(ctx, campaignID); err != nil {
+		return err
+	}
 	k := t.take(campaignID, step, fallback)
 	d, changed := t.wait(k)
 	if d == 0 {
@@ -240,6 +274,42 @@ func (t *Throttle) Wait(ctx context.Context, campaignID string, step, fallback i
 		d, changed = t.wait(k)
 	}
 	return nil
+}
+
+// WaitWire returns when one SMS may leave under the link's cap. Cards get their
+// slots long before; should their SMS pile up behind a full SMSC, they do not
+// all leave at once when it takes some again. It returns false when stop is
+// closed.
+func (t *Throttle) WaitWire(stop <-chan struct{}) bool {
+	t.mu.Lock()
+	wire := t.wire
+	if wire == nil {
+		t.mu.Unlock()
+		return true
+	}
+	slot := wire.next(1)
+	t.mu.Unlock()
+	for {
+		t.mu.Lock()
+		d, changed := time.Duration(0), t.changed
+		if t.wire == wire {
+			d = wire.until(slot)
+		}
+		t.mu.Unlock()
+		if d == 0 {
+			return true
+		}
+		timer := time.NewTimer(d)
+		select {
+		case <-timer.C:
+			return true
+		case <-changed:
+		case <-stop:
+			timer.Stop()
+			return false
+		}
+		timer.Stop()
+	}
 }
 
 // Reserve takes the campaign's next slots for the command of a step and returns how long to wait for it.

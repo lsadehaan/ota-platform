@@ -12,8 +12,8 @@ import (
 // steps, response timeouts, queued cards whose turn came and SCP81 session
 // events. Push never blocks, so a worker that handles a receipt never waits
 // for planner traffic, and an event can be due later (a throttled resend)
-// without a goroutine per card. The activate workers take from C() before
-// they take new cards from the planner.
+// without a goroutine per card. The activate workers take from here before
+// they take new cards from the planner (Take).
 //
 // The queue is bounded by the cards in flight: each card has at most a few
 // events of its own waiting here.
@@ -22,13 +22,13 @@ type EventQueue struct {
 	h    eventHeap
 	seq  uint64
 	wake chan struct{}
-	out  chan CardEvent
+	due  chan struct{} // tells a worker that waits to look
 }
 
-// NewEventQueue creates an empty queue. Run must be running for C() to
-// deliver.
+// NewEventQueue creates an empty queue. Run must be running for Take to see
+// what becomes due.
 func NewEventQueue() *EventQueue {
-	return &EventQueue{wake: make(chan struct{}, 1), out: make(chan CardEvent)}
+	return &EventQueue{wake: make(chan struct{}, 1), due: make(chan struct{})}
 }
 
 // Push queues ev for delivery at at (now or in the past: at once).
@@ -53,8 +53,32 @@ func (q *EventQueue) Publish(_ context.Context, message interface{}) error {
 	return nil
 }
 
-// C delivers the events that are due, earliest first.
-func (q *EventQueue) C() <-chan CardEvent { return q.out }
+// Take returns the earliest event that is due. If there is none it waits for the
+// next one or for a new card from ch (nil: none), whichever comes first. It
+// returns false when ctx has ended. q can be nil: there is only ch then.
+//
+// What is due goes strictly before new cards. Otherwise cards would begin faster
+// than they end.
+func (q *EventQueue) Take(ctx context.Context, ch <-chan CardEvent) (CardEvent, bool) {
+	var due <-chan struct{}
+	if q != nil {
+		due = q.due
+	}
+	for ctx.Err() == nil {
+		if q != nil {
+			if ev, ok := q.next(time.Now()); ok {
+				return ev, true
+			}
+		}
+		select {
+		case <-due:
+		case ev := <-ch:
+			return ev, true
+		case <-ctx.Done():
+		}
+	}
+	return CardEvent{}, false
+}
 
 // Len is the number of queued events, due or not.
 func (q *EventQueue) Len() int {
@@ -63,15 +87,16 @@ func (q *EventQueue) Len() int {
 	return q.h.Len()
 }
 
-// Run delivers due events on C() until ctx ends.
+// Run wakes the workers in Take when events are due, until ctx ends. The events
+// stay in the queue until a worker takes them, so they keep their order.
 func (q *EventQueue) Run(ctx context.Context) {
 	timer := time.NewTimer(time.Hour)
 	defer timer.Stop()
 	for {
-		ev, wait, due := q.next(time.Now())
+		wait, due := q.wait(time.Now())
 		if due {
 			select {
-			case q.out <- ev:
+			case q.due <- struct{}{}:
 				continue
 			case <-ctx.Done():
 				return
@@ -91,18 +116,26 @@ func (q *EventQueue) Run(ctx context.Context) {
 	}
 }
 
-// next pops the first event if it is due; otherwise it returns how long until
-// it is (0 when the queue is empty).
-func (q *EventQueue) next(now time.Time) (CardEvent, time.Duration, bool) {
+// wait returns how long until the first event is due (0 when the queue is
+// empty), and whether it is now.
+func (q *EventQueue) wait(now time.Time) (time.Duration, bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if q.h.Len() == 0 {
-		return CardEvent{}, 0, false
+		return 0, false
 	}
-	if wait := q.h[0].at.Sub(now); wait > 0 {
-		return CardEvent{}, wait, false
+	wait := q.h[0].at.Sub(now)
+	return max(wait, 0), wait <= 0
+}
+
+// next pops the first event if it is due.
+func (q *EventQueue) next(now time.Time) (CardEvent, bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.h.Len() == 0 || q.h[0].at.After(now) {
+		return CardEvent{}, false
 	}
-	return heap.Pop(&q.h).(queuedEvent).ev, 0, true
+	return heap.Pop(&q.h).(queuedEvent).ev, true
 }
 
 type queuedEvent struct {

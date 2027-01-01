@@ -21,7 +21,8 @@ import (
 	"ota-platform/internal/stagemetrics"
 )
 
-const correlationTTL = 30 * time.Minute
+// correlationTTL: an SMS can wait in the SMSC for days until the phone is back.
+const correlationTTL = execstate.MessageLife
 
 // TagDeliverReport is the vendor TLV in which the lab's SS7 gateway returns
 // the handset's SMS-DELIVER-REPORT TPDU in a delivery receipt.
@@ -65,6 +66,10 @@ type InProcessGateway struct {
 	bus          *pipeline.Bus
 	correlations sync.Map // smppMsgID -> *correlationEntry
 	multipart    sync.Map // msgID -> *multipartState
+	sent         sync.Map // msgID -> *sentParts
+	outbox       *pipeline.Outbox
+	throttle     *pipeline.Throttle // nil: no cap
+	gate         *pipeline.SendGate // nil: always open
 	resolver     MSISDNResolver
 	coordination CoordinationStore
 	owners       Owners
@@ -125,6 +130,7 @@ func NewInProcessGateway(
 	g := &InProcessGateway{
 		closed:       make(chan struct{}),
 		bus:          bus,
+		outbox:       bus.Outbox,
 		coordination: coordination,
 		owners:       owners,
 		resolver:     resolver,
@@ -176,6 +182,15 @@ func (g *InProcessGateway) connectLoop(ctx context.Context) {
 	}
 }
 
+// SetPace makes the SMS wait while the SMSC is full, and keeps them to the
+// link's cap as they leave. Call it before the first SMS.
+func (g *InProcessGateway) SetPace(gate *pipeline.SendGate, t *pipeline.Throttle) {
+	g.gate, g.throttle = gate, t
+}
+
+// Load is the SMSC link as the send gate asks it.
+func (g *InProcessGateway) Load() pipeline.SMSCLoad { return g.smppPool }
+
 // SetStageMetrics replaces the recorder of the stage outcomes (tests).
 func (g *InProcessGateway) SetStageMetrics(r *stagemetrics.Recorder) { g.stage = r }
 
@@ -208,6 +223,53 @@ var errNoPlace = errors.New("no place in the SMPP window")
 // poolWait is how long the pool waits for a place in the window before
 // submitWhenFree looks whether there still is a link.
 const poolWait = time.Second
+
+// errDropped: the SMS is not wanted any more, it was not sent.
+var errDropped = errors.New("the campaign was aborted or the card does not wait for it any more")
+
+const (
+	wantedFor = 5 * time.Second        // how long it is known that a message is still wanted
+	soon      = 100 * time.Millisecond // an SMS that leaves later than this after its turn needs a new one
+)
+
+// pass waits until one SMS of the message may leave.
+func (g *InProcessGateway) pass(ctx context.Context, msg *pipeline.SendSMSMessage) error {
+	var known time.Time
+	slow := false // the question took long once, and it got a new turn for it
+	for {
+		if g.gate != nil && g.gate.Wait(g.closed) != nil {
+			return errStopping
+		}
+		if g.throttle != nil && !g.throttle.WaitWire(g.closed) {
+			return errStopping
+		}
+		turn := time.Now()
+		if turn.Sub(known) > wantedFor {
+			if !g.wanted(ctx, msg) {
+				return errDropped
+			}
+			known = time.Now()
+		}
+		// The SMSC can have filled up while this SMS waited for its turn.
+		if late := time.Since(turn) > soon; late && !slow {
+			slow = true
+		} else if g.gate == nil || g.gate.Open() {
+			return nil
+		} else {
+			known = time.Time{} // it can take long until the gate opens
+		}
+	}
+}
+
+// wanted: an SMS can have waited for a while. If its card does not wait for it
+// any more, here or at another engine, it must not go out after the next one.
+func (g *InProcessGateway) wanted(ctx context.Context, msg *pipeline.SendSMSMessage) bool {
+	if !g.owners.Wanted(ctx, MessageRef{msg.MsgID, msg.CardID, msg.CampaignID}) {
+		return false
+	}
+	status, err := g.coordination.GetCampaignStatus(ctx, msg.CampaignID)
+	return err != nil || status != "aborted"
+}
 
 // submitWhenFree sends one SMS when a link has a place in its window.
 func (g *InProcessGateway) submitWhenFree(req *smpp.SubmitRequest) (*smpp.SubmitResponse, error) {
@@ -272,6 +334,7 @@ func (g *InProcessGateway) HandleSendSMS(ctx context.Context, msg pipeline.SendS
 	var handleErr error
 	defer func() { g.telemetry.finishSpan(span, handleErr) }()
 
+	defer g.left(msg.MsgID)
 	if len(msg.Parts) > 1 {
 		if leave, ok := g.owners.Enter(msg.CardID); ok {
 			g.multipart.Store(msg.MsgID, &multipartState{cardID: msg.CardID, total: len(msg.Parts), resolved: map[int]bool{}})
@@ -292,8 +355,20 @@ func (g *InProcessGateway) HandleSendSMS(ctx context.Context, msg pipeline.SendS
 			Payload:     part.Payload,
 			RegisterDLR: true,
 		}
+		err := g.pass(ctx, &msg)
+		if errors.Is(err, errDropped) {
+			g.multipart.Delete(msg.MsgID)
+			g.sent.Delete(msg.MsgID)
+			text := err.Error()
+			g.log(ctx, pipeline.MessageEvent{MessageID: msg.MsgID, CardID: msg.CardID, CampaignID: msg.CampaignID,
+				Event: pipeline.EventNotSent, At: time.Now().UTC(), Status: "send_failed", Error: &text})
+			return nil
+		}
 		submitStart := time.Now()
-		resp, err := g.submit(req)
+		var resp *smpp.SubmitResponse
+		if err == nil {
+			resp, err = g.submit(req)
+		}
 		if err == nil && resp.Error != nil {
 			err = resp.Error
 		}
@@ -311,6 +386,7 @@ func (g *InProcessGateway) HandleSendSMS(ctx context.Context, msg pipeline.SendS
 		g.telemetry.recordSubmit(ctx, "ok", time.Since(submitStart))
 		m := mapping
 		m.Part = part.Sequence
+		g.noteSent(&msg, part.Sequence, resp.MessageID, submitted == 0) // before a receipt finds the message
 		g.correlations.Store(resp.MessageID, &correlationEntry{mapping: &m, expiresAt: time.Now().Add(correlationTTL)})
 		submitted++
 		// The SMSC's id is kept with the message, so that a receipt still finds
@@ -480,6 +556,7 @@ func (g *InProcessGateway) handleDLR(ctx context.Context, d *smpp.Deliver) error
 		}
 	}
 
+	g.noteReceipt(mapping)
 	status, errCode, parts, done := g.recordPartDLR(ctx, mapping, receipt.Status, receipt.ErrorCode, por != nil)
 	leave()
 	if !done {
@@ -664,6 +741,12 @@ func (g *InProcessGateway) ForgetCards(gone func(cardID string) bool) {
 		}
 		return true
 	})
+	g.sent.Range(func(id, s any) bool {
+		if gone(s.(*sentParts).cardID) {
+			g.sent.Delete(id)
+		}
+		return true
+	})
 }
 
 // recordPartDLR records the receipt of one part and returns the outcome of the
@@ -750,6 +833,12 @@ func (g *InProcessGateway) cleanupCorrelations(ctx context.Context) {
 			return
 		case <-ticker.C:
 			now := time.Now()
+			g.sent.Range(func(id, s any) bool {
+				if now.Sub(s.(*sentParts).at) > correlationTTL {
+					g.sent.Delete(id)
+				}
+				return true
+			})
 			g.correlations.Range(func(key, value any) bool {
 				if e, ok := value.(*correlationEntry); !ok || now.After(e.expiresAt) {
 					g.correlations.Delete(key)

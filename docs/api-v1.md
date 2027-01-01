@@ -319,7 +319,9 @@ script_hex, expect_response}]}`
 - `card_results_deleted`: the result of each card is gone after the retention period
   ([settings](#settings)); the campaign and its `stats` stay. `cards`, `results.csv` and
   `retry-failed` then answer 410. `card_results_until`: not deleted before then; null if the
-  campaign has not ended, for ever or gone. `messages_deleted_before`: set if SMS of the campaign
+  campaign has not ended, for ever or gone. `held_by` and `waiting_for_phone` are only in the answer for one running
+  campaign and only when there is something to say: `smsc_load` or `no_load_signal` (see `limited_by` of `GET /smsc/link`), and
+  the number of cards whose SMS the SMSC keeps because the phone could not be reached. `messages_deleted_before`: set if SMS of the campaign
   are gone from the message log, those from before that time.
 - `status`: `draft` (created, not started), `scheduled`, `running`, `paused`,
   `completed` (every card done, none failed), `completed_with_errors`, `failed` (all
@@ -538,7 +540,7 @@ etc., `GET /caps` etc. (CAP upload and inspection), `GET /debug/...` (admin): en
 
 | Method and path | Permission | Body / result |
 |---|---|---|
-| `GET /smsc/link` | read | `{host, port, system_id, source_addr, connections, window_size, tls, state (bound \| partly_bound \| not_bound), active_connections, window_in_use, window_capacity, queue_depth, limited_by, sending, reason, changed_by, changed_at}`; no password. `limited_by` is what makes SMS wait at the engine now: `window` (the SMPP window is full), `rate` (a campaign throttle or the link's rate cap) or empty ([tuning](tuning.md)). With several engines the numbers of connections, window and queue are the sums of all; one that does not answer counts as not connected |
+| `GET /smsc/link` | read | `{host, port, system_id, source_addr, connections, window_size, tls, state (bound \| partly_bound \| not_bound), active_connections, window_in_use, window_capacity, queue_depth, limited_by, sending, reason, changed_by, changed_at}`; no password. `limited_by` is what makes SMS wait at the engine now: `window` (the SMPP window is full), `rate` (a campaign throttle or the link's rate cap), `smsc_load` (the SMSC reports that it is full), `no_load_signal` (the SMSC does not report its load and there is no rate cap: nothing is sent) or empty ([tuning](tuning.md)). With several engines the numbers of connections, window and queue are the sums of all; one that does not answer counts as not connected |
 | `PUT /smsc/link` | operate | `{sending: bool, reason?}` (reason at most 200 characters). Off holds the new SMS of every campaign: the planner hands out no card and activations wait; no card fails for it. The SMPP bind stays up for receipts and PoRs of SMS already sent. The switch is stored and survives a restart |
 | `PUT /smsc/rate-cap` | admin | `{rate_cap_sms_per_sec: 1–100000 \| null}`: the most SMS per second all campaigns together send on the link (`rate_cap_sms_per_sec` in the GET). A campaign's own throttle still applies under it; cards over the rate wait. Several engines keep to it together. A change reaches all of them within 2 seconds |
 

@@ -17,6 +17,7 @@ type Bus struct {
 	ActivateCh chan CardEvent
 	FollowUps  *EventQueue
 	SendSMSCh  chan SendSMSMessage
+	Outbox     *Outbox // what is in SendSMSCh, or with a sender
 	DLRCh      chan CardEvent
 	MOCh       chan CardEvent
 	MessageLog MessageLogShards
@@ -89,6 +90,7 @@ func NewBus(cfg BusConfig) *Bus {
 		ActivateCh:    make(chan CardEvent, cfg.Events),
 		FollowUps:     NewEventQueue(),
 		SendSMSCh:     make(chan SendSMSMessage, cfg.Events),
+		Outbox:        NewOutbox(),
 		DLRCh:         make(chan CardEvent),
 		MOCh:          make(chan CardEvent),
 		MessageLog:    msgLog,

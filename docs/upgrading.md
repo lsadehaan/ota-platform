@@ -58,3 +58,14 @@ upgrade, and to the new method after it. Between the two they cannot open a sess
 `buffer_size` of a profile is the size of one SMS. It was 180 by default and accepted up to 65,535, so a command packet of 138 to 177
 bytes went out as one SMS that no network can deliver. The migration sets larger values to 140, and the API now accepts 9 to
 140. Such commands take two SMS from now on. Check `max_concat_sms` of profiles that allow only one.
+
+## The engine follows the load of the SMSC
+
+The engine binds with SMPP 5.0 and holds SMS back while the SMSC reports that it is full ([design](design/load-control.md)).
+
+- **Upgrade go-smsc first**, to a version with `congestion_state` (see its changelog). With an older one, or another SMSC that does not
+  report its load, **the engine sends nothing until an admin sets a rate cap** on the page SMSC link.
+- A rate cap that was only there to keep go-smsc from filling up can go.
+- Cards whose phone is switched off no longer end after two minutes. They wait until the phone is back or go-smsc gives up, after
+  a day unless configured otherwise, and the campaign is running until then.
+- For an SMSC that refuses SMPP 5.0 binds set `SMPP_VERSION=3.4` and a rate cap.

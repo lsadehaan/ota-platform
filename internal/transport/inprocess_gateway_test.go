@@ -29,6 +29,12 @@ func (fakeCoordination) PartReceipts(context.Context, string) ([]execstate.PartR
 	return nil, nil
 }
 func (fakeCoordination) ActiveCampaign(context.Context, string) (string, error) { return "", nil }
+func (fakeCoordination) Outstanding(context.Context, string) ([]string, error) {
+	return nil, nil
+}
+func (fakeCoordination) GetCampaignStatus(context.Context, string) (string, error) {
+	return "running", nil
+}
 
 // fakeSMSC answers submits in order: nil accepts, an error refuses.
 type fakeSMSC struct {
@@ -105,6 +111,9 @@ type engines struct {
 	passed  []string // cards whose messages were passed on
 	refuses int      // so many times the other engine does not take them
 	sent    string   // the message that the other engine remembers
+	holds   string   // the message that it did not send yet
+	silent  bool     // it does not answer
+	gaveUp  bool     // it does not wait for the message any more
 }
 
 func (e *engines) Offer(_ context.Context, d *smpp.Deliver) bool {
@@ -117,6 +126,13 @@ func (e *engines) Offer(_ context.Context, d *smpp.Deliver) bool {
 	return true
 }
 
+func (e *engines) Wanted(context.Context, MessageRef) bool { return !e.gaveUp }
+func (e *engines) Holds(_ context.Context, msgID string) (bool, error) {
+	if e.silent {
+		return false, errors.New("no answer")
+	}
+	return e.holds != "" && e.holds == msgID, nil
+}
 func (e *engines) Alone() bool                      { return e.mine == nil }
 func (e *engines) Mine(card string) bool            { return e.mine == nil || e.mine[card] }
 func (e *engines) Enter(card string) (func(), bool) { return func() {}, e.Mine(card) }
@@ -356,7 +372,10 @@ var testBus = pipeline.BusConfig{Events: 100, MessageLog: 100, MessageWriters: 1
 
 // restarted is the log of an engine that sent a message of three parts, had
 // the receipts of some, and was restarted.
-type restarted struct{ receipts []execstate.PartReceipt }
+type restarted struct {
+	fakeCoordination
+	receipts []execstate.PartReceipt
+}
 
 func (restarted) FindMT(_ context.Context, id string) (*execstate.SMPPMapping, error) {
 	return &execstate.SMPPMapping{MsgID: "mt", CardID: "card", CampaignID: "camp", Part: int(id[2] - '0'), Parts: 3}, nil
@@ -380,7 +399,7 @@ func TestPartReceiptsAfterRestart(t *testing.T) {
 		{"one had failed", []execstate.PartReceipt{{Part: 1, Status: "UNDELIV"}}, []receipt{{2, "DELIVRD", false}, {3, "DELIVRD", false}}, "UNDELIV"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			g := NewInProcessGateway(smpp.Config{}, smpp.PoolConfig{}, pipeline.NewBus(testBus), restarted{c.stored}, &engines{}, nil, zaptest.NewLogger(t))
+			g := NewInProcessGateway(smpp.Config{}, smpp.PoolConfig{}, pipeline.NewBus(testBus), restarted{receipts: c.stored}, &engines{}, nil, zaptest.NewLogger(t))
 			evs := workers(g)
 			for _, r := range c.now {
 				_ = g.deliverHandler(&smpp.Deliver{ESMClass: 0x04, TLVs: smpp.TLVSet{},

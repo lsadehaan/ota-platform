@@ -103,7 +103,7 @@ func TestCrashAfterTheAnswerIsStored(t *testing.T) {
 			}
 			second.handle(t, evs[0])
 			// A timeout and a resend that come after it find the card done.
-			second.handle(t, pipeline.CardEvent{Type: "card.response_timeout", CampaignID: campaignID, CardID: cardID, MsgID: sent.LastMsgID})
+			second.handle(t, pipeline.CardEvent{Type: "card.response_timeout", CampaignID: campaignID, CardID: cardID, MsgID: sent.LastMsgID, Awaiting: sent.Status})
 			got, err := second.owner.GetCardState(ctx, campaignID, cardID)
 			if err != nil || got == nil || got.Status != tc.want {
 				t.Fatalf("the card is %+v (error %v), want %s", got, err, tc.want)

@@ -27,6 +27,7 @@ import (
 	"ota-platform/internal/controlplane"
 	"ota-platform/internal/db"
 	"ota-platform/internal/derive"
+	"ota-platform/internal/execstate"
 	"ota-platform/internal/executor"
 	"ota-platform/internal/geo"
 	"ota-platform/internal/integration"
@@ -158,7 +159,7 @@ func run(ctx context.Context, logger *zap.Logger) error {
 	msisdnResolver := pgstore.NewMSISDNResolver(database)
 
 	// 5. Channel producers.
-	smsProducer := pipeline.NewSMSProducer(bus.SendSMSCh)
+	smsProducer := pipeline.NewSMSProducer(bus.SendSMSCh, bus.Outbox)
 	logProducer := pipeline.NewLogProducer(bus.MessageLog, cfg.bus.MessageLogOff)
 	windows := pipeline.NewSendWindows()
 	stateWriter := pipeline.NewChannelCardStateWriter(bus.CardStates)
@@ -219,7 +220,6 @@ func run(ctx context.Context, logger *zap.Logger) error {
 	cardWorker.SetSendWindows(windows)
 	cardWorker.SetKeyRotator(keyrotation.New(keyStore, database, owner.Fence))
 	cardWorker.StartCacheSweeper(runCtx)
-	go cardWorker.RunSweeper(runCtx, cfg.sweepInterval)
 
 	// 8. Planner.
 	preloader := pgstore.NewBatchPreloader(database, counterStore, keyStore, cardWorker, logger.Named("preloader"))
@@ -248,9 +248,38 @@ func run(ctx context.Context, logger *zap.Logger) error {
 	}
 	peers.Handle("deliver", deliver(gateway.Deliver))
 	peers.Handle("deliver-own", deliver(gateway.DeliverOwn))
+	peers.Handle("holds", func(_ context.Context, in []byte) (any, error) {
+		var msgID string
+		if err := json.Unmarshal(in, &msgID); err != nil {
+			return nil, err
+		}
+		if !bus.Outbox.Has(msgID) {
+			return nil, cluster.ErrRefused
+		}
+		return nil, nil
+	})
+	peers.Handle("wants", func(ctx context.Context, in []byte) (any, error) {
+		var m transport.MessageRef
+		if err := json.Unmarshal(in, &m); err != nil {
+			return nil, err
+		}
+		if !owner.Mine(m.CardID) {
+			return nil, cluster.ErrRefused // also while its state is still being read
+		}
+		return waitsFor(ctx, owner, m)
+	})
 	// SMS wait at the gate while sending is switched off or there is no link.
 	linkGate := pipeline.NewLinkGate()
 	linkGate.SetLink(false)
+	sendGate := pipeline.NewSendGate(gateway.Load(), func() bool { return throttle.Cap() > 0 }, linkGate.SetFull, logger.Named("send-gate"))
+	if err := sendGate.RegisterMetrics(otel.Meter("ota-engine")); err != nil {
+		logger.Warn("send gate metrics", zap.Error(err))
+	}
+	gateway.SetPace(sendGate, throttle)
+	throttle.SetOutbox(bus.Outbox)
+	cardWorker.SetSMSLocator(gateway)
+	go cardWorker.RunSweeper(runCtx, cfg.sweepInterval)
+	go sendGate.Run(workersCtx) // the last SMS of a stop pass it too
 	go watchReady(runCtx, gateway.ActiveConnections, owner.SetReady, linkGate.SetLink, logger)
 
 	// The engine as a stage of the SMS chain: how full it is (pipeline_stage_*).
@@ -259,7 +288,7 @@ func run(ctx context.Context, logger *zap.Logger) error {
 	cardWorker.SetLinkGate(linkGate)
 	plannerSvc.SetLinkGate(linkGate)
 	go controlplane.WatchSMSCLink(runCtx, database, linkGate, throttle, logger.Named("smsc-link"))
-	queueDepth := func() int64 { return int64(len(bus.SendSMSCh)) + throttle.Queued() }
+	queueDepth := func() int64 { return int64(len(bus.SendSMSCh)) + sendGate.Waiting() + throttle.Queued() }
 	if err := stagemetrics.RegisterFill(otel.Meter("ota-engine-stage"), stagemetrics.Fill{
 		Inflight:   gateway.WindowInUse,
 		Capacity:   gateway.WindowCapacity,
@@ -281,7 +310,8 @@ func run(ctx context.Context, logger *zap.Logger) error {
 	api.SetSendWindows(windows)
 	api.SetCounterEvicter(counterStore)
 	api.SetMetrics(metricsHandler)
-	api.SetSMSCLink(smscLink{gateway}, linkGate, queueDepth)
+	api.SetSMSCLink(smscLink{gateway, sendGate}, linkGate, queueDepth)
+	api.SetWaitingForPhone(cardWorker.WaitingForPhone)
 	api.SetDerivation(derivation)
 	if scpMgr != nil {
 		api.SetSCP81(scpMgr)
@@ -300,9 +330,9 @@ func run(ctx context.Context, logger *zap.Logger) error {
 	activateCtx, stopActivating := context.WithCancel(context.Background())
 	defer stopActivating()
 	go bus.FollowUps.Run(activateCtx)
-	startWorkerPool(activateCtx, &activating, bus.FollowUps.C(), bus.ActivateCh, cardWorker, cfg.activateWorkers, logger.Named("activate-pool"))
-	startWorkerPool(workersCtx, &workers, nil, bus.DLRCh, cardWorker, cfg.dlrWorkers, logger.Named("dlr-pool"))
-	startWorkerPool(workersCtx, &workers, nil, bus.MOCh, cardWorker, cfg.moWorkers, logger.Named("mo-pool"))
+	startWorkerPool(activateCtx, &activating, bus.FollowUps, bus.ActivateCh, cardWorker.HandleCardEvent, cfg.activateWorkers, logger.Named("activate-pool"))
+	startWorkerPool(workersCtx, &workers, nil, bus.DLRCh, cardWorker.HandleCardEvent, cfg.dlrWorkers, logger.Named("dlr-pool"))
+	startWorkerPool(workersCtx, &workers, nil, bus.MOCh, cardWorker.HandleCardEvent, cfg.moWorkers, logger.Named("mo-pool"))
 	// A sender per place in the SMPP window: fewer would keep it from filling.
 	sendersCtx, stopSenders := context.WithCancel(context.Background())
 	defer stopSenders()
@@ -504,6 +534,32 @@ func (c cardOwners) PassOn(ctx context.Context, cardID string, d *smpp.Deliver) 
 	return c.peers.PassOn(ctx, cardID, "deliver", d)
 }
 
+func (c cardOwners) Wanted(ctx context.Context, m transport.MessageRef) bool {
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	e := c.Elsewhere(m.CardID)
+	if e == nil {
+		wanted, err := waitsFor(ctx, c.Owner, m)
+		return err != nil || wanted
+	}
+	wanted := false
+	return c.peers.Call(ctx, e.URL, "wants", m, &wanted) != nil || wanted
+}
+
+// waitsFor: the card waits for the answer to the message. Also true while the
+// card's state is not known.
+func waitsFor(ctx context.Context, owner *pgstore.Owner, m transport.MessageRef) (bool, error) {
+	state, err := owner.GetCardState(ctx, m.CampaignID, m.CardID)
+	if err != nil {
+		return false, err
+	}
+	return state == nil || state.LastMsgID == m.MsgID && execstate.WaitsForAnswer(state.Status), nil
+}
+
+func (c cardOwners) Holds(ctx context.Context, msgID string) (bool, error) {
+	return c.peers.Find(ctx, "holds", msgID)
+}
+
 func (c cardOwners) Offer(ctx context.Context, d *smpp.Deliver) bool {
 	return c.peers.Offer(ctx, "deliver-own", d)
 }
@@ -518,24 +574,17 @@ func listen(addr string) (net.Listener, error) {
 // startWorkerPool launches n goroutines that hand CardEvents to the card
 // worker, from first (nil: none) before ch. They stop when ctx ends; the event
 // in hand is finished with a context that is not cancelled.
-func startWorkerPool(ctx context.Context, wg *sync.WaitGroup, first, ch <-chan pipeline.CardEvent, worker *executor.Service, n int, logger *zap.Logger) {
+func startWorkerPool(ctx context.Context, wg *sync.WaitGroup, first *pipeline.EventQueue, ch <-chan pipeline.CardEvent, handle func(context.Context, *pipeline.CardEvent) error, n int, logger *zap.Logger) {
 	for i := 0; i < n; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for {
-				var event pipeline.CardEvent
-				select {
-				case event = <-first:
-				default:
-					select {
-					case event = <-first:
-					case event = <-ch:
-					case <-ctx.Done():
-						return
-					}
+				event, ok := first.Take(ctx, ch)
+				if !ok {
+					return
 				}
-				if err := worker.HandleCardEvent(context.WithoutCancel(ctx), &event); err != nil {
+				if err := handle(context.WithoutCancel(ctx), &event); err != nil {
 					logger.Warn("worker error",
 						zap.String("card_id", event.CardID),
 						zap.String("type", event.Type),
@@ -624,7 +673,10 @@ func watchRunningCampaigns(ctx context.Context, database *gorm.DB, throttle *pip
 }
 
 // smscLink reports the gateway's bind to the API.
-type smscLink struct{ g *transport.InProcessGateway }
+type smscLink struct {
+	g    *transport.InProcessGateway
+	gate *pipeline.SendGate
+}
 
 func (l smscLink) Info() controlplane.SMSCLinkInfo {
 	c := l.g.Link()
@@ -634,3 +686,4 @@ func (l smscLink) Info() controlplane.SMSCLinkInfo {
 func (l smscLink) ActiveConnections() int { return l.g.ActiveConnections() }
 func (l smscLink) WindowInUse() int64     { return l.g.WindowInUse() }
 func (l smscLink) WindowCapacity() int64  { return l.g.WindowCapacity() }
+func (l smscLink) HeldBy() string         { return l.gate.Reason() }
