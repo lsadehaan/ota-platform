@@ -26,16 +26,14 @@ func TestFrameOTASMS_Concat(t *testing.T) {
 	concat := &ConcatInfo{RefNum: 0x42, Total: 3, Part: 2}
 	result := FrameOTASMS(payload, concat)
 
-	// Expect UDH: 07 00 03 42 03 02 70 00 followed by payload
-	expectedUDH := []byte{0x07, 0x00, 0x03, 0x42, 0x03, 0x02, 0x70, 0x00}
-	if len(result) != 8+len(payload) {
-		t.Fatalf("expected length %d, got %d", 8+len(payload), len(result))
+	// only the first SMS has the command packet identifier (TS 31.115 4.3)
+	if want := []byte{0x05, 0x00, 0x03, 0x42, 0x03, 0x02, 0xDD, 0xEE}; !bytes.Equal(result, want) {
+		t.Fatalf("second part %X, want %X", result, want)
 	}
-	if !bytes.Equal(result[:8], expectedUDH) {
-		t.Fatalf("UDH mismatch: got %X, want %X", result[:8], expectedUDH)
-	}
-	if !bytes.Equal(result[8:], payload) {
-		t.Fatalf("payload mismatch")
+	concat.Part = 1
+	result = FrameOTASMS(payload, concat)
+	if want := []byte{0x07, 0x00, 0x03, 0x42, 0x03, 0x01, 0x70, 0x00, 0xDD, 0xEE}; !bytes.Equal(result, want) {
+		t.Fatalf("first part %X, want %X", result, want)
 	}
 }
 
@@ -64,9 +62,9 @@ func TestSplitForConcat_SinglePart(t *testing.T) {
 }
 
 func TestSplitForConcat_MultiPart(t *testing.T) {
-	// maxPartSize=50, concat UDH=8, capacity per part=42
-	// packet of 120 bytes needs ceil(120/42) = 3 parts
-	packet := make([]byte, 120)
+	// SMS of 50 bytes: 42 of the packet in the first, 44 in each other, so 130
+	// bytes fill 3 exactly
+	packet := make([]byte, 130)
 	for i := range packet {
 		packet[i] = byte(i % 256)
 	}
@@ -83,8 +81,8 @@ func TestSplitForConcat_MultiPart(t *testing.T) {
 	var reassembled []byte
 	var refNum byte
 	for i, part := range parts {
-		if part[0] != 0x07 {
-			t.Fatalf("part %d: expected UDH length 0x07, got 0x%02X", i, part[0])
+		if len(part) != 50 {
+			t.Fatalf("part %d has %d bytes", i, len(part))
 		}
 		if part[1] != 0x00 || part[2] != 0x03 {
 			t.Fatalf("part %d: expected concat IEI 00 03, got %02X %02X", i, part[1], part[2])
@@ -100,10 +98,7 @@ func TestSplitForConcat_MultiPart(t *testing.T) {
 		if part[5] != byte(i+1) {
 			t.Fatalf("part %d: expected part=%d, got %d", i, i+1, part[5])
 		}
-		if part[6] != 0x70 || part[7] != 0x00 {
-			t.Fatalf("part %d: expected SIM toolkit IEI 70 00", i)
-		}
-		reassembled = append(reassembled, part[8:]...)
+		reassembled = append(reassembled, part[1+part[0]:]...)
 	}
 
 	if !bytes.Equal(reassembled, packet) {
@@ -112,10 +107,9 @@ func TestSplitForConcat_MultiPart(t *testing.T) {
 }
 
 func TestSplitForConcat_ExceedsMax(t *testing.T) {
-	// maxPartSize=50, concat UDH=8, capacity per part=42
-	// packet of 120 bytes needs 3 parts, but maxParts=2
-	packet := make([]byte, 120)
-	_, err := SplitForConcat(packet, 50, 2)
+	// 131 bytes need 4 SMS of 50
+	packet := make([]byte, 131)
+	_, err := SplitForConcat(packet, 50, 3)
 	if err == nil {
 		t.Fatalf("expected error for exceeding max parts")
 	}
