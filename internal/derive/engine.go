@@ -85,6 +85,9 @@ func scriptErr(format string, args ...any) error {
 	return &ScriptError{Msg: fmt.Sprintf(format, args...)}
 }
 
+// scriptName is the file name in positions.
+const scriptName = "method.js"
+
 // Compile parses a script and refuses language features a derivation does
 // not need and the limits do not cover.
 func Compile(source string) (*Program, error) {
@@ -95,13 +98,14 @@ func Compile(source string) (*Program, error) {
 		return nil, scriptErr("the script is not valid UTF-8")
 	}
 	// Without the option the parser would open the file a sourceMappingURL names.
-	tree, err := goja.Parse("method.js", source, parser.WithDisableSourceMaps)
+	tree, err := goja.Parse(scriptName, source, parser.WithDisableSourceMaps)
 	if err != nil {
 		return nil, scriptErr("syntax: %s", clip(err.Error()))
 	}
 	if err := checkTree(reflect.ValueOf(tree.Body)); err != nil {
 		return nil, err
 	}
+	rewriteAdds(reflect.ValueOf(tree.Body))
 	p, err := goja.CompileAST(tree, true)
 	if err != nil {
 		return nil, scriptErr("syntax: %s", clip(err.Error()))
@@ -150,8 +154,72 @@ func checkTree(v reflect.Value) error {
 	return nil
 }
 
+// addName is the prelude's function for a + b. No script can write the name.
+const addName = "\x00add"
+
+// rewriteAdds turns each a + b, a += b and template literal into calls of the
+// prelude's add, which limits the length of a text. goja joins texts without
+// using memory and allocates the whole, up to any length, when it is read.
+func rewriteAdds(v reflect.Value) {
+	switch v.Kind() {
+	case reflect.Interface, reflect.Pointer:
+		if v.IsNil() || (v.Kind() == reflect.Pointer && v.Type().Elem().PkgPath() != astPkg) {
+			return
+		}
+		rewriteAdds(v.Elem())
+		if v.Kind() != reflect.Interface || !v.CanSet() {
+			return
+		}
+		switch x := v.Interface().(type) {
+		case *ast.BinaryExpression:
+			if x.Operator == token.PLUS {
+				v.Set(reflect.ValueOf(add(x.Left, x.Right)))
+			}
+		case *ast.AssignExpression:
+			if x.Operator == token.PLUS { // checkNode: Left is a variable
+				x.Operator, x.Right = token.ASSIGN, add(x.Left, x.Right)
+			}
+		case *ast.TemplateLiteral:
+			text := func(i int) ast.Expression {
+				return &ast.StringLiteral{Idx: x.OpenQuote, Value: x.Elements[i].Parsed}
+			}
+			e := text(0)
+			for i, part := range x.Expressions {
+				e = add(add(e, part), text(i+1))
+			}
+			v.Set(reflect.ValueOf(e))
+		}
+	case reflect.Slice:
+		for i := range v.Len() {
+			rewriteAdds(v.Index(i))
+		}
+	case reflect.Struct:
+		if v.Type().PkgPath() != astPkg {
+			return
+		}
+		for i := range v.NumField() {
+			if v.Type().Field(i).Name != "DeclarationList" {
+				rewriteAdds(v.Field(i))
+			}
+		}
+	}
+}
+
+func add(a, b ast.Expression) ast.Expression {
+	at := a.Idx0()
+	return &ast.CallExpression{Callee: &ast.Identifier{Name: addName, Idx: at}, LeftParenthesis: at, ArgumentList: []ast.Expression{a, b}, RightParenthesis: at}
+}
+
 func checkNode(n any) error {
 	switch x := n.(type) {
+	case *ast.AssignExpression:
+		if _, ok := x.Left.(*ast.Identifier); x.Operator == token.PLUS && !ok {
+			return scriptErr("+= works on a variable only; write a.b = a.b + c")
+		}
+	case *ast.TemplateLiteral:
+		if x.Tag != nil {
+			return scriptErr("tagged templates are not available")
+		}
 	case *ast.RegExpLiteral:
 		return scriptErr("regular expressions are not available")
 	case *ast.NumberLiteral:

@@ -146,6 +146,7 @@ What remains possible for someone who may add methods:
 Scripts run in [goja](https://github.com/dop251/goja), a JavaScript interpreter in Go, inside the engine. Each run has a runtime of
 its own, which is thrown away after it. There is no file, network, process, clock or random number access, and no `eval`.
 Regular expressions, classes, `new`, async functions, generators, big integers and JSON are not available.
+`+=` works on a variable, not on a field, and array methods take an empty place in an array as `undefined`.
 
 | Limit | Value |
 |---|---|
@@ -155,13 +156,14 @@ Regular expressions, classes, `new`, async functions, generators, big integers a
 | Function calls in each other | 100 |
 | Calls of `crypto`, `bytes`, `tlv` and `keys` | 256 |
 | One value, all values | 4 KiB, 64 KiB |
+| A text | 65,536 characters |
 
 Two limits are not hard, because goja does not have them:
 
 - **Memory is not limited**, only the time in which a script can fill it. Scripts written to fill memory reached about 80 MiB in
   our tests before the time limit ended them, and four scripts compute at a time.
 - **A built-in function of goja cannot be interrupted.** We replaced those that walk an array, which can have a length of
-  4 billion. We know of no other that runs long. Should one be found, the handshake fails after 350 ms while the function goes on
+  4 billion, and limit the length of a text. We know of no other that runs long. Should one be found, the handshake fails after 350 ms while the function goes on
   in the background. The engine then does not run that version again until it is restarted. At most four scripts compute at a
   time and the others wait, so at most four can get stuck; then the engine runs no script until one of them ends.
 

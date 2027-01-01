@@ -256,6 +256,10 @@ func TestHostileScripts(t *testing.T) {
 		"closure chain":       `let f = () => 1; for (;;) { const g = f; f = () => g() }`,
 		"call closure chain":  `let f = () => 1; for (let i = 0; i < 50000; i++) { const g = f; f = () => g() } f()`,
 		"built-ins replaced":  `Object.prototype.length = 5; Array.prototype.push = 1; Object = null; return {}`,
+		"long text read":      `let s = "x"; for (let i = 0; i < 36; i++) s += s; s.charAt(0)`,
+		"long text joined":    `let s = "x"; for (let i = 0; i < 36; i++) s = s + s; [...s]`,
+		"long template":       "let s = \"x\"; for (let i = 0; i < 36; i++) s = `${s}${s}`; s.indexOf(\"y\")",
+		"long text in field":  `const o = {s: "x"}; for (let i = 0; i < 36; i++) o.s += o.s; o.s.trim()`,
 		"host function as cb": `[1,2,3].map(keys.master)`,
 	} {
 		start := time.Now()
@@ -322,9 +326,9 @@ func TestSlowProvider(t *testing.T) {
 // nativeArrays gives scripts the array methods of goja back, which cannot be
 // interrupted: no script of today gets stuck, a later goja may have a way.
 func nativeArrays(t *testing.T) {
-	old := arrayMethods
-	arrayMethods = goja.MustCompile("none.js", "(function () {})", true)
-	t.Cleanup(func() { arrayMethods = old })
+	old := prelude
+	prelude = goja.MustCompile("none.js", "(function () {})", true)
+	t.Cleanup(func() { prelude = old })
 }
 
 // A built-in function cannot be interrupted: the run is given up, and the
@@ -579,21 +583,42 @@ func TestKeyClosedWhenStopped(t *testing.T) {
 // The array methods written for scripts do what those of the language do.
 func TestArrayMethods(t *testing.T) {
 	for expr, want := range map[string]string{
-		`[1,2].concat(3, [4,[5]]).length`:                                               "5",
-		`[1,2,3,4].slice(1,-1).length + "" + [1,2,3].slice(-1)[0]`:                      "23",
-		`[1,2,3].indexOf(3) + "" + [1].indexOf(2)`:                                      "2-1",
-		`[1,2].includes(2) + "" + [1].includes(2)`:                                      "truefalse",
-		`[1,2].every((x) => x > 0) + "" + [1,2].some((x) => x > 2)`:                     "truefalse",
-		`[1,2,3].find((x) => x > 1) + "" + [1,2].findIndex((x) => x > 5)`:               "2-1",
-		`[1,2,3].map((x) => x * 2).reduce((a, b) => a + b)`:                             "12",
-		`[1,2,3].filter((x) => x !== 2).reduce((a, b) => a + b, "")`:                    "13",
-		`(() => { let n = 0; [1,2,3].forEach((x, i) => { n += x * i }); return n })()`:  "8",
+		`[1,2].concat(3, [4,[5]]).length`:                                              "5",
+		`[1,2,3,4].slice(1,-1).length + "" + [1,2,3].slice(-1)[0]`:                     "23",
+		`[1,2,3].indexOf(3) + "" + [1].indexOf(2)`:                                     "2-1",
+		`[1,2].includes(2) + "" + [1].includes(2)`:                                     "truefalse",
+		`[1,2].every((x) => x > 0) + "" + [1,2].some((x) => x > 2)`:                    "truefalse",
+		`[1,2,3].find((x) => x > 1) + "" + [1,2].findIndex((x) => x > 5)`:              "2-1",
+		`[1,2,3].map((x) => x * 2).reduce((a, b) => a + b)`:                            "12",
+		`[1,2,3].filter((x) => x !== 2).reduce((a, b) => a + b, "")`:                   "13",
+		`(() => { let n = 0; [1,2,3].forEach((x, i) => { n += x * i }); return n })()`: "8",
+		`[1,2].map(function (x) { return x * this.by }, {by: 5})[1]`:                   "10",
+		`(() => { const a = [1,2]; a.forEach((x) => a.push(x)); return a.length })()`:  "4",
+		`(() => { let s = "a", n = 1; s += "b"; s += 1; n += 2; return s + n })()`:     "ab13",
+		"`x${1 + 2}y${`z${\"q\"}`}` + `` + `\\n`.length":                               "x3yzq1",
+		`1 + 2 + "3" + 4`: "334",
+		`(() => { const f = (a = "x" + 1, {b = 1 + 1} = {}) => a + b; return f() })()`:  "x12",
 		`(() => { let n = ""; for (const k in [7,8]) n += k; return n })()`:             "01",
 		`(() => { const [a, ...b] = [1,2,3]; return a + b.length + Math.max(...b) })()`: "6",
 	} {
 		_, err := runBody(t, `fail("=" + (`+expr+`))`)
 		if err == nil || err.Error() != "="+want {
 			t.Errorf("%s: %v, want %s", expr, err, want)
+		}
+	}
+}
+
+// A script cannot replace the function its additions go through.
+func TestAddCannotBeReplaced(t *testing.T) {
+	for _, line := range []string{`this["\u0000add"] = (a) => a;`, `Object.freeze(this); delete this["\u0000add"];`, `this["\u0000add"] += 1;`} {
+		p, err := Compile(line + ` function derive() { let s = "x"; for (let i = 0; i < 36; i++) s += s; fail("" + s.charAt(0)) }`)
+		if err == nil {
+			_, err = p.Run(context.Background(), testInput, testKeys(t, oneKey))
+		}
+		if err == nil || err.Error() == "x" {
+			t.Errorf("%s: %v", line, err)
+		} else {
+			t.Log(err)
 		}
 	}
 }

@@ -142,9 +142,10 @@ func (r *run) scriptFault(err error) error {
 		if s, ok := val.(goja.String); ok {
 			msg = s.String()
 		}
-		if st := ex.Stack(); len(st) > 0 {
-			if p := st[0].Position(); p.Line > 0 {
-				msg = fmt.Sprintf("%s (line %d)", clip(msg), p.Line)
+		for _, f := range ex.Stack() {
+			if f.SrcName() == scriptName { // not the prelude
+				msg = fmt.Sprintf("%s (line %d)", clip(msg), f.Position().Line)
+				break
 			}
 		}
 		return scriptErr("%s", clip(msg))
@@ -155,16 +156,16 @@ func (r *run) scriptFault(err error) error {
 // What is left of the language's built-ins. All else is removed: code from
 // text, clock, random numbers, JSON (it recurses without the call limit) and
 // functions that allocate by a number. Those of arrays are replaced first, see
-// arrayMethods.
+// prelude.
 var (
-	keepGlobals = set("Object Array String Number Boolean Math Error TypeError RangeError undefined NaN Infinity parseInt isNaN isFinite")
+	keepGlobals = set("Object Array String Number Boolean Math Error TypeError RangeError undefined NaN Infinity parseInt isNaN isFinite " + addName)
 	keepProps   = map[string]map[string]bool{
 		"Object":           set("keys values entries freeze hasOwn is prototype"),
 		"Object.prototype": set("hasOwnProperty toString valueOf"),
 		"Array":            set("isArray of prototype"),
 		"Array.prototype":  set("at concat every filter find findIndex forEach includes indexOf length map pop push reduce slice some"),
 		"String":           set("fromCharCode prototype"),
-		"String.prototype": set("at charAt charCodeAt concat endsWith includes indexOf lastIndexOf length slice startsWith substring toLowerCase toUpperCase toString trim valueOf"),
+		"String.prototype": set("at charAt charCodeAt endsWith includes indexOf lastIndexOf length slice startsWith substring toLowerCase toUpperCase toString trim valueOf"),
 		"Number":           set("isInteger isSafeInteger isNaN isFinite parseInt MAX_SAFE_INTEGER prototype"),
 		"Number.prototype": set("toString valueOf"),
 		"Math":             set("abs ceil floor max min round trunc sign imul"),
@@ -173,55 +174,68 @@ var (
 	keepFunction = set("call")
 )
 
-// arrayMethods replaces the methods that walk an array by script code. An
-// array can have a length of 4 billion without the memory for it, goja's own
-// methods cannot be interrupted, and some allocate for every element. In the
-// same way guard wraps the step of the array iterator, on which spread
-// arguments and destructuring run.
-var arrayMethods = goja.MustCompile("arrays.js", `"use strict";
-(function (guard) {
-	const fn = (f) => { if (typeof f !== "function") throw new TypeError("not a function"); return f; };
+// maxText is the longest text a script can build.
+const maxText = 64 << 10
+
+// prelude runs before the script. It replaces the methods that walk an array
+// by script code: an array can have a length of 4 billion without the memory
+// for it, goja's own methods cannot be interrupted, and some allocate for
+// every element. In the same way guard wraps the step of the array iterator,
+// on which spread arguments and destructuring run. The last function is a + b
+// (rewriteAdds). Unlike the language's, the methods take an empty place in an
+// array as undefined.
+var prelude = goja.MustCompile("prelude.js", `"use strict";
+(function (guard, addName, maxText) {
+	const begin = (a, f) => {
+		if (!Array.isArray(a)) throw new TypeError("not an array");
+		if (typeof f !== "function") throw new TypeError("not a function");
+		return a.length;
+	};
+	const none = () => {};
 	const from = (n, len) => { n = Math.trunc(n) || 0; return n < 0 ? Math.max(len + n, 0) : Math.min(n, len); };
 	const methods = {
 		concat(...parts) {
-			const out = [];
-			for (let i = 0; i < this.length; i++) out.push(this[i]);
+			const len = begin(this, none), out = [];
+			for (let i = 0; i < len; i++) out.push(this[i]);
 			for (let p = 0; p < parts.length; p++) {
 				const x = parts[p];
 				if (!Array.isArray(x)) { out.push(x); continue; }
-				for (let i = 0; i < x.length; i++) out.push(x[i]);
+				const n = x.length;
+				for (let i = 0; i < n; i++) out.push(x[i]);
 			}
 			return out;
 		},
 		slice(start, end) {
-			const len = this.length, out = [];
+			const len = begin(this, none), out = [];
 			const to = end === undefined ? len : from(end, len);
 			for (let i = from(start, len); i < to; i++) out.push(this[i]);
 			return out;
 		},
 		indexOf(x, start) {
-			for (let i = from(start, this.length); i < this.length; i++) if (this[i] === x) return i;
+			const len = begin(this, none);
+			for (let i = from(start, len); i < len; i++) if (this[i] === x) return i;
 			return -1;
 		},
 		includes(x, start) {
-			for (let i = from(start, this.length); i < this.length; i++) if (this[i] === x || (x !== x && this[i] !== this[i])) return true;
+			const len = begin(this, none);
+			for (let i = from(start, len); i < len; i++) if (this[i] === x || (x !== x && this[i] !== this[i])) return true;
 			return false;
 		},
-		every(f) { fn(f); for (let i = 0; i < this.length; i++) if (!f(this[i], i, this)) return false; return true; },
-		some(f) { fn(f); for (let i = 0; i < this.length; i++) if (f(this[i], i, this)) return true; return false; },
-		find(f) { fn(f); for (let i = 0; i < this.length; i++) { const x = this[i]; if (f(x, i, this)) return x; } },
-		findIndex(f) { fn(f); for (let i = 0; i < this.length; i++) if (f(this[i], i, this)) return i; return -1; },
-		forEach(f) { fn(f); for (let i = 0; i < this.length; i++) f(this[i], i, this); },
-		map(f) { fn(f); const out = []; for (let i = 0; i < this.length; i++) out.push(f(this[i], i, this)); return out; },
-		filter(f) { fn(f); const out = []; for (let i = 0; i < this.length; i++) { const x = this[i]; if (f(x, i, this)) out.push(x); } return out; },
+		every(f, self) { const len = begin(this, f); for (let i = 0; i < len; i++) if (!f.call(self, this[i], i, this)) return false; return true; },
+		some(f, self) { const len = begin(this, f); for (let i = 0; i < len; i++) if (f.call(self, this[i], i, this)) return true; return false; },
+		find(f, self) { const len = begin(this, f); for (let i = 0; i < len; i++) { const x = this[i]; if (f.call(self, x, i, this)) return x; } },
+		findIndex(f, self) { const len = begin(this, f); for (let i = 0; i < len; i++) if (f.call(self, this[i], i, this)) return i; return -1; },
+		forEach(f, self) { const len = begin(this, f); for (let i = 0; i < len; i++) f.call(self, this[i], i, this); },
+		map(f, self) { const len = begin(this, f), out = []; for (let i = 0; i < len; i++) out.push(f.call(self, this[i], i, this)); return out; },
+		filter(f, self) { const len = begin(this, f), out = []; for (let i = 0; i < len; i++) { const x = this[i]; if (f.call(self, x, i, this)) out.push(x); } return out; },
 		reduce(f, ...first) {
-			fn(f);
+			const len = begin(this, f);
 			let i = 0, acc = first[0];
 			if (first.length === 0) {
-				if (this.length === 0) throw new TypeError("reduce of an empty array needs a first value");
+				if (len === 0) throw new TypeError("reduce of an empty array needs a first value");
 				acc = this[i++];
 			}
-			for (; i < this.length; i++) acc = f(acc, this[i], i, this);
+			for (; i < len; i++) acc = f(acc, this[i], i, this);
 			return acc;
 		},
 	};
@@ -230,6 +244,12 @@ var arrayMethods = goja.MustCompile("arrays.js", `"use strict";
 	}
 	const steps = Object.getPrototypeOf([][Symbol.iterator]());
 	Object.defineProperty(steps, "next", {value: guard(steps.next), enumerable: false, writable: false, configurable: false});
+	const Long = RangeError;
+	Object.defineProperty(globalThis, addName, {enumerable: false, writable: false, configurable: false, value: (a, b) => {
+		const sum = a + b;
+		if (typeof sum === "string" && sum.length > maxText) throw new Long("a text is longer than " + maxText + " characters");
+		return sum;
+	}});
 })`, true)
 
 // guard makes a function of the interpreter end when the run is stopped.
@@ -275,12 +295,12 @@ func prune(o *goja.Object, keep map[string]bool) error {
 func (r *run) prepare() error {
 	vm := r.vm
 	g := vm.GlobalObject()
-	arrays, err := vm.RunProgram(arrayMethods)
+	start, err := vm.RunProgram(prelude)
 	if err != nil {
 		return err
 	}
-	install, _ := goja.AssertFunction(arrays)
-	if _, err := install(goja.Undefined(), vm.ToValue(r.guard)); err != nil {
+	install, _ := goja.AssertFunction(start)
+	if _, err := install(goja.Undefined(), vm.ToValue(r.guard), vm.ToValue(addName), vm.ToValue(maxText)); err != nil {
 		return err
 	}
 	r.newBytes = g.Get("Uint8Array")
