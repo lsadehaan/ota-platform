@@ -33,7 +33,7 @@ type MessageRef struct {
 
 // Owners says which engine has a card.
 type Owners interface {
-	// Wanted says whether the engine that has the card now still waits for the
+	// Wanted says whether the engine that has the card still waits for the
 	// message. It is true if that engine cannot be asked.
 	Wanted(ctx context.Context, msg MessageRef) bool
 	// Holds says whether another engine has the message and did not send all of it

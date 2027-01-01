@@ -103,6 +103,7 @@ func TestNotSentAnyMore(t *testing.T) {
 		{"aborted", "aborted", &engines{}, 0},
 		{"another engine waits for it", "running", &engines{mine: map[string]bool{}}, 2},
 		{"another engine gave up", "running", &engines{mine: map[string]bool{}, gaveUp: true}, 0},
+		{"the card gave up", "running", &engines{gaveUp: true}, 0},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			g := NewInProcessGateway(smpp.Config{}, smpp.PoolConfig{}, pipeline.NewBus(testBus), statusOf{fakeCoordination{2}, c.status}, c.others, nil, zaptest.NewLogger(t))
@@ -117,5 +118,29 @@ func TestNotSentAnyMore(t *testing.T) {
 				t.Errorf("%d SMS sent, want %d; still in the engine: %v", smsc.n, c.sent, g.outbox.Has("mt"))
 			}
 		})
+	}
+}
+
+// inLog is a coordination with SMSC ids in the message log.
+type inLog struct {
+	fakeCoordination
+	ids []string
+}
+
+func (l inLog) Outstanding(context.Context, string) ([]string, error) { return l.ids, nil }
+
+// The card went to another engine and came back while its message was sent: what
+// is still known of it here is only its end.
+func TestOutstandingAfterTheCardWasAway(t *testing.T) {
+	g := NewInProcessGateway(smpp.Config{}, smpp.PoolConfig{}, pipeline.NewBus(testBus), inLog{fakeCoordination{3}, []string{"one", "two"}}, &engines{}, nil, zaptest.NewLogger(t))
+	msg := pipeline.SendSMSMessage{MsgID: "mt", CardID: "card"}
+	g.noteSent(&msg, 1, "one", true)
+	if ids, _ := g.outstanding(context.Background(), "mt"); len(ids) != 1 {
+		t.Errorf("before: %v", ids)
+	}
+	g.ForgetCards(func(string) bool { return true })
+	g.noteSent(&msg, 3, "three", false)
+	if ids, _ := g.outstanding(context.Background(), "mt"); len(ids) != 3 {
+		t.Errorf("after: %v, want all three", ids)
 	}
 }

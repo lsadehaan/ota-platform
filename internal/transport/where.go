@@ -3,6 +3,8 @@ package transport
 import (
 	"context"
 	"errors"
+	"maps"
+	"slices"
 	"sync"
 	"time"
 
@@ -22,12 +24,16 @@ type sentParts struct {
 	cardID string
 	at     time.Time
 
+	// whole is false if earlier SMS are missing here: the card was with another
+	// engine while they were sent (ForgetCards). The message log has them.
+	whole bool
+
 	mu  sync.Mutex
 	ids map[int]string // by part
 }
 
-func (g *InProcessGateway) noteSent(msg *pipeline.SendSMSMessage, part int, smppID string) {
-	v, _ := g.sent.LoadOrStore(msg.MsgID, &sentParts{cardID: msg.CardID, at: time.Now(), ids: map[int]string{}})
+func (g *InProcessGateway) noteSent(msg *pipeline.SendSMSMessage, part int, smppID string, first bool) {
+	v, _ := g.sent.LoadOrStore(msg.MsgID, &sentParts{cardID: msg.CardID, at: time.Now(), whole: first, ids: map[int]string{}})
 	s := v.(*sentParts)
 	s.mu.Lock()
 	s.ids[part] = smppID
@@ -73,11 +79,12 @@ func (g *InProcessGateway) outstanding(ctx context.Context, msgID string) ([]str
 		s := v.(*sentParts)
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		ids := make([]string, 0, len(s.ids))
-		for _, id := range s.ids {
-			ids = append(ids, id)
+		ids := slices.Collect(maps.Values(s.ids))
+		if s.whole {
+			return ids, nil
 		}
-		return ids, nil
+		earlier, err := g.coordination.Outstanding(ctx, msgID)
+		return append(ids, earlier...), err
 	}
 	return g.coordination.Outstanding(ctx, msgID)
 }

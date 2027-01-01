@@ -266,12 +266,7 @@ func run(ctx context.Context, logger *zap.Logger) error {
 		if !owner.Mine(m.CardID) {
 			return nil, cluster.ErrRefused // also while its state is still being read
 		}
-		state, err := owner.GetCardState(ctx, m.CampaignID, m.CardID)
-		if err != nil {
-			return nil, err
-		}
-		// nil: not known yet
-		return state == nil || state.LastMsgID == m.MsgID && !execstate.IsFinalStatus(state.Status), nil
+		return waitsFor(ctx, owner, m)
 	})
 	// SMS wait at the gate while sending is switched off or there is no link.
 	linkGate := pipeline.NewLinkGate()
@@ -540,14 +535,25 @@ func (c cardOwners) PassOn(ctx context.Context, cardID string, d *smpp.Deliver) 
 }
 
 func (c cardOwners) Wanted(ctx context.Context, m transport.MessageRef) bool {
-	e := c.Elsewhere(m.CardID)
-	if e == nil {
-		return true
-	}
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
+	e := c.Elsewhere(m.CardID)
+	if e == nil {
+		wanted, err := waitsFor(ctx, c.Owner, m)
+		return err != nil || wanted
+	}
 	wanted := false
 	return c.peers.Call(ctx, e.URL, "wants", m, &wanted) != nil || wanted
+}
+
+// waitsFor: the card waits for the answer to the message. Also true while the
+// card's state is not known.
+func waitsFor(ctx context.Context, owner *pgstore.Owner, m transport.MessageRef) (bool, error) {
+	state, err := owner.GetCardState(ctx, m.CampaignID, m.CardID)
+	if err != nil {
+		return false, err
+	}
+	return state == nil || state.LastMsgID == m.MsgID && !execstate.IsFinalStatus(state.Status), nil
 }
 
 func (c cardOwners) Holds(ctx context.Context, msgID string) (bool, error) {

@@ -225,7 +225,7 @@ var errNoPlace = errors.New("no place in the SMPP window")
 const poolWait = time.Second
 
 // errDropped: the SMS is not wanted any more, it was not sent.
-var errDropped = errors.New("the campaign was aborted or another engine has the card")
+var errDropped = errors.New("the campaign was aborted or the card does not wait for it any more")
 
 const (
 	wantedFor = 5 * time.Second        // how long it is known that a message is still wanted
@@ -261,10 +261,10 @@ func (g *InProcessGateway) pass(ctx context.Context, msg *pipeline.SendSMSMessag
 	}
 }
 
-// wanted: an SMS can have waited for a while. Should the card be with another
-// engine that has given up on this message, it must not go out after the next one.
+// wanted: an SMS can have waited for a while. If its card does not wait for it
+// any more, here or at another engine, it must not go out after the next one.
 func (g *InProcessGateway) wanted(ctx context.Context, msg *pipeline.SendSMSMessage) bool {
-	if !g.owners.Mine(msg.CardID) && !g.owners.Wanted(ctx, MessageRef{msg.MsgID, msg.CardID, msg.CampaignID}) {
+	if !g.owners.Wanted(ctx, MessageRef{msg.MsgID, msg.CardID, msg.CampaignID}) {
 		return false
 	}
 	status, err := g.coordination.GetCampaignStatus(ctx, msg.CampaignID)
@@ -386,7 +386,7 @@ func (g *InProcessGateway) HandleSendSMS(ctx context.Context, msg pipeline.SendS
 		g.telemetry.recordSubmit(ctx, "ok", time.Since(submitStart))
 		m := mapping
 		m.Part = part.Sequence
-		g.noteSent(&msg, part.Sequence, resp.MessageID) // before a receipt finds the message
+		g.noteSent(&msg, part.Sequence, resp.MessageID, submitted == 0) // before a receipt finds the message
 		g.correlations.Store(resp.MessageID, &correlationEntry{mapping: &m, expiresAt: time.Now().Add(correlationTTL)})
 		submitted++
 		// The SMSC's id is kept with the message, so that a receipt still finds
