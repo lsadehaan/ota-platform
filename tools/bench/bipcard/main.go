@@ -5,7 +5,8 @@
 //
 //	bipcard -psk <hex> -open 2s -never 10
 //
-// POST /trigger {"imsi": "...", "data": "<hex>"} is a trigger. GET /stats says what
+// POST /trigger {"imsi": "...", "counter": 1, "data": "<hex>"} is a trigger with the
+// counter of its SMS and its secured data. GET /stats says what
 // happened since the start or the last POST /reset.
 package main
 
