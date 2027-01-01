@@ -178,8 +178,8 @@ def run(a):
     time.sleep(8)  # the last rows are written and the last sessions closed
     cards1 = call("GET", a.cards_url)
     db = json.loads(sql(a, f"""
-      WITH m AS (SELECT card_id, min(sent_at) FILTER (WHERE event = 0) AS sent FROM message_events WHERE campaign_id = '{cid}' AND event IN (0, 1)
-                   AND direction = 'MT' AND sent_at >= to_timestamp({t0 - 1}) GROUP BY card_id HAVING bool_or(event = 1)),
+      WITH m AS (SELECT card_id, min(sent_at) FILTER (WHERE event = 0) AS sent FROM message_events WHERE campaign_id = '{cid}'
+                   AND (event = 1 OR event = 0 AND direction = 'MT') AND sent_at >= to_timestamp({t0 - 1}) GROUP BY card_id HAVING bool_or(event = 1)),
            d AS (SELECT card_id, max(updated_at) AS done, (array_agg(status ORDER BY transition_seq DESC))[1] AS status FROM card_states
                    WHERE campaign_id = '{cid}' AND updated_at >= to_timestamp({t0 - 1}) GROUP BY card_id),
            l AS (SELECT sent, done, status, extract(epoch FROM done - sent) AS s FROM m JOIN d USING (card_id))
