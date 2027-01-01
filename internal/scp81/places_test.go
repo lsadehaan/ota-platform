@@ -121,6 +121,9 @@ func TestPlacesOfEndedCampaigns(t *testing.T) {
 	if w := m.waiting.byCard; w["a"] != nil || w["b"] == nil || w["c"] == nil {
 		t.Fatalf("kept %v", m.waiting.byCard)
 	}
+	if !m.released.has("a") || m.released.has("b") {
+		t.Fatal("the trigger of an aborted campaign can be found again")
+	}
 }
 
 // A card raised again while it waits is in the line once, and the cards of a

@@ -158,3 +158,20 @@ func TestTriggerOfBefore(t *testing.T) {
 		t.Fatalf("a second session for the same trigger: %d", r.status)
 	}
 }
+
+// No script goes out before the session is recorded: after a crash the trigger
+// could get another one.
+func TestNoScriptWithoutRecord(t *testing.T) {
+	plan := twoStepPlan(t)
+	e := newEnv(t, plan)
+	e.m.mu.Lock()
+	e.m.waiting.add(&pending{campaignID: e.campID, cardID: e.cardID, msgID: "not a UUID, the database refuses it", plan: plan, created: time.Now()})
+	e.m.mu.Unlock()
+	tk, _ := e.handshake(e.identity(0x40))
+	if r, err := e.connect(tk).post("/scp81/admin", nil, nil); err == nil {
+		t.Fatalf("answer %d", r.status)
+	}
+	if ev := e.ev.wait(t, EventSessionFinished); ev.SessionOK || !ev.Retryable {
+		t.Fatalf("finished %+v", ev)
+	}
+}

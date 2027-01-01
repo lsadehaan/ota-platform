@@ -523,13 +523,20 @@ func (s *Store) hadSession(ctx context.Context, cardID, msgID string) (bool, err
 	return had, err
 }
 
+// insertSession records the session, on disk when it returns: after a crash this
+// says that the trigger was used.
 func (s *Store) insertSession(ctx context.Context, sess *session) error {
 	ci := sess.info
-	return s.db.WithContext(ctx).Exec(`
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec(`SET LOCAL synchronous_commit = on`).Error; err != nil {
+			return err
+		}
+		return tx.Exec(`
 		INSERT INTO scp81_sessions (id, campaign_id, card_id, trigger_msg_id, attempt, status, kvn, kid, cipher, tls_version, peer, max_fragment, agent_id, created_at)
 		VALUES (?, ?, ?, ?, ?, 'connected', ?, ?, ?, ?, ?, ?, ?, ?)`,
-		sess.id, sess.p.campaignID, sess.p.cardID, nilIfBlank(sess.p.msgID), sess.p.attempt, int(ci.Ref.KVN), int(ci.Ref.KID),
-		ci.Cipher, ci.Version, ci.Peer, ci.MFL, nilIfBlank(sess.agentID), sess.started).Error
+			sess.id, sess.p.campaignID, sess.p.cardID, nilIfBlank(sess.p.msgID), sess.p.attempt, int(ci.Ref.KVN), int(ci.Ref.KID),
+			ci.Cipher, ci.Version, ci.Peer, ci.MFL, nilIfBlank(sess.agentID), sess.started).Error
+	})
 }
 
 func (s *Store) updateSession(ctx context.Context, id, status string, resumes int, steps []StepResult, errText string, finished bool) error {

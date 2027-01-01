@@ -237,8 +237,7 @@ func (m *Manager) sessionFor(ctx context.Context, ci *ConnInfo, r *adminRequest)
 		if ns != nil && ns != s {
 			m.mu.Unlock()
 			s.mu.Unlock()
-			m.startSession(ctx, ns, false)
-			return ns, 0, ""
+			return m.startSession(ctx, ns, false)
 		}
 		m.mu.Unlock()
 		s.mu.Unlock()
@@ -315,8 +314,7 @@ func (m *Manager) firstRequest(ctx context.Context, ci *ConnInfo, r *adminReques
 			return nil, 0, "not possible now"
 		}
 		if ns != nil {
-			m.startSession(ctx, ns, true)
-			return ns, 0, ""
+			return m.startSession(ctx, ns, true)
 		}
 	}
 	switch {
@@ -367,11 +365,15 @@ func (m *Manager) begin(ctx context.Context, ci *ConnInfo, r *adminRequest) (*se
 	return ns, nil
 }
 
-func (m *Manager) startSession(ctx context.Context, s *session, announce bool) {
+// startSession records the session before its first script goes out. If that
+// fails the card gets nothing, and another trigger if it has attempts left.
+func (m *Manager) startSession(ctx context.Context, s *session, announce bool) (*session, int, string) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	if err := m.store.insertSession(ctx, s); err != nil {
-		m.logger.Warn("scp81: record session", zap.Error(err))
+		m.logger.Error("scp81: cannot record the card's session, its connection is closed", zap.String("card_id", s.p.cardID), zap.Error(err))
+		s.finish("failed", "the session could not be recorded in the database", true)
+		return nil, 0, "not possible now"
 	}
 	if announce {
 		m.publish(s.p, s.id, EventSessionStarted, false, false, "", nil)
@@ -379,6 +381,7 @@ func (m *Manager) startSession(ctx context.Context, s *session, announce bool) {
 	m.logger.Info("scp81: session started", zap.String("session_id", s.id), zap.String("card_id", s.p.cardID),
 		zap.String("campaign_id", s.p.campaignID), zap.String("key", s.info.Ref.String()),
 		zap.String("cipher", s.info.Cipher), zap.Int("mfl", s.info.MFL), zap.String("agent_id", s.agentID))
+	return s, 0, ""
 }
 
 // nextResponse prepares the response to path: the next script or the end.

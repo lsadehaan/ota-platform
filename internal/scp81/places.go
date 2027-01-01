@@ -160,6 +160,7 @@ func (m *Manager) KeepCampaigns(live map[string]bool, asOf time.Time) {
 	for id, p := range m.waiting.byCard {
 		if !live[p.campaignID] && p.created.Before(asOf) {
 			m.waiting.drop(id)
+			m.released.add(id)
 		}
 	}
 }
