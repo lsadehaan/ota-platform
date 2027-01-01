@@ -103,6 +103,13 @@ Nothing of this is stored. After a restart an overdue card is asked about again;
 
 ## Proof
 
-100,000 cards on the same servers as the benchmark, no rate cap: ten commands per card, one command in ten SMS, and ten
-commands with 30 % of the phones switched off and switched on later. Expected: no card unknown because of a timeout,
-the speed of the best capped run or more, and no attempts used by switched-off phones.
+100,000 cards without a rate cap, on the same servers as the [benchmark](../benchmarks/2027-01-01-sms-and-scp81.md), before and
+with this:
+
+| Ten SMS per card | Before | Now |
+|---|---|---|
+| Ten commands, each with an answer | 13,320 completed, 86,680 unknown | all completed, 1,110 SMS/s, 111 cards/s, 15.0 minutes |
+| One command in ten SMS, one answer | 1,526 completed, 98,474 unknown | all completed, 1,106 SMS/s, 111 cards/s, 15.1 minutes |
+| Ten commands, 30 % of the phones switched off | not measured | the 70,000 others completed after 12.5 minutes. The 30,000 waited without using up an attempt, and completed after the phones were switched on |
+
+In none of the runs did a command run twice. The figures of the third run are in the benchmark.

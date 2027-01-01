@@ -21,7 +21,7 @@ answer in an SMS of its own. Details:
 [benchmarks/2026-12-30-engine-storage.md](benchmarks/2026-12-30-engine-storage.md).
 
 That was with a fast answer from the SMSC. With go-smsc on the same server, a network that answers after 2 seconds and ten SMS
-per card, each with an answer, the limit is the CPU of the server: about 900 to 1,000 SMS per second
+per card, each with an answer, the limit is the CPU of the server: about 900 to 1,100 SMS per second
 ([benchmark](benchmarks/2027-01-01-sms-and-scp81.md)). The engine finds this speed by itself: go-smsc tells it how long SMS wait
 there, and above 3 seconds the engine holds the next ones ([design](design/load-control.md)). **With an SMSC that does not report
 its load you need a rate cap**: without one the engine sends nothing and the SMSC page says so.
