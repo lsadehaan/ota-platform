@@ -125,8 +125,14 @@ jobs:
           go run ./tools/testreport -allow .github/test-skips.txt interop-report.json
 
   pkcs11:
-    name: Master keys in an HSM (SoftHSM2)
-    runs-on: ubuntu-latest
+    name: Master keys in an HSM (SoftHSM2) ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: amd64, runner: ubuntu-latest}
+          - {arch: arm64, runner: ubuntu-24.04-arm}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
     services:
       postgres:
