@@ -17,8 +17,8 @@ import (
 // the link as a whole stay at their rates.
 //
 // A command that does not fit in one SMS takes a slot for each of its SMS. How
-// many it has is known once the first one is built (SetParts); until then it
-// counts as one. Where cards differ, the longest counts for all of them, so the
+// many it has is known once the executor has read the campaign (SetParts); until
+// then it counts as one. Where cards differ, the longest counts for all of them, so the
 // rate is kept and not always reached.
 //
 // The rate of a campaign comes from Set (the engine reads the running

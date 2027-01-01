@@ -1791,6 +1791,9 @@ func (w *CardWorker) loadCampaignContext(ctx context.Context, campaignID string)
 		commandByStep := make(map[int]*execstate.CampaignCommandCache, len(commands))
 		for i := range commands {
 			commandByStep[commands[i].Sequence] = &commands[i]
+			// so that cards that queue for a step before its first command is
+			// built take enough slots
+			w.throttle.SetParts(campaignID, commands[i].Sequence, usualParts(len(commands[i].Script)))
 		}
 
 		cec := &campaignExecutionContext{
@@ -1806,6 +1809,17 @@ func (w *CardWorker) loadCampaignContext(ctx context.Context, campaignID string)
 		return nil, err
 	}
 	return result.(*campaignExecutionContext), nil
+}
+
+// usualParts is how many SMS a script of n bytes needs with AES and a checksum
+// of 8 bytes, in SMS of 140 bytes. The profile of a card can make it more.
+func usualParts(n int) int {
+	packet := 10 + (n+14+15)/16*16
+	parts, err := smsframe.SplitForConcat(make([]byte, packet), 140, 255)
+	if err != nil {
+		return 1 // too long to be sent at all
+	}
+	return len(parts)
 }
 
 // InvalidateCampaignCache removes a campaign's cached context.
