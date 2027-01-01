@@ -134,6 +134,9 @@ func (c *counted) Write(p []byte) (int, error) {
 	return sent, nil
 }
 
+// maxScript is the longest script that a card takes.
+const maxScript = 1 << 20
+
 // run is one admin session of a card: connect, handshake, and scripts until the
 // server has no more.
 func (t *trigger) run(psk []byte, timeout time.Duration) (s session) {
@@ -191,10 +194,13 @@ func (t *trigger) admin(c io.ReadWriter, s *session) error {
 		if err != nil {
 			return err
 		}
-		body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		body, err := io.ReadAll(io.LimitReader(resp.Body, maxScript+1))
 		_ = resp.Body.Close()
 		if err != nil {
 			return err
+		}
+		if len(body) > maxScript {
+			return fmt.Errorf("the script has more than %d bytes", maxScript)
 		}
 		if resp.StatusCode == http.StatusNoContent {
 			if s.scripts == 0 {
