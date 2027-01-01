@@ -84,7 +84,9 @@ func (g *InProcessGateway) outstanding(ctx context.Context, msgID string) ([]str
 			return ids, nil
 		}
 		earlier, err := g.coordination.Outstanding(ctx, msgID)
-		return append(ids, earlier...), err
+		ids = append(ids, earlier...)
+		slices.Sort(ids)
+		return slices.Compact(ids), err
 	}
 	return g.coordination.Outstanding(ctx, msgID)
 }

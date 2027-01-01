@@ -8,6 +8,7 @@ import (
 
 	"go.uber.org/zap"
 
+	"ota-platform/internal/execstate"
 	"ota-platform/internal/pipeline"
 )
 
@@ -60,7 +61,7 @@ func (w *CardWorker) handleStoredAnswer(ctx context.Context, event *pipeline.Car
 	}
 	// As in handleMO: an answer that does not repeat the counter counts only
 	// while the card waits for the answer to that very message.
-	if !isAwaiting(state.Status) || event.MsgID != state.LastMsgID {
+	if !execstate.WaitsForAnswer(state.Status) || event.MsgID != state.LastMsgID {
 		if event.PoR == nil || event.PoR.Counter != hex.EncodeToString(counterBytes(state.Counter)) || campaignCtx.params.CampaignType == "scp81" {
 			return nil
 		}

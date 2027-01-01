@@ -56,7 +56,8 @@ rate, and with it the cards that were handed out before and are still being prep
 Cards that have begun go before new ones (`EventQueue.Take`). Otherwise the cards of a campaign without a rate would all begin
 before the first ones end.
 
-An SMS that waited is not sent if its campaign was aborted, or if its card is with another engine that has given up on it.
+An SMS that waited is not sent if its campaign was aborted, or if its card does not wait for it any more, here or at another
+engine.
 
 | The link | The engine |
 |---|---|

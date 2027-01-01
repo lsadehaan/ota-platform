@@ -132,7 +132,7 @@ func (l inLog) Outstanding(context.Context, string) ([]string, error) { return l
 // The card went to another engine and came back while its message was sent: what
 // is still known of it here is only its end.
 func TestOutstandingAfterTheCardWasAway(t *testing.T) {
-	g := NewInProcessGateway(smpp.Config{}, smpp.PoolConfig{}, pipeline.NewBus(testBus), inLog{fakeCoordination{3}, []string{"one", "two"}}, &engines{}, nil, zaptest.NewLogger(t))
+	g := NewInProcessGateway(smpp.Config{}, smpp.PoolConfig{}, pipeline.NewBus(testBus), inLog{fakeCoordination{3}, []string{"one", "two", "three"}}, &engines{}, nil, zaptest.NewLogger(t))
 	msg := pipeline.SendSMSMessage{MsgID: "mt", CardID: "card"}
 	g.noteSent(&msg, 1, "one", true)
 	if ids, _ := g.outstanding(context.Background(), "mt"); len(ids) != 1 {

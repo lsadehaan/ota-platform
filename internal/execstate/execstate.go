@@ -36,6 +36,16 @@ func IsFinalStatus(status string) bool {
 	return false
 }
 
+// WaitsForAnswer reports whether a card with this status waits for the answer to
+// what it was sent.
+func WaitsForAnswer(status string) bool {
+	switch status {
+	case "awaiting_dlr", "awaiting_por", "awaiting_session", "in_session":
+		return true
+	}
+	return false
+}
+
 // CampaignCommandCache holds a single command within a campaign, including
 // the security profile fields from the associated Application. The key set
 // is the card's own (cards.kvn).

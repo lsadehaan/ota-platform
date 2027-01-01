@@ -504,7 +504,7 @@ func (w *CardWorker) handleActivate(ctx context.Context, event *pipeline.CardEve
 	if prev == nil || isFinal(prev.Status) {
 		return nil, nil
 	}
-	if isAwaiting(prev.Status) && prev.CurrentStep == event.Step && prev.RetryCount == event.RetryCount {
+	if execstate.WaitsForAnswer(prev.Status) && prev.CurrentStep == event.Step && prev.RetryCount == event.RetryCount {
 		return nil, nil
 	}
 	if event.Step < prev.CurrentStep || event.Step == prev.CurrentStep && event.RetryCount < prev.RetryCount {
@@ -938,7 +938,7 @@ func (w *CardWorker) handleMO(ctx context.Context, event *pipeline.CardEvent) er
 	}
 	// A card about to be sent the same packet again can still answer the copy
 	// it has.
-	waiting := isAwaiting(state.Status)
+	waiting := execstate.WaitsForAnswer(state.Status)
 	if !waiting && (isFinal(state.Status) || state.Counter == 0) {
 		return stale()
 	}
@@ -1091,7 +1091,7 @@ func (w *CardWorker) applyAnswer(ctx context.Context, event *pipeline.CardEvent,
 	if por.OK {
 		return w.advanceOrComplete(ctx, event.CampaignID, event.CardID, state, campaignCtx.commands, por)
 	}
-	if !accepted && len(otherAttempts(state, isAwaiting(state.Status), event.MsgID)) > 0 {
+	if !accepted && len(otherAttempts(state, execstate.WaitsForAnswer(state.Status), event.MsgID)) > 0 {
 		// The card refused this copy (often as a counter it already
 		// processed). That says nothing about another one.
 		return w.finishWith(ctx, event.CampaignID, event.CardID, state, "unknown", state.CurrentStep, state.RetryCount, state.LastMsgID,
@@ -1154,7 +1154,7 @@ func (w *CardWorker) handleTimeout(ctx context.Context, event *pipeline.CardEven
 	if err != nil {
 		return fmt.Errorf("get card state: %w", err)
 	}
-	if state == nil || state.LastMsgID != event.MsgID || state.Status != event.Awaiting || !isAwaiting(state.Status) {
+	if state == nil || state.LastMsgID != event.MsgID || state.Status != event.Awaiting || !execstate.WaitsForAnswer(state.Status) {
 		return nil
 	}
 	if status, err := w.coord.GetCampaignStatus(ctx, event.CampaignID); err == nil && status == "aborted" {
@@ -1586,10 +1586,6 @@ func counterBytes(v int64) []byte {
 	return b[3:]
 }
 
-func isAwaiting(status string) bool {
-	return status == "awaiting_dlr" || status == "awaiting_por" || isSessionState(status)
-}
-
 // isSessionState: SCP81 trigger delivered (awaiting_session) or admin
 // session running (in_session).
 func isSessionState(status string) bool {
@@ -1962,7 +1958,7 @@ func (w *CardWorker) handleSessionStarted(ctx context.Context, event *pipeline.C
 	if err != nil {
 		return fmt.Errorf("get card state: %w", err)
 	}
-	if state == nil || state.LastMsgID != event.MsgID || !isAwaiting(state.Status) || state.Status == "in_session" {
+	if state == nil || state.LastMsgID != event.MsgID || !execstate.WaitsForAnswer(state.Status) || state.Status == "in_session" {
 		return nil
 	}
 	next := *state
@@ -1982,7 +1978,7 @@ func (w *CardWorker) handleSessionFinished(ctx context.Context, event *pipeline.
 	if err != nil {
 		return fmt.Errorf("get card state: %w", err)
 	}
-	if state == nil || state.LastMsgID != event.MsgID || !isAwaiting(state.Status) {
+	if state == nil || state.LastMsgID != event.MsgID || !execstate.WaitsForAnswer(state.Status) {
 		return nil
 	}
 	if event.SessionOK {

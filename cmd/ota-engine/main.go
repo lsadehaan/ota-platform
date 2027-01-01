@@ -553,7 +553,7 @@ func waitsFor(ctx context.Context, owner *pgstore.Owner, m transport.MessageRef)
 	if err != nil {
 		return false, err
 	}
-	return state == nil || state.LastMsgID == m.MsgID && !execstate.IsFinalStatus(state.Status), nil
+	return state == nil || state.LastMsgID == m.MsgID && execstate.WaitsForAnswer(state.Status), nil
 }
 
 func (c cardOwners) Holds(ctx context.Context, msgID string) (bool, error) {
