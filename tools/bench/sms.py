@@ -140,8 +140,8 @@ def cpu():
 
 def run(a):
     script = command(a.fill)
-    group = [g for g in call("GET", a.api + "/api/v1/card-groups")["data"] if g["name"] == f"{a.profile}-{a.group}"][0]["id"]
-    prof = [p for p in call("GET", a.api + "/api/v1/profiles?" + urllib.parse.urlencode({"search": a.profile}))["data"] if p["name"] == a.profile][0]
+    group = [g for g in call("GET", a.api + "/api/v1/card-groups?" + urllib.parse.urlencode({"search": a.profile, "page_size": 100}))["data"] if g["name"] == f"{a.profile}-{a.group}"][0]["id"]
+    prof = [p for p in call("GET", a.api + "/api/v1/profiles?" + urllib.parse.urlencode({"search": a.profile, "page_size": 100}))["data"] if p["name"] == a.profile][0]
     apps = {x["name"]: x["id"] for x in prof["applications"]}
     body = {"name": f"{a.label}-{int(time.time())}", "card_group_id": group, "max_attempts": a.attempts, "start": True}
     if a.throttle:
@@ -176,7 +176,7 @@ def run(a):
            d AS (SELECT card_id, max(updated_at) AS done, (array_agg(status ORDER BY transition_seq DESC))[1] AS status FROM card_states
                    WHERE campaign_id = '{cid}' AND updated_at >= to_timestamp({t0 - 1}) GROUP BY card_id),
            l AS (SELECT sent, done, status, extract(epoch FROM done - sent) AS s FROM m JOIN d USING (card_id))
-      SELECT json_build_object('cards', count(*), 'seconds', round(extract(epoch FROM max(done) - min(sent))::numeric, 1),
+      SELECT json_build_object('cards', count(*), 'seconds', extract(epoch FROM max(done) - min(sent)),
         'p50_s', round((percentile_cont(0.5) WITHIN GROUP (ORDER BY s) FILTER (WHERE status = 'completed'))::numeric, 2),
         'p95_s', round((percentile_cont(0.95) WITHIN GROUP (ORDER BY s) FILTER (WHERE status = 'completed'))::numeric, 2),
         'p99_s', round((percentile_cont(0.99) WITHIN GROUP (ORDER BY s) FILTER (WHERE status = 'completed'))::numeric, 2),

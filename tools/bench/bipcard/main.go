@@ -15,6 +15,7 @@ import (
 	"flag"
 	"hash/fnv"
 	"log"
+	"maps"
 	"math"
 	"net/http"
 	"slices"
@@ -29,8 +30,8 @@ type cards struct {
 	never   int
 	timeout time.Duration
 
-	mu sync.Mutex
-	stats
+	mu     sync.Mutex
+	*stats // of this run: sessions that began before a reset write to the old one
 }
 
 // stats is what happened since the last reset.
@@ -62,37 +63,38 @@ func (c *cards) trigger(imsi string, t *trigger) {
 		c.mu.Unlock()
 		return
 	}
+	run := c.stats
 	c.mu.Unlock()
 	go func() {
 		time.Sleep(c.open)
 		c.mu.Lock()
-		c.started++
-		c.running++
-		c.most = max(c.most, c.running)
+		run.started++
+		run.running++
+		run.most = max(run.most, run.running)
 		c.mu.Unlock()
 		start := time.Now()
 		s := t.run(c.psk, c.timeout)
 		whole := time.Since(start)
 		c.mu.Lock()
 		defer c.mu.Unlock()
-		c.running--
-		c.last = time.Now()
-		c.scripts += s.scripts
-		c.bytes += s.script
-		c.down += s.down
-		c.up += s.up
+		run.running--
+		run.last = time.Now()
+		run.scripts += s.scripts
+		run.bytes += s.script
+		run.down += s.down
+		run.up += s.up
 		if s.apdus > 0 {
-			c.ran[imsi] += s.apdus
+			run.ran[imsi] += s.apdus
 		}
 		if s.err != nil {
-			if c.errors[s.err.Error()]++; c.errors[s.err.Error()] == 1 {
+			if run.errors[s.err.Error()]++; run.errors[s.err.Error()] == 1 {
 				log.Printf("card %s: %v", imsi, s.err)
 			}
 			return
 		}
-		c.connect = append(c.connect, s.connect)
-		c.handshake = append(c.handshake, s.handshake)
-		c.whole = append(c.whole, whole)
+		run.connect = append(run.connect, s.connect)
+		run.handshake = append(run.handshake, s.handshake)
+		run.whole = append(run.whole, whole)
 	}()
 }
 
@@ -118,7 +120,7 @@ func (c *cards) report() map[string]any {
 	}
 	return map[string]any{
 		"triggers": c.triggers, "never_connect": c.stats.never, "sessions": c.started, "open": c.running, "most_open": c.most,
-		"completed": len(c.whole), "errors": c.errors, "cards_ran": len(c.ran), "scripts": c.scripts,
+		"completed": len(c.whole), "errors": maps.Clone(c.errors), "cards_ran": len(c.ran), "scripts": c.scripts,
 		"commands": commands, "command_bytes": c.bytes, "cards_by_commands": perCard,
 		"tcp_bytes_down": c.down, "tcp_bytes_up": c.up,
 		"connect_s": percentiles(c.connect), "handshake_s": percentiles(c.handshake), "session_s": percentiles(c.whole),
@@ -129,7 +131,7 @@ func (c *cards) report() map[string]any {
 func (c *cards) reset() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.stats = stats{running: c.running, most: c.running, errors: map[string]int{}, ran: map[string]int{}}
+	c.stats = &stats{errors: map[string]int{}, ran: map[string]int{}}
 }
 
 func main() {
