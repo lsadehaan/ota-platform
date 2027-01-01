@@ -140,7 +140,9 @@ def cpu():
 
 def run(a):
     script = command(a.fill)
-    group = [g for g in call("GET", a.api + "/api/v1/card-groups?" + urllib.parse.urlencode({"search": a.profile, "page_size": 100}))["data"] if g["name"] == f"{a.profile}-{a.group}"][0]["id"]
+    group = sql(a, f"SELECT id FROM card_groups WHERE name = '{a.profile}-{a.group}'")
+    if not group:
+        sys.exit(f"no card group {a.profile}-{a.group}: sms.py prepare --groups")
     prof = [p for p in call("GET", a.api + "/api/v1/profiles?" + urllib.parse.urlencode({"search": a.profile, "page_size": 100}))["data"] if p["name"] == a.profile][0]
     apps = {x["name"]: x["id"] for x in prof["applications"]}
     body = {"name": f"{a.label}-{int(time.time())}", "card_group_id": group, "max_attempts": a.attempts, "start": True}
@@ -186,7 +188,9 @@ def run(a):
         'pors', (SELECT count(*) FROM message_events WHERE campaign_id = '{cid}' AND event = 4 AND por IS NOT NULL AND sent_at >= to_timestamp({t0 - 1})))
       FROM l"""))
     errors = sql(a, f"SELECT coalesce(json_object_agg(last_error, n), '{{}}') FROM (SELECT last_error, count(*) AS n FROM card_states "
-                    f"WHERE campaign_id = '{cid}' AND status IN ('failed', 'unknown') GROUP BY 1) x")
+                    f"WHERE campaign_id = '{cid}' AND updated_at >= to_timestamp({t0 - 1}) AND status IN ('failed', 'unknown') GROUP BY 1) x")
+    if not db["seconds"]:
+        sys.exit(f"campaign {cid} is {d['status']} and sent nothing: {st} {errors}")
     ran = {k: cards1[k] - cards0[k] for k in cards1}
     used = {k: round(cpu1[k] - cpu0.get(k, 0), 1) for k in cpu1}
     sent, secs = ran["sms"], db["seconds"]

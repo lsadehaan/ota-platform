@@ -239,11 +239,11 @@ func execute(script []byte) (n, size int, results []byte, err error) {
 		}
 		data = append(data, 0x90, 0x00)
 		results = append(results, 0x23)
-		if len(data) > 127 {
+		switch {
+		case len(data) > 255:
+			results = append(results, 0x82, byte(len(data)>>8))
+		case len(data) > 127:
 			results = append(results, 0x81)
-			if len(data) > 255 {
-				return errors.New("answer too long")
-			}
 		}
 		results = append(append(results, byte(len(data))), data...)
 		return nil
