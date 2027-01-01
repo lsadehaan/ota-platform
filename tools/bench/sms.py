@@ -128,16 +128,18 @@ def prepare_bip(a):
 
 
 def cpu():
-    """CPU seconds so far, by container, and of the whole host."""
+    """CPU seconds so far, by container, and of the whole host: {name: (since when, seconds)}. A restart starts at 0 again."""
+    def docker(*args):
+        return subprocess.run(["docker", *args], capture_output=True, text=True, check=True).stdout
     out = {}
-    for line in subprocess.run(["docker", "ps", "--no-trunc", "--format", "{{.ID}} {{.Names}}"], capture_output=True, text=True, check=True).stdout.splitlines():
-        cid, name = line.split()
+    for line in docker("inspect", "--format", "{{.Id}} {{.State.StartedAt}} {{.Name}}", *docker("ps", "-q").split()).splitlines():
+        cid, since, name = line.split()
         with open(f"/sys/fs/cgroup/system.slice/docker-{cid}.scope/cpu.stat", encoding="ascii") as f:
-            out[name] = int(f.readline().split()[1]) / 1e6
+            out[name.lstrip("/")] = (since, int(f.readline().split()[1]) / 1e6)
     with open("/proc/stat", encoding="ascii") as f:
         v = [int(x) for x in f.readline().split()[1:9]]
     hz = os.sysconf("SC_CLK_TCK")
-    out["host"] = (sum(v) - v[3] - v[4] - v[7]) / hz  # without idle, iowait and steal
+    out["host"] = ("", (sum(v) - v[3] - v[4] - v[7]) / hz)  # without idle, iowait and steal
     return out
 
 
@@ -198,7 +200,7 @@ def run(a):
     sent, secs = ran["sms"], db["seconds"]
     if not secs or not sent:
         sys.exit(f"campaign {cid} is {d['status']} and sent nothing: {st} {errors}")
-    used = {k: round(cpu1[k] - cpu0[k], 1) for k in cpu1 if k in cpu0 and cpu1[k] >= cpu0[k]}
+    used = {k: round(v - cpu0[k][1], 1) for k, (since, v) in cpu1.items() if k in cpu0 and cpu0[k][0] == since}
     r = {"label": a.label, "args": {k: v for k, v in vars(a).items() if k not in ("do", "psql")}, "campaign_id": cid, "started": round(t0, 1), "status": d["status"], "stats": st,
          "cards_without_sms": st["total"] - db["cards"],
          "wall_s": round(t1 - t0, 1), "content_bytes": len(script) // 2 * a.commands, "db": db, "errors": json.loads(errors), "cards_ran": ran,
