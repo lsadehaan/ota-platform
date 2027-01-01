@@ -242,6 +242,12 @@ func TestDerivedPSKWithLongIdentity(t *testing.T) {
 // database lookups.
 func BenchmarkResolvePSK(b *testing.B) {
 	e := newEnv(b, twoStepPlan(b))
+	// The connections an engine has; with the default of two idle ones the
+	// parallel runs would measure new connections.
+	pool, err := e.db.DB()
+	must(b, err)
+	pool.SetMaxOpenConns(25)
+	pool.SetMaxIdleConns(25)
 	run := func(name string, identity []byte) {
 		lookup, _ := scp81.LookupKey(identity)
 		resolve := func() {
