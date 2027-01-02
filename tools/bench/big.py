@@ -10,12 +10,14 @@ Runs, one after the other in one database that keeps growing:
     takeover  the same with two engines; one is killed when half of the cards are done, the other goes on alone
     por       a campaign over --por-cards cards that answer with an SMS
 
-Every 10 s it notes the progress, the memory of the engines and of Postgres, the queues and how long the campaign page
-waits. After each campaign it compares the cards' own record with the engine's, like bench.py. Results go to
+Every 10 s it notes the progress, how long the campaign page waits, CPU and memory of each process, and the disk, network and
+database size (<work>/results/big-series.csv, also for the import). After each campaign it compares the cards' own record with the engine's, like bench.py. Results go to
 <work>/results/big.json. Needs about 60 GB of disk for 5 million cards, and what bench.py needs. See README.md.
 """
 import argparse
+import csv
 import json
+import os
 import pathlib
 import shutil
 import subprocess
@@ -40,6 +42,54 @@ def db_mb():
     return int(bench.psql("SELECT pg_database_size('ota') / 1000000"))
 
 
+PROCESS = {"bench-engine-0": "engine", "bench-engine-1": "engine_2", "bench-postgres": "postgres", "bench-smsc": "simulator"}
+
+
+def counters():
+    """What only ever grows: seconds of CPU, and bytes"""
+    c = {"t": time.time()}
+    for container, name in PROCESS.items():
+        cid = subprocess.run(["docker", "inspect", "-f", "{{.Id}}", container], capture_output=True, text=True).stdout.strip()
+        f = pathlib.Path(f"/sys/fs/cgroup/system.slice/docker-{cid}.scope/cpu.stat")
+        if cid and f.is_file():
+            c["cpu_" + name, cid] = int(f.read_text().split()[1]) / 1e6
+    tick = os.sysconf("SC_CLK_TCK")
+    user, nice, system, _, iowait, irq, softirq, steal = (int(x) / tick for x in pathlib.Path("/proc/stat").read_text().split("\n")[0].split()[1:9])
+    c |= {"cpu_host": user + nice + system + irq + softirq, "iowait": iowait, "steal": steal}
+    # The whole disk of the server, and the loopback, where everything between the processes goes.
+    for ln in pathlib.Path("/proc/diskstats").read_text().splitlines():
+        f = ln.split()
+        if f[2] in ("sda", "vda", "nvme0n1"):
+            c |= {"disk_read_mb_s": int(f[5]) * 512 / 1e6, "disk_write_mb_s": int(f[9]) * 512 / 1e6, "disk_busy": int(f[12]) / 1000}
+    for ln in pathlib.Path("/proc/net/dev").read_text().splitlines()[2:]:
+        name, f = ln.split(":")
+        if name.strip() == "lo":
+            c["net_loopback_mb_s"] = int(f.split()[8]) / 1e6
+    return c
+
+
+class Record:
+    """Rows over time: rates since the last row, and what is used now."""
+
+    def __init__(self, run, rows, work):
+        self.name, self.rows, self.work, self.last = run, rows, work, counters()
+        self.start = self.last["t"]
+
+    def row(self, done):
+        now, last = counters(), self.last
+        out = {"run": self.name, "t_s": round(now["t"] - self.start, 1), "cards_done": done}
+        for k, v in now.items():
+            if k != "t":  # a process that was started since counts from zero
+                out[k[0] if isinstance(k, tuple) else k] = round((v - last.get(k, 0)) / (now["t"] - last["t"]), 3)
+        for container, name in PROCESS.items():
+            if m := memory(container):
+                out["mem_mb_" + name] = m["anon"] + m["shmem"]
+        info = {ln.split(":")[0]: int(ln.split()[1]) for ln in pathlib.Path("/proc/meminfo").read_text().splitlines()}
+        out |= {"mem_used_mb": (info["MemTotal"] - info["MemAvailable"]) // 1024, "disk_used_mb": shutil.disk_usage(self.work).used // 1000000, "db_mb": db_mb()}
+        self.rows.append(out)
+        self.last = now
+
+
 class Watch(threading.Thread):
     def __init__(self, names):
         super().__init__(daemon=True)
@@ -59,8 +109,8 @@ class Watch(threading.Thread):
         return self.peak
 
 
-def do_import(a):
-    out, watch = {"files": []}, Watch(["bench-postgres", "bench-engine-0"])
+def do_import(a, rows):
+    out, watch, record = {"files": []}, Watch(["bench-postgres", "bench-engine-0"]), Record("import", rows, a.work)
     watch.start()
     real, t0 = bench.call, time.time()
 
@@ -69,6 +119,7 @@ def do_import(a):
         r = real(*args, **kw)
         if args[2] == "/api/v1/cards/import":
             out["files"].append(round(time.time() - t, 1))
+            record.row(min(len(out["files"]) * 50000, a.cards))
             print("import", len(out["files"]) * 50000, out["files"][-1], file=sys.stderr, flush=True)
         return r
 
@@ -81,7 +132,7 @@ def do_import(a):
     return out
 
 
-def campaign(a, label, run, cards, target, por, kill_at=None):
+def campaign(a, rows, label, run, cards, target, por, kill_at=None):
     names = ["bench-postgres", "bench-smsc"] + [f"bench-engine-{i}" for i in range(2)]
     app = bench.psql("SELECT id FROM applications")
     bench.psql(f"UPDATE applications SET {bench.POR[por]}")
@@ -93,7 +144,7 @@ def campaign(a, label, run, cards, target, por, kill_at=None):
     c = bench.call(0, "POST", "/api/v1/campaigns", {"name": f"big-{label}", "max_attempts": 1,
                                                  "commands": bench.commands(app, tag, 1, por), **target}, timeout=3600)["data"]
     out = {"label": label, "cards": cards, "por": por, "create_s": round(time.time() - t, 1)}
-    t = time.time()
+    record, t = Record(label, rows, a.work), time.time()
     bench.call(0, "POST", f"/api/v1/campaigns/{c['id']}/start", timeout=3600)
     start = time.time()
     out["start_s"] = round(start - t, 1)
@@ -115,7 +166,8 @@ def campaign(a, label, run, cards, target, por, kill_at=None):
         s, status = d["stats"], d["status"]
         samples.append({"s": round(t - start, 1), "done": s["completed"] + s["failed"] + s["unknown"], "page_ms": round((time.time() - t) * 1000),
                         "mb": {n.removeprefix("bench-"): m for n in names if (m := memory(n))}})
-        print(label, json.dumps(samples[-1]), file=sys.stderr, flush=True)
+        record.row(samples[-1]["done"])
+        print(label, json.dumps(record.rows[-1]), file=sys.stderr, flush=True)
         if "requests_s" not in out and samples[-1]["done"] > cards * 0.3:
             timed("card list while it runs", "cards")
         if kill_at and not killed and samples[-1]["done"] >= kill_at:
@@ -176,14 +228,27 @@ def main():
     def note(k, v):
         result[k] = v
         (work / "results" / "big.json").write_text(json.dumps(result, indent=1))
+        series()
 
+    def series():
+        """all rows so far, with those of earlier calls"""
+        head = list(dict.fromkeys(k for r in rows for k in r))
+        with open(work / "results" / "big-series.csv", "w", encoding="utf-8", newline="") as f:
+            w = csv.DictWriter(f, head, restval="", lineterminator="\n")
+            w.writeheader()
+            w.writerows(rows)
+
+    rows = []
+    if a.imported:
+        with open(work / "results" / "big-series.csv", encoding="utf-8", newline="") as f:
+            rows = list(csv.DictReader(f))
     bench.start_postgres(work / "data", [])
     bench.psql("CREATE EXTENSION IF NOT EXISTS pg_stat_statements")
     bench.migrate(a.bin)
     bench.start_smsc(a.bin, a.delay_ms, [])
     bench.start_engine(a.bin, 0, a.env)
     if not a.imported:
-        note("import", do_import(a))
+        note("import", do_import(a, rows))
         print("import", json.dumps(result["import"]), flush=True)
         bench.start_engine(a.bin, 0, a.env)  # its memory without the import
     everyone = {"profile_ids": [bench.psql("SELECT id FROM profiles")]}
@@ -191,18 +256,18 @@ def main():
     # A number of its own for each campaign of the database.
     first = int(bench.psql("SELECT count(*) FROM campaigns")) + 1
     if "whole" in only:
-        note("whole", campaign(a, "whole", first, a.cards, everyone, "none"))
+        note("whole", campaign(a, rows, "whole", first, a.cards, everyone, "none"))
     if "takeover" in only:
         for i in range(2):
             bench.start_engine(a.bin, i, a.env, True)
         bench.shared(range(2))
-        note("takeover", campaign(a, "takeover", first + 1, a.cards, everyone, "none", a.cards // 2))
+        note("takeover", campaign(a, rows, "takeover", first + 1, a.cards, everyone, "none", a.cards // 2))
         bench.remove("bench-engine-0", "bench-engine-1")
         bench.start_engine(a.bin, 0, a.env)
     if "por" in only:
         group = bench.psql("INSERT INTO card_groups (name) VALUES ('por-' || now()) RETURNING id")
         bench.psql(f"INSERT INTO card_group_members (card_group_id, card_id) SELECT '{group}', id FROM cards ORDER BY iccid LIMIT {a.por_cards}")
-        note("por", campaign(a, "por", first + 2, a.por_cards, {"card_group_id": group}, "submit"))
+        note("por", campaign(a, rows, "por", first + 2, a.por_cards, {"card_group_id": group}, "submit"))
     note("sizes_mb", {k: round(v / 1e6) for k, v in bench.sizes().items()})
     print("sizes", result["sizes_mb"], flush=True)
     bench.remove("bench-engine-0", "bench-engine-1", "bench-smsc", "bench-postgres")

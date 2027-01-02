@@ -26,7 +26,8 @@ sudo ./bench.py run --bin bin --snapshot full  --label full-slow --delay-ms 5000
 
 **simcard** is an SMSC with one card per number behind it. A card deciphers and checks each command with its own code, not
 the engine's, runs it only if its counter is higher than any before, and notes what it ran. After every campaign the
-benchmark compares that record with what the engine says. Receipts and answers come over any link that is bound, and
+benchmark compares that record with what the engine says. It reports that it is never full (`congestion_state` 0), so the engine sends
+as fast as it can. Receipts and answers come over any link that is bound, and
 again until they are acknowledged.
 
 **faults.py** makes faults in the middle of campaigns and does the same comparison: no command ran twice, none is missing,
@@ -51,14 +52,15 @@ sudo ./faults.py --bin bin --snapshot empty --engines 2
 `link` and those after it need several engines. `bench.py run --engines N` measures with several. All run on this one host.
 
 **big.py** runs campaigns over millions of cards and notes the time to import, create and start, the speed from the start to the end,
-memory, disk, and what happens when an engine dies half way. About 2 hours for 5 million cards, 60 GB of disk.
+CPU, memory, disk and network over time (`big-series.csv`), and what happens when an engine dies half way. About 2 hours for 5 million cards, 60 GB of disk.
 
 ```sh
 sudo ./big.py --bin bin --cards 5000000 --por-cards 1000000
 sudo ./big.py --bin bin --imported --only takeover     # again, with the cards that are there
 ```
 
-Results: [docs/benchmarks/2026-12-31-five-million-cards.md](../../docs/benchmarks/2026-12-31-five-million-cards.md).
+Results: [31 December 2026](../../docs/benchmarks/2026-12-31-five-million-cards.md) and
+[2 January 2027](../../docs/benchmarks/2027-01-02-five-million-cards.md).
 
 **sms.py and bipcard** measure what a customer runs through a whole SMS chain (engine, go-smsc and a simulated
 network whose cards check every command; the network is not part of this project): several commands per card, a long command in several SMS, and the same commands by

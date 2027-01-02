@@ -35,7 +35,7 @@ its load you need a rate cap**: without one the engine sends nothing and the SMS
   half second of the message history can be missing.
 - **Memory**: about 17 bytes per card of a running or paused campaign, and a few hundred bytes for each card that waits
   for an answer. With a campaign of 5 million cards an engine used up to 0.9 GB, on a server with 4 vCPU and 16 GB for everything
-  ([measured](benchmarks/2026-12-31-five-million-cards.md)).
+  ([measured](benchmarks/2026-12-31-five-million-cards.md)), and 0.5 GB [in January](benchmarks/2027-01-02-five-million-cards.md).
 
 ## Several engines
 
