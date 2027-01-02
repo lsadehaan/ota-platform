@@ -136,7 +136,7 @@ func (s *smsc) serve(l *link) {
 			continue
 		case smpp.CmdSubmitSM:
 			id := strconv.FormatUint(rand.Uint64(), 16) // unique across restarts too
-			resp.Body = smpp.WriteCStringBytes(id)
+			resp.Body = load(smpp.WriteCStringBytes(id))
 			_, number, _, ud := smpp.ParseDeliverSM(pdu.Body)
 			s.received.Add(1)
 			wait := s.delay + rand.N(s.delay+1)
@@ -152,6 +152,7 @@ func (s *smsc) serve(l *link) {
 			}
 			continue
 		case smpp.CmdEnquireLink:
+			resp.Body = load(nil)
 		case smpp.CmdUnbind:
 			_ = l.send(resp)
 			return
@@ -162,6 +163,12 @@ func (s *smsc) serve(l *link) {
 			return
 		}
 	}
+}
+
+// load adds the congestion_state to the body of an answer: this SMSC is never
+// full. An engine sends nothing to one that does not say so.
+func load(body []byte) []byte {
+	return smpp.AppendTLV(body, smpp.TagCongestionState, []byte{0})
 }
 
 func read(r io.Reader) (*smpp.PDU, error) {

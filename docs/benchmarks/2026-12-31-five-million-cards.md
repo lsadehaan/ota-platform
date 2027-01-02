@@ -70,6 +70,10 @@ some seconds) and the third had the slow card list.
 Still slow: the last page of the card list takes 9 s, the list of all completed cards 18 s, an abort 31 s, and the first SMS
 leaves about 13 s after the start.
 
+## Again with a newer engine
+
+[2 January 2027](2027-01-02-five-million-cards.md): 5,563 cards/s, with CPU, memory, disk and network over time.
+
 ## Not measured
 
 A network that takes seconds to answer, SMS through a real SMSC at this size, and Postgres on its own server.
